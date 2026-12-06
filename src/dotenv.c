@@ -14,20 +14,25 @@ static char *trim(char *s) {
 }
 
 Value dotenv_call(int line, const char *fn, int fnlen, Value *args, int argc) {
-    if (fnlen != 4 || strncmp(fn, "load", 4) != 0) {
+    int is_load = fnlen == 4 && strncmp(fn, "load", 4) == 0;
+    int is_try_load = fnlen == 8 && strncmp(fn, "try_load", 8) == 0;
+    if (!is_load && !is_try_load) {
         cp_report("Error line %d: module 'env' has no function '%.*s'\n", line, fnlen, fn);
         cp_abort();
     }
     if (argc != 1) {
-        cp_report("Error line %d: env.load() requires 1 argument(s)\n", line);
+        cp_report("Error line %d: env.%s() requires 1 argument(s)\n",
+                  line, is_try_load ? "try_load" : "load");
         cp_abort();
     }
     if (args[0].type != VAL_STRING) {
-        cp_report("Error line %d: env.load() requires path to be a string\n", line);
+        cp_report("Error line %d: env.%s() requires path to be a string\n",
+                  line, is_try_load ? "try_load" : "load");
         cp_abort();
     }
     FILE *f = fopen(args[0].sval, "r");
     if (!f) {
+        if (is_try_load) return value_nil();
         cp_report("Error line %d: env.load() cannot open '%s'\n", line, args[0].sval);
         cp_abort();
     }

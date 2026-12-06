@@ -36,10 +36,15 @@ typedef enum {
 } NodeType;
 
 typedef struct Node Node;
+typedef struct {
+    char path[4096];
+    const char *text;
+} NodeSource;
 
 struct Node {
     NodeType type;
     int line;
+    NodeSource *source;
 
     /* literals */
     int ival;

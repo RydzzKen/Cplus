@@ -5,10 +5,11 @@
 #include "eval.h"
 #include "env.h"
 #include "module.h"
+#include "package.h"
 #include "error.h"
 #include <errno.h>
 
-#define CPLUS_VERSION "0.1"
+#define CPLUS_VERSION "0.2"
 
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)
@@ -110,6 +111,7 @@ static void repl(void) {
         char *keep = malloc(blen + 1);
         memcpy(keep, buf, blen + 1);
 
+        cp_error_source_set("<repl>", keep);
         Node *prog = parse(keep);
         eval_repl(prog, env);
     }
@@ -130,6 +132,7 @@ static void usage(FILE *out) {
         "\n"
         "Usage:\n"
         "  cplus                      start the REPL\n"
+        "  cplus install MODULE      install a module from the C+ registry\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "\n"
@@ -140,6 +143,14 @@ static void usage(FILE *out) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "install") == 0) {
+        if (argc != 3) {
+            fprintf(stderr, "cplus: usage: cplus install MODULE\n");
+            return 2;
+        }
+        return package_install(argv[2]);
+    }
+
     const char *code = NULL;
     int i = 1;
 
@@ -167,6 +178,7 @@ int main(int argc, char **argv) {
 
     if (code) {
         module_init(argv[0], NULL);
+        cp_error_source_set("<command line>", code);
         eval_set_args(argc - i, argv + i);
         Env *env = env_new(NULL);
         Node *prog = parse(code);
@@ -180,6 +192,7 @@ int main(int argc, char **argv) {
         module_init(argv[0], path);
         eval_set_args(argc - i - 1, argv + i + 1);
         char *src = read_file(path);
+        cp_error_source_set(path, src);
         Env *env = env_new(NULL);
         Node *prog = parse(src);
         eval_program(prog, env);

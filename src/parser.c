@@ -7,6 +7,7 @@
 
 static Token *peek(Parser *p)   { return &p->tokens[p->pos]; }
 static Token *advance(Parser *p) { return &p->tokens[p->pos++]; }
+static NodeSource *g_parser_source = NULL;
 
 static int check(Parser *p, TokenType t) { return peek(p)->type == t; }
 static int match(Parser *p, TokenType t) {
@@ -29,6 +30,7 @@ static Node *new_node(NodeType type, int line) {
     Node *n = calloc(1, sizeof(Node));
     n->type = type;
     n->line = line;
+    n->source = g_parser_source;
     return n;
 }
 
@@ -612,6 +614,14 @@ Node *parse_expression_source(const char *source) {
 
 /* ---------- entry ---------- */
 Node *parse(const char *source) {
+    NodeSource *saved_source = g_parser_source;
+    NodeSource *current_source = malloc(sizeof(NodeSource));
+    CPErrorSource error_source;
+    cp_error_source_get(&error_source);
+    snprintf(current_source->path, sizeof current_source->path, "%s", error_source.path);
+    current_source->text = source;
+    g_parser_source = current_source;
+
     int count;
     Token *toks = lexer_tokenize(source, &count);
 
@@ -635,5 +645,6 @@ Node *parse(const char *source) {
         skip_newlines(&p);
     }
     free(toks);
+    g_parser_source = saved_source;
     return prog;
 }

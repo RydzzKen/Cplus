@@ -30,6 +30,7 @@ static int g_mod_count = 0, g_mod_cap = 0;
 
 /* ---------- jalur pencarian ---------- */
 static char g_script_dir[PATH_MAX] = ".";   /* folder proyek (script utama) */
+static char g_user_modules[PATH_MAX] = "";
 /* Library standar dicari berurutan di:
  *   1. $CPLUS_HOME/lib                (override manual)
  *   2. <folder binary>/lib            (hasil unzip / build di tempat)
@@ -56,10 +57,15 @@ void module_init(const char *argv0, const char *script_path) {
     char exedir[PATH_MAX];
     dir_of(exe, exedir, sizeof(exedir));
     const char *home = getenv("CPLUS_HOME");
+    const char *user_home = getenv("HOME");
     if (home && *home) snprintf(g_lib_dirs[0], sizeof(g_lib_dirs[0]), "%s/lib", home);
     else               g_lib_dirs[0][0] = '\0';
     snprintf(g_lib_dirs[1], sizeof(g_lib_dirs[1]), "%s/lib", exedir);
     snprintf(g_lib_dirs[2], sizeof(g_lib_dirs[2]), "%s/share/cplus/lib", CPLUS_PREFIX);
+    if (user_home && *user_home)
+        snprintf(g_user_modules, sizeof(g_user_modules), "%s/.local/share/cplus/modules", user_home);
+    else
+        g_user_modules[0] = '\0';
 
     if (script_path) {
         char d[PATH_MAX];
@@ -115,7 +121,14 @@ static int resolve(const char *spec, char *out) {
 
     /* tahap 2: modul proyek (modules/ di folder script utama) */
     snprintf(cand, sizeof(cand), "%s/modules/%s%s", g_script_dir, spec, ext);
-    return realpath(cand, out) != NULL;
+    if (realpath(cand, out)) return 1;
+
+    /* tahap 3: modul yang dipasang untuk pengguna ini */
+    if (g_user_modules[0]) {
+        snprintf(cand, sizeof(cand), "%s/%s%s", g_user_modules, spec, ext);
+        if (realpath(cand, out)) return 1;
+    }
+    return 0;
 }
 
 static char *read_all(const char *path) {
@@ -174,11 +187,15 @@ void module_import(Node *n, Env *into) {
         g_mods[idx].env = env_new(NULL);
         g_mods[idx].loading = 1;
 
+        CPErrorSource previous_source;
+        cp_error_source_get(&previous_source);
+        cp_error_source_set(path, src);
         Node *prog = parse(src);
         char saved[PATH_MAX];
         snprintf(saved, sizeof(saved), "%s", g_cur_dir);
         dir_of(path, g_cur_dir, sizeof(g_cur_dir));
         eval_program(prog, g_mods[idx].env);
+        cp_error_source_restore(&previous_source);
         snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
 
         g_mods[idx].loading = 0;

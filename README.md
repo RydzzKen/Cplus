@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/USERNAME/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
 ![Language: C99](https://img.shields.io/badge/language-C99-blue.svg)
-![Version: 0.1](https://img.shields.io/badge/version-0.1-orange.svg)
+![Version: 0.2](https://img.shields.io/badge/version-0.2-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
@@ -30,7 +30,7 @@ for i in range(10) {
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
-- Pesan error dengan nomor baris
+- Pesan error dengan nama file, nomor baris, dan cuplikan kode
 
 ## Memulai
 
@@ -69,6 +69,9 @@ Library standar dicari berurutan di:
 1. `$CPLUS_HOME/lib` (untuk mengganti secara manual)
 2. `lib/` di samping binary (supaya `make` lalu jalan di folder yang sama tetap bisa)
 3. `<PREFIX>/share/cplus/lib`
+
+Modul proyek dicari di `modules/` di samping skrip utama, lalu modul pengguna di
+`~/.local/share/cplus/modules` (hasil `cplus install`).
 
 ## Tur sintaks
 
@@ -204,6 +207,10 @@ Error di dalam blok `catch` tidak ditangkap oleh `try` yang sama. Parse error pa
 tidak bisa ditangkap. `try` dan `catch` sekarang kata kunci, jadi tidak bisa jadi nama variabel. `catch` wajib diikuti nama variabel dan `}` penutup `try` harus satu baris dengan `catch`
 (`} catch e {`), sama seperti `else`.
 
+Untuk error yang tidak ditangkap `try/catch`, interpreter menampilkan nama file, nomor baris, dan cuplikan
+baris sumber. Di REPL lokasinya ditandai `<repl>`; kode yang dijalankan dengan `-e` ditandai
+`<command line>`. Error yang ditangkap tetap tersedia sebagai pesan singkat di variabel `catch`.
+
 ### Modul
 
 Satu file `.cp` adalah satu modul. Semua `let` dan `fn` di tingkat atas file bisa diakses dari luar.
@@ -223,6 +230,30 @@ print(geometri.luas_persegi(5))
 ```
 
 Dimuat sekali walau di-import berkali-kali. Path absolut, `..`, dan import melingkar ditolak.
+
+### Modul eksternal
+
+Pasang modul berdasarkan nama dari [registry C+](https://github.com/RydzzKen/cplus-registry):
+
+```sh
+cplus install nama_modul
+```
+
+Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang file entry `.cp` ke
+`~/.local/share/cplus/modules/`. Setelah terpasang, gunakan `import "nama_modul"` seperti modul lain.
+Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
+repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
+clamp, interpolasi, dan perbandingan float dengan toleransi.
+
+```sh
+cplus install float_utils
+```
+
+```cplus
+import "float_utils"
+print(float_utils.round_to(19.995, 2))
+print(float_utils.is_close(0.1 + 0.2, 0.3, 0.000001))
+```
 
 ### Argumen baris perintah
 
@@ -250,6 +281,7 @@ if argc() < 1 {
 | `input(prompt)` | baca satu baris; `nil` kalau input habis (Ctrl+D) |
 | `int(x)` | ubah ke angka; `nil` kalau tidak bisa |
 | `str(x)` | ubah ke string |
+| `type(x)` | nama tipe nilai: `string`, `number`, `float`, `array`, `dictionary`, dan lainnya |
 | `len(s)` | panjang string |
 | `substr(s, mulai, jumlah)` | potongan string, indeks mulai dari 0 |
 | `argc()` | jumlah argumen skrip |
@@ -350,18 +382,23 @@ Yang menimbulkan error hanya pemakaian yang salah (jumlah argumen salah, atau ar
 Kunci yang mengandung titik tidak bisa dijangkau lewat path. Kedalaman objek/array dibatasi 256 tingkat.
 
 **`env`** (bawaan, ditulis dalam C; tanpa dependensi). `env.load(path)` membaca file `.env` dan
-mengembalikan dictionary dengan nilai-nilai sebagai string:
+mengembalikan dictionary dengan nilai-nilai sebagai string. Jika file boleh tidak ada, gunakan
+`env.try_load(path)`, yang mengembalikan `nil` saat file tidak bisa dibuka:
 
 ```
 import "env"
 let config = env.load(".env")
 let API_KEY = config["API_KEY"]
 print(API_KEY)
+
+# Untuk konfigurasi opsional:
+let optional_config = env.try_load(".env.local") or {}
 ```
 
 Baris kosong dan komentar `#` dilewati; `export KEY=...`, spasi di sekitar `=`, dan nilai berpetik
 tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nilai `.env` tidak otomatis
 dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
+`env.load()` menimbulkan error jika file tidak dapat dibuka; `env.try_load()` mengembalikan `nil`.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
@@ -439,6 +476,7 @@ src/
   datetime.[ch] modul bawaan `time` dan `datetime`
   json.[ch]     modul bawaan `json`
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
+  package.[ch]  perintah CLI `cplus install`
   env.[ch]      nilai dan scope
   module.[ch]   pencarian dan pemuatan modul
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
@@ -458,7 +496,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
 - Karakter yang tidak dikenal oleh lexer diabaikan begitu saja.
 - Sebagian pesan parse error masih menampilkan nama token mentah (misalnya `TOK_NEWLINE`).
-- Belum ada manajer paket untuk modul eksternal; sementara ini salin file `.cp` ke `modules/`.
+- Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis atau perintah update.
 - Baru diuji di Linux.
 
 ## Rencana
@@ -467,5 +505,5 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `http` untuk mengirim request
 - [x] Modul `json` (`json.get` dengan path)
 - [x] Float, array/list, dan dictionary
-- [ ] Instal modul eksternal (`cplus install`)
+- [x] Instal modul eksternal dari registry (`cplus install`)
 - [ ] Pesan error parser yang lebih ramah

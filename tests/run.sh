@@ -43,12 +43,14 @@ for exp in tests/expected/*.out; do
 done
 
 echo "== flag interpreter"
-expect_eq "--version"  "C+ v0.1" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.1" "$("$CPLUS" -v)"
+expect_eq "--version"  "C+ v0.2" "$("$CPLUS" --version)"
+expect_eq "-v"         "C+ v0.2" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.1" "$("$CPLUS" --help | head -1)"
+expect_eq "--help"     "C+ v0.2" "$("$CPLUS" --help | head -1)"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
+expect_err "install tanpa nama" "usage: cplus install MODULE" 2 "$CPLUS" install
+expect_err "nama install invalid" "invalid module name" 2 "$CPLUS" install "../invalid"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
 
 echo "== argumen skrip"
@@ -85,6 +87,8 @@ let d = {}
 d["x"] = 3
 print(b, d.x)')"
 expect_eq "operasi float" "0.3 true" "$("$CPLUS" -e 'print(0.1 + 0.2, 2.5 > 2)')"
+expect_eq "type()" "string number float boolean nil array dictionary" "$("$CPLUS" -e 'let config = {"PORT": "8080"}
+print(type(config["PORT"]), type(42), type(3.14), type(true), type(nil), type([1]), type({}))')"
 expect_eq "else if"     "B"     "$("$CPLUS" -e 'let n = 85
 if n >= 90 { print("A") } else if n >= 80 { print("B") } else { print("C") }')"
 expect_eq "modulo"      "2"     "$("$CPLUS" -e 'print(17 % 5)')"
@@ -105,6 +109,13 @@ expect_eq "import text" "cba"   "$("$CPLUS" -e 'import "text"
 print(text.reverse("abc"))')"
 
 echo "== pesan error"
+error_file=$(mktemp)
+printf 'let aman = 1\nprint(1 / 0)\n' > "$error_file"
+expect_err "lokasi file + nomor baris" "$error_file:2" 1 "$CPLUS" "$error_file"
+expect_err "cuplikan baris error" "print(1 / 0)" 1 "$CPLUS" "$error_file"
+rm -f "$error_file"
+expect_err "lokasi error di modul" "error_module.cp:2" 1 "$CPLUS" tests/fixtures/error_main.cp
+expect_err "cuplikan error di modul" "return 1 / 0" 1 "$CPLUS" tests/fixtures/error_main.cp
 expect_err "pembagian nol"   "division by zero"        1 "$CPLUS" -e 'print(1 / 0)'
 expect_err "modulo nol"      "modulo by zero"          1 "$CPLUS" -e 'print(1 % 0)'
 expect_err "variabel hilang" "unknown variable 'zzz'"  1 "$CPLUS" -e 'print(zzz)'
@@ -326,6 +337,12 @@ echo "== modul env"
 expect_eq "env.load()" "C+ Test 8080 true nilai" "$("$CPLUS" -e 'import "env"
 let e = env.load("tests/fixtures/sample.env")
 print(e.APP_NAME, e.PORT, e.DEBUG, e.INLINE)')"
+expect_eq "env.try_load() file hilang" "nil 0" "$("$CPLUS" -e 'import "env"
+let missing = env.try_load("tests/fixtures/missing.env")
+let config = missing or {}
+print(type(missing), len(config))')"
+expect_err "env.load() file hilang" "cannot open" 1 "$CPLUS" -e 'import "env"
+env.load("tests/fixtures/missing.env")'
 expect_err "env.load(): fungsi tidak ada" "has no function 'missing'" 1 "$CPLUS" -e 'import "env"
 env.missing()'
 

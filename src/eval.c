@@ -27,6 +27,10 @@ static Value eval_expr(Node *n, Env *env);
 static int   eval_stmt(Node *n, Env *env);
 static Value builtin_print(Node *call, Env *env);
 
+static void use_node_source(Node *n) {
+    if (n && n->source) cp_error_source_set(n->source->path, n->source->text);
+}
+
 static int    g_argc = 0;      /* argumen skrip (setelah nama file) */
 static char **g_argv = NULL;
 void eval_set_args(int argc, char **argv) { g_argc = argc; g_argv = argv; }
@@ -269,6 +273,27 @@ static Value builtin_str(Node *call, Env *env) {
     return out;
 }
 
+static Value builtin_type(Node *call, Env *env) {
+    need_args(call, "type", 1);
+    Value v = eval_expr(call->args[0], env);
+    const char *name;
+    switch (v.type) {
+        case VAL_NIL:    name = "nil"; break;
+        case VAL_NUMBER: name = "number"; break;
+        case VAL_FLOAT:  name = "float"; break;
+        case VAL_STRING: name = "string"; break;
+        case VAL_BOOL:   name = "boolean"; break;
+        case VAL_FUNC:   name = "function"; break;
+        case VAL_MODULE: name = "module"; break;
+        case VAL_ARRAY:  name = "array"; break;
+        case VAL_DICT:   name = "dictionary"; break;
+        default:         name = "unknown"; break;
+    }
+    Value out = value_string(name, (int)strlen(name));
+    value_free(v);
+    return out;
+}
+
 static Value builtin_len(Node *call, Env *env) {
     need_args(call, "len", 1);
     Value v = eval_expr(call->args[0], env);
@@ -419,6 +444,7 @@ static Value eval_call(Node *n, Env *env) {
         if (name_is(id, "input")) return builtin_input(n, env);
         if (name_is(id, "int"))   return builtin_int(n, env);
         if (name_is(id, "str"))   return builtin_str(n, env);
+        if (name_is(id, "type"))  return builtin_type(n, env);
         if (name_is(id, "len"))   return builtin_len(n, env);
         if (name_is(id, "argc"))  return builtin_argc(n, env);
         if (name_is(id, "arg"))   return builtin_arg(n, env);
@@ -441,6 +467,7 @@ static Value eval_call(Node *n, Env *env) {
 }
 
 static Value eval_expr(Node *n, Env *env) {
+    use_node_source(n);
     switch (n->type) {
         case NODE_NUMBER: return value_number(n->ival);
         case NODE_FLOAT:  return value_float(n->fval);
@@ -564,6 +591,7 @@ static CP_NOINLINE int eval_try(Node *n, Env *env) {
 }
 
 static int eval_stmt(Node *n, Env *env) {
+    use_node_source(n);
     switch (n->type) {
         case NODE_LET: {
             Value v = eval_expr(n->value, env);

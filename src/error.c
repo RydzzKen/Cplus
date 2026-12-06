@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
 
 static jmp_buf g_jmp;
 static int     g_armed = 0;
@@ -13,6 +14,43 @@ static int      g_try_top = 0;
 
 static char g_msg[1024];
 static int  g_msg_len = 0;
+static char g_source_path[4096];
+static const char *g_source_text = NULL;
+
+void cp_error_source_set(const char *path, const char *text) {
+    snprintf(g_source_path, sizeof g_source_path, "%s", path ? path : "");
+    g_source_text = text;
+}
+
+void cp_error_source_get(CPErrorSource *source) {
+    snprintf(source->path, sizeof source->path, "%s", g_source_path);
+    source->text = g_source_text;
+}
+
+void cp_error_source_restore(const CPErrorSource *source) {
+    cp_error_source_set(source->path, source->text);
+}
+
+static int error_line(const char *message) {
+    const char *p = strstr(message, "line ");
+    if (!p || !isdigit((unsigned char)p[5])) return 0;
+    long line = strtol(p + 5, NULL, 10);
+    return line > 0 && line <= 2147483647L ? (int)line : 0;
+}
+
+static const char *source_line(const char *source, int line, int *length) {
+    if (!source) return NULL;
+    const char *p = source;
+    for (int n = 1; n < line && *p; n++) {
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    if (!*p && line > 1) return NULL;
+    const char *end = p;
+    while (*end && *end != '\n' && *end != '\r') end++;
+    *length = (int)(end - p);
+    return p;
+}
 
 jmp_buf *cp_error_jmp(void) { return &g_jmp; }
 void cp_error_arm(int on)   { g_armed = on; }
@@ -24,7 +62,20 @@ void cp_report(const char *fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     if (g_try_top == 0) {            /* tidak ada try: tampilkan seperti biasa */
-        fputs(buf, stderr);
+        int line = error_line(buf), source_len = 0;
+        const char *text = source_line(g_source_text, line, &source_len);
+        if (line && text && g_source_path[0]) {
+            char full[4096];
+            int shown = source_len > 800 ? 800 : source_len;
+            size_t used = strlen(buf);
+            snprintf(full, sizeof full, "%s%s  --> %.1600s:%d\n  %4d | %.*s%s\n       | ^\n",
+                     buf, used && buf[used - 1] == '\n' ? "" : "\n",
+                     g_source_path, line, line, shown, text,
+                     source_len > shown ? " ..." : "");
+            fputs(full, stderr);
+        } else {
+            fputs(buf, stderr);
+        }
         return;
     }
     size_t n = strlen(buf);          /* dalam try: tampung untuk blok catch */

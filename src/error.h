@@ -3,6 +3,15 @@
 
 #include <setjmp.h>
 
+typedef struct {
+    char path[4096];
+    const char *text;
+} CPErrorSource;
+
+void cp_error_source_set(const char *path, const char *text);
+void cp_error_source_get(CPErrorSource *source);
+void cp_error_source_restore(const CPErrorSource *source);
+
 #if defined(__GNUC__)
 #define CP_NORETURN __attribute__((noreturn))
 #else

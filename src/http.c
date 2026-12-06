@@ -90,7 +90,7 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
     curl_easy_setopt(c, CURLOPT_TIMEOUT, HTTP_TIMEOUT);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, HTTP_CONNECT_TO);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "cplus-http/0.1");
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "cplus-http/0.2");
     /* hanya http/https, tidak file://, ftp://, dst. (juga berlaku untuk redirect) */
 #if LIBCURL_VERSION_NUM >= 0x075500
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
