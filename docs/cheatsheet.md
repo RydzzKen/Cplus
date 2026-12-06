@@ -31,12 +31,16 @@ make                             # build dari source
 ./cplus program.cp               # jalankan file
 ./cplus program.cp budi 20       # jalankan file dengan argumen
 ./cplus -e 'print(1 + 2)'        # jalankan kode langsung
+./cplus --check program.cp       # cek sintaks saja, tanpa menjalankan kode
+cat program.cp | ./cplus --check-stdin program.cp
 ./cplus --help
 ./cplus --version
 ```
 
 Opsi interpreter: `-e`/`--eval CODE`, `-h`/`--help`, dan `-v`/`--version`. Opsi harus ditulis
 sebelum nama file.
+`--check FILE` dan `--check-stdin NAME` hanya mem-parse sintaks; keduanya tidak menjalankan kode.
+Pemeriksaan ini belum mendeteksi error runtime atau memastikan modul yang di-import tersedia.
 
 Installer source tersedia di root repo:
 

@@ -28,6 +28,32 @@ static char *read_file(const char *path) {
     return buf;
 }
 
+static char *read_stdin(void) {
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) { perror("malloc"); exit(1); }
+
+    int c;
+    while ((c = fgetc(stdin)) != EOF) {
+        if (len + 1 >= cap) {
+            if (cap > (size_t)-1 / 2) {
+                free(buf);
+                fprintf(stderr, "cplus: standard input is too large\n");
+                exit(1);
+            }
+            size_t next = cap * 2;
+            char *grown = realloc(buf, next);
+            if (!grown) { free(buf); perror("realloc"); exit(1); }
+            buf = grown;
+            cap = next;
+        }
+        buf[len++] = (char)c;
+    }
+    if (ferror(stdin)) { free(buf); perror("cplus: read stdin"); exit(1); }
+    buf[len] = '\0';
+    return buf;
+}
+
 /* ============================================================
  * REPL
  * ============================================================ */
@@ -122,6 +148,8 @@ static void repl(void) {
  *   ./cplus                       -> REPL
  *   ./cplus file.cp [args...]     -> jalankan file (args dibaca lewat argc()/arg(i))
  *   ./cplus -e "kode" [args...]   -> jalankan kode langsung
+ *   ./cplus --check file.cp       -> parse file tanpa menjalankannya
+ *   ./cplus --check-stdin NAME    -> parse stdin tanpa menjalankannya
  *   ./cplus -h | --help           -> bantuan
  *   ./cplus -v | --version        -> versi
  * Opsi hanya dibaca SEBELUM nama file; semua sesudahnya milik skrip.
@@ -135,9 +163,13 @@ static void usage(FILE *out) {
         "  cplus install MODULE      install a module from the C+ registry\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
+        "  cplus --check FILE         check syntax without running the script\n"
+        "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
         "\n"
         "Options:\n"
         "  -e, --eval CODE   run CODE instead of a file\n"
+        "  --check FILE      parse a file without evaluating it\n"
+        "  --check-stdin NAME  parse stdin without evaluating it\n"
         "  -h, --help        show this help\n"
         "  -v, --version     show the version\n");
 }
@@ -152,6 +184,8 @@ int main(int argc, char **argv) {
     }
 
     const char *code = NULL;
+    const char *check_path = NULL;
+    int check_from_stdin = 0;
     int i = 1;
 
     while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
@@ -170,10 +204,32 @@ int main(int argc, char **argv) {
             code = argv[i + 1];
             i += 2;
             break;
+        } else if (!strcmp(a, "--check") || !strcmp(a, "--check-stdin")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "cplus: option '%s' requires a file name\n", a);
+                return 2;
+            }
+            check_from_stdin = !strcmp(a, "--check-stdin");
+            check_path = argv[i + 1];
+            i += 2;
+            if (i < argc) {
+                fprintf(stderr, "cplus: %s does not accept script arguments\n", a);
+                return 2;
+            }
+            break;
         } else {
             fprintf(stderr, "cplus: unknown option '%s' (try --help)\n", a);
             return 2;
         }
+    }
+
+    if (check_path) {
+        module_init(argv[0], check_path);
+        char *src = check_from_stdin ? read_stdin() : read_file(check_path);
+        cp_error_source_set(check_path, src);
+        (void)parse(src);             /* jangan eval: check harus bebas efek samping */
+        free(src);
+        return 0;
     }
 
     if (code) {

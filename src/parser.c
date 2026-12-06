@@ -406,7 +406,7 @@ static Node *parse_block(Parser *p) {
         }
         skip_newlines(p);
     }
-    match(p, TOK_RBRACE);
+    expect(p, TOK_RBRACE, "'}' to close block");
     return n;
 }
 

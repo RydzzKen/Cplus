@@ -55,6 +55,18 @@ expect_err "install tanpa nama" "usage: cplus install MODULE" 2 "$CPLUS" install
 expect_err "nama install invalid" "invalid module name" 2 "$CPLUS" install "../invalid"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
 
+echo "== syntax check"
+expect_eq "check file tanpa eval" "" "$("$CPLUS" --check examples/hello.cp 2>&1)"
+expect_eq "check stdin tanpa eval" "" "$(printf 'print(1 / 0)\n' | "$CPLUS" --check-stdin '<stdin>' 2>&1)"
+check_file=$(mktemp)
+printf 'let good = 1\nlet broken = \n' > "$check_file"
+expect_err "check file parse error" "Parse error line 2" 1 "$CPLUS" --check "$check_file"
+printf 'if true {\n  print(1)\n' > "$check_file"
+expect_err "check file missing brace" "close block" 1 "$CPLUS" --check "$check_file"
+rm -f "$check_file"
+expect_err "check stdin parse error" "Parse error line 2" 1 \
+    sh -c 'printf "let good = 1\nlet broken = \n" | "$1" --check-stdin stdin.cp' sh "$CPLUS"
+
 echo "== argumen skrip"
 expect_eq "argc()"        "3"          "$("$CPLUS" -e 'print(argc())' a b c)"
 expect_eq "arg(1)"        "b"          "$("$CPLUS" -e 'print(arg(1))' a b c)"

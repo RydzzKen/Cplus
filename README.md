@@ -1,6 +1,6 @@
 # C+
 
-[![CI](https://github.com/USERNAME/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
+[![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
 ![Language: C99](https://img.shields.io/badge/language-C99-blue.svg)
 ![Version: 0.2](https://img.shields.io/badge/version-0.2-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
@@ -34,8 +34,8 @@ for i in range(10) {
 - Installer/update satu langkah lewat `install.sh` (build dari source)
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
-Untuk syntax highlighting di VS Code, lihat source extension di
-[`editors/vscode/`](editors/vscode/README.md).
+Extension VS Code di [`editors/vscode/`](editors/vscode/README.md) menyediakan syntax highlighting,
+diagnostik sintaks, dan autocomplete.
 
 ## Memulai
 
@@ -54,6 +54,7 @@ Cara lain menjalankan:
 ./cplus                          # REPL interaktif
 ./cplus skrip.cp budi 20         # skrip dengan argumen
 ./cplus -e 'print(1 + 2)'        # kode langsung
+./cplus --check skrip.cp         # cek sintaks tanpa menjalankan skrip
 ./cplus --help
 ```
 

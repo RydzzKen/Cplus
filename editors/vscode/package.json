@@ -1,12 +1,17 @@
 {
   "name": "cplus-language-support",
   "displayName": "C+ Language Support",
-  "description": "Syntax highlighting and basic editor support for the C+ language.",
+  "description": "Syntax highlighting, parse diagnostics, and autocomplete for C+.",
   "version": "0.1.0",
   "publisher": "rydzzken",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:cplus"
+  ],
   "files": [
     "README.md",
     "package.json",
+    "extension.js",
     "language-configuration.json",
     "syntaxes/**"
   ],
@@ -28,6 +33,16 @@
     "directory": "editors/vscode"
   },
   "contributes": {
+    "configuration": {
+      "title": "C+",
+      "properties": {
+        "cplus.executable": {
+          "type": "string",
+          "default": "cplus",
+          "description": "Path or command name of the C+ interpreter used for syntax checks."
+        }
+      }
+    },
     "languages": [
       {
         "id": "cplus",

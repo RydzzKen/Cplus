@@ -1,7 +1,6 @@
 # C+ Language Support for VS Code
 
-Syntax highlighting and basic editing support for C+ (`.cp`) files. This is a declarative VS Code
-extension; it does not require the C+ interpreter to be installed.
+Editor support for C+ (`.cp`) files.
 
 ## Features
 
@@ -9,6 +8,22 @@ extension; it does not require the C+ interpreter to be installed.
 - Uses `#` for line comments.
 - Matches braces, brackets, and parentheses, and indents blocks.
 - Associates `.cp` files with the C+ language mode.
+- Checks syntax while editing and reports parser errors in the Problems panel.
+- Completes C+ keywords, built-ins, standard modules, and functions declared in the current file.
+- Suggests common block snippets such as `if`, `for range`, and `try/catch`.
+
+Syntax highlighting works by itself. Diagnostics require a C+ interpreter with `--check-stdin` in
+`PATH`. To use a custom path, set `cplus.executable` in VS Code settings, for example:
+
+```json
+{
+  "cplus.executable": "/home/user/Cplus/cplus"
+}
+```
+
+Diagnostics run the parser only; the extension never executes the open script. They catch syntax
+errors, not runtime errors, unknown variables, or missing imported modules. The current lexer also
+ignores some unknown characters, so those may not be reported yet.
 
 ## Try it from this repository
 
@@ -33,5 +48,5 @@ published separately by a Marketplace publisher.
 
 ## Scope
 
-This first version provides syntax highlighting and editor basics only. It does not provide
-autocomplete, linting, or runtime diagnostics.
+Autocomplete is a lightweight static provider, not a full language server. It suggests functions
+declared in the current file but does not resolve project-specific imported module members.
