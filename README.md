@@ -36,8 +36,8 @@ for i in range(10) {
 Butuh `gcc` (atau compiler C99 lain) dan `make`.
 
 ```sh
-git clone https://github.com/USERNAME/cplus.git
-cd cplus
+git clone https://github.com/RydzzKen/Cplus.git
+cd Cplus
 make
 ./cplus examples/hello.cp        # Hello, World!
 ```
