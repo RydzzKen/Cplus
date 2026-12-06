@@ -25,6 +25,7 @@ for i in range(10) {
 - Variabel (`let`), fungsi, rekursi, dan **closure**
 - `if` / `else if` / `else`, `while`, `for ... in range(...)`, `break`, `continue`
 - Interpolasi string: `"Halo, ${nama}!"`
+- Array/list, dictionary, dan angka desimal (`float`)
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
@@ -100,8 +101,28 @@ apa adanya sebagai dua karakter; sekarang berarti baris baru.
 print("dia bilang \"halo\"\nbaris dua")
 ```
 
-Tipe nilai: **angka** (integer 32-bit), **string**, **boolean** (`true`/`false`), **`nil`**, dan **fungsi**.
+Tipe nilai: **angka** (integer 32-bit), **float** (64-bit), **string**, **boolean** (`true`/`false`),
+**`nil`**, **array**, **dictionary**, dan **fungsi**.
 Nilai yang dianggap salah di kondisi: `false`, `nil`, `0`, dan `""`. Sisanya benar.
+
+### Array, dictionary, dan float
+
+```
+let angka = [10, 2.5, 30]
+print(angka[1])                 # 2.5
+angka[0] = 12
+
+let user = {"nama": "Budi", "aktif": true}
+print(user["nama"], user.aktif) # Budi true
+user["umur"] = 20
+
+print(1.5 + 2, 7 / 2.0)        # 3.5 3.5
+```
+
+Indeks array dimulai dari 0. `len(...)` menerima string, array, atau dictionary. Nilai di luar indeks
+array menghasilkan `nil`; assignment array harus menunjuk indeks yang sudah ada. Array dan dictionary
+disalin sebagai referensi sehingga assignment elemen terlihat lewat variabel lain yang menunjuk koleksi
+yang sama. Kunci dictionary harus string.
 
 ### Operator
 
@@ -277,7 +298,7 @@ Hanya `http://` dan `https://`; redirect diikuti (maks 10), timeout 30 detik, re
 Build butuh paket libcurl (`apt install libcurl4-openssl-dev`, `brew install curl`); tanpa itu C+ tetap
 terbangun, tapi `http.get`/`http.post` menampilkan error.
 
-**`json`** (bawaan, ditulis dalam C; tanpa dependensi). Mengambil nilai dari string JSON lewat *path*:
+**`json`** (bawaan, ditulis dalam C; tanpa dependensi). Membaca JSON lewat *path* dan menulis nilai C+:
 
 ```
 import "http"
@@ -289,12 +310,16 @@ print(pesan)                                  # Hello, World!
 print(json.get(res.text, "status"))           # 200
 print(json.get(res.text, "user.name"))        # objek bersarang
 print(json.get(res.text, "items.0.title"))    # elemen array
+
+let data = {"nama": "Budi", "nilai": [9.5, 10.0]}
+json.write("data.json", data)
 ```
 
 | Fungsi | Keterangan |
 |---|---|
 | `json.get(teks, path)` | nilai di `path` dalam string JSON `teks` |
 | `json.quote(teks)` | `teks` sebagai literal string JSON lengkap dengan tanda kutip (`"` `\` dan karakter kontrol di-escape) |
+| `json.write(path, nilai)` | serialisasi nilai C+ ke file JSON; mengembalikan `true` jika berhasil |
 
 Path memakai titik sebagai pemisah; angka dipakai sebagai indeks kalau yang dilewati adalah array.
 Path kosong (`""`) menunjuk ke seluruh dokumen. Modul ini jalan untuk string JSON apa pun, tidak harus dari `http`.
@@ -306,7 +331,8 @@ Path kosong (`""`) menunjuk ke seluruh dokumen. Modul ini jalan untuk string JSO
 | `true` / `false` | boolean |
 | `null` | `nil` |
 | objek atau array | teks JSON mentah, jadi bisa dipanggil `json.get` lagi |
-| angka desimal (`3.14`, `1e5`) atau di luar 32-bit | string berisi teks aslinya (belum ada float) |
+| angka desimal (`3.14`, `1e5`) | float |
+| angka bulat di luar 32-bit | string berisi teks aslinya |
 | path tidak ada, atau `teks` bukan JSON valid | `nil` |
 
 Path bisa disusun dengan interpolasi, mis. `json.get(teks, "items.${i}.title")` di dalam `for`.
@@ -322,6 +348,20 @@ let res = http.post_json(url, body)
 
 Yang menimbulkan error hanya pemakaian yang salah (jumlah argumen salah, atau argumen bukan string).
 Kunci yang mengandung titik tidak bisa dijangkau lewat path. Kedalaman objek/array dibatasi 256 tingkat.
+
+**`env`** (bawaan, ditulis dalam C; tanpa dependensi). `env.load(path)` membaca file `.env` dan
+mengembalikan dictionary dengan nilai-nilai sebagai string:
+
+```
+import "env"
+let config = env.load(".env")
+let API_KEY = config["API_KEY"]
+print(API_KEY)
+```
+
+Baris kosong dan komentar `#` dilewati; `export KEY=...`, spasi di sekitar `=`, dan nilai berpetik
+tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nilai `.env` tidak otomatis
+dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
@@ -369,6 +409,7 @@ time.sleep(1)
 | [`examples/http.cp`](examples/http.cp) | modul `http` (butuh internet) |
 | [`examples/waktu.cp`](examples/waktu.cp) | modul `time` dan `datetime` |
 | [`examples/json.cp`](examples/json.cp) | modul `json`: `json.get` dengan path dan `json.quote` |
+| [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
 | [`examples/gemini.cp`](examples/gemini.cp) | chatbot Gemini API (`http.post_json` + `json`; butuh internet, libcurl, API key) |
 | [`examples/kalkulator.cp`](examples/kalkulator.cp) | kalkulator interaktif sekaligus mode baris perintah |
 
@@ -397,6 +438,7 @@ src/
   http.[ch]     modul bawaan `http` (libcurl)
   datetime.[ch] modul bawaan `time` dan `datetime`
   json.[ch]     modul bawaan `json`
+  dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   env.[ch]      nilai dan scope
   module.[ch]   pencarian dan pemuatan modul
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
@@ -408,8 +450,8 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 
 ## Batasan saat ini
 
-- Angka hanya integer 32-bit; overflow tidak dicek. Belum ada float.
-- Belum ada array/list atau tipe koleksi lain, jadi `range(...)` hanya untuk `for`.
+- Integer tetap 32-bit dan overflow tidak dicek. Float memakai presisi `double`.
+- Array dan dictionary mendukung pembacaan serta assignment elemen; belum ada loop langsung `for ... in` pada koleksi.
 - String di dalam `${...}` belum bisa (`"${f("x")}"` gagal; simpan dulu ke variabel). Escape belum mendukung
   `\0`, `\xNN`, atau `\uXXXX`.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
@@ -424,6 +466,6 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `time` / `datetime`
 - [x] Modul `http` untuk mengirim request
 - [x] Modul `json` (`json.get` dengan path)
-- [ ] Float dan array
+- [x] Float, array/list, dan dictionary
 - [ ] Instal modul eksternal (`cplus install`)
 - [ ] Pesan error parser yang lebih ramah

@@ -3,6 +3,7 @@
 const char *token_type_name(TokenType type) {
     switch (type) {
         case TOK_NUMBER:  return "TOK_NUMBER";
+        case TOK_FLOAT:   return "TOK_FLOAT";
         case TOK_STRING:  return "TOK_STRING";
         case TOK_TRUE:    return "TOK_TRUE";
         case TOK_FALSE:   return "TOK_FALSE";
@@ -41,6 +42,9 @@ const char *token_type_name(TokenType type) {
         case TOK_RPAREN:  return "TOK_RPAREN";
         case TOK_LBRACE:  return "TOK_LBRACE";
         case TOK_RBRACE:  return "TOK_RBRACE";
+        case TOK_LBRACKET:return "TOK_LBRACKET";
+        case TOK_RBRACKET:return "TOK_RBRACKET";
+        case TOK_COLON:   return "TOK_COLON";
         case TOK_COMMA:   return "TOK_COMMA";
         case TOK_NEWLINE: return "TOK_NEWLINE";
         case TOK_EOF:     return "TOK_EOF";

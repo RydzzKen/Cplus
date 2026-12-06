@@ -3,3 +3,11 @@
 /.prefix
 *.o
 *.dSYM/
+
+# rahasia lokal; template contoh tetap boleh di-commit
+.env
+.env.*
+!.env.example
+
+# output dari examples/data.cp
+/data.json

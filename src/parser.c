@@ -173,6 +173,47 @@ static Node *parse_primary(Parser *p) {
         n->ival = t->ival;
         return n;
     }
+    if (t->type == TOK_FLOAT) {
+        advance(p);
+        Node *n = new_node(NODE_FLOAT, t->line);
+        n->fval = t->fval;
+        return n;
+    }
+    if (t->type == TOK_LBRACKET) {
+        advance(p);
+        Node *n = new_node(NODE_ARRAY, t->line);
+        int cap = 4;
+        n->args = malloc(sizeof(Node*) * cap);
+        skip_newlines(p);
+        while (!check(p, TOK_RBRACKET) && !check(p, TOK_EOF)) {
+            if (n->arg_count >= cap) { cap *= 2; n->args = realloc(n->args, sizeof(Node*) * cap); }
+            n->args[n->arg_count++] = parse_expr(p);
+            skip_newlines(p);
+            if (!match(p, TOK_COMMA)) break;
+            skip_newlines(p);
+        }
+        expect(p, TOK_RBRACKET, "']' to close array");
+        return n;
+    }
+    if (t->type == TOK_LBRACE) {
+        advance(p);
+        Node *n = new_node(NODE_DICT, t->line);
+        int cap = 8;
+        n->args = malloc(sizeof(Node*) * cap);
+        skip_newlines(p);
+        while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+            if (n->arg_count + 2 > cap) { cap *= 2; n->args = realloc(n->args, sizeof(Node*) * cap); }
+            Node *key = parse_expr(p);
+            expect(p, TOK_COLON, "':' after dictionary key");
+            n->args[n->arg_count++] = key;
+            n->args[n->arg_count++] = parse_expr(p);
+            skip_newlines(p);
+            if (!match(p, TOK_COMMA)) break;
+            skip_newlines(p);
+        }
+        expect(p, TOK_RBRACE, "'}' to close dictionary");
+        return n;
+    }
     if (t->type == TOK_STRING) {
         advance(p);
         return parse_string_literal(t);
@@ -232,6 +273,13 @@ static Node *parse_postfix(Parser *p) {
             m->name = nm->start;
             m->name_len = nm->length;
             e = m;
+        } else if (check(p, TOK_LBRACKET)) {
+            Token *lb = advance(p);
+            Node *idx = new_node(NODE_INDEX, lb->line);
+            idx->left = e;
+            idx->right = parse_expr(p);
+            expect(p, TOK_RBRACKET, "']' after index");
+            e = idx;
         } else if (check(p, TOK_LPAREN)) {
             Token *lp = advance(p);
             Node *c = new_node(NODE_CALL, lp->line);
@@ -524,6 +572,21 @@ static Node *parse_statement(Parser *p) {
         n->name_len = t->length;
         n->value = parse_expr(p);
         return n;
+    }
+
+    if (t->type == TOK_IDENT) {
+        Node *target = parse_expr(p);
+        if (match(p, TOK_ASSIGN)) {
+            if (target->type != NODE_INDEX && target->type != NODE_MEMBER) {
+                cp_report("Parse error line %d: assignment target must be an array index or dictionary key\n", t->line);
+                cp_abort();
+            }
+            Node *n = new_node(NODE_INDEX_ASSIGN, t->line);
+            n->left = target;
+            n->value = parse_expr(p);
+            return n;
+        }
+        return target;
     }
 
     /* expression statement (termasuk call seperti print) */

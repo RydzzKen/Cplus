@@ -9,6 +9,7 @@
 typedef enum {
     /* literals */
     TOK_NUMBER,     /* 123        */
+    TOK_FLOAT,      /* 3.14       */
     TOK_STRING,     /* "halo"     */
     TOK_TRUE,       /* true       */
     TOK_NIL,        /* nil        */
@@ -52,6 +53,9 @@ typedef enum {
     TOK_RPAREN,     /* )          */
     TOK_LBRACE,     /* {          */
     TOK_RBRACE,     /* }          */
+    TOK_LBRACKET,   /* [          */
+    TOK_RBRACKET,   /* ]          */
+    TOK_COLON,      /* :          */
     TOK_COMMA,      /* ,          */
     TOK_DOT,        /* .          */
     TOK_NEWLINE,    /* \n         */
@@ -71,6 +75,7 @@ typedef struct {
 
     /* nilai yang sudah di-parse (opsional, diisi lexer) */
     int   ival;         /* untuk TOK_NUMBER       */
+    double fval;        /* untuk TOK_FLOAT        */
 } Token;
 
 /* ============================================================

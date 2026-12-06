@@ -21,6 +21,7 @@ static Token make_token(Lexer *lx, TokenType type, int start, int length) {
     t.length = length;
     t.line = lx->line;
     t.ival = 0;
+    t.fval = 0;
     return t;
 }
 
@@ -53,7 +54,30 @@ Token lexer_next(Lexer *lx) {
         if (isdigit((unsigned char)c)) {
             int start = lx->pos;
             while (isdigit((unsigned char)peek(lx))) advance(lx);
-            Token t = make_token(lx, TOK_NUMBER, start, lx->pos - start);
+            int is_float = 0;
+            if (peek(lx) == '.' && isdigit((unsigned char)peek_next(lx))) {
+                is_float = 1;
+                advance(lx);
+                while (isdigit((unsigned char)peek(lx))) advance(lx);
+            }
+            if ((peek(lx) == 'e' || peek(lx) == 'E') &&
+                (isdigit((unsigned char)peek_next(lx)) ||
+                 ((peek_next(lx) == '+' || peek_next(lx) == '-') &&
+                  isdigit((unsigned char)lx->source[lx->pos + 2])))) {
+                is_float = 1;
+                advance(lx);
+                if (peek(lx) == '+' || peek(lx) == '-') advance(lx);
+                while (isdigit((unsigned char)peek(lx))) advance(lx);
+            }
+            Token t = make_token(lx, is_float ? TOK_FLOAT : TOK_NUMBER, start, lx->pos - start);
+            if (is_float) {
+                char *num = malloc((size_t)t.length + 1);
+                memcpy(num, t.start, (size_t)t.length);
+                num[t.length] = '\0';
+                t.fval = strtod(num, NULL);
+                free(num);
+                return t;
+            }
             /* parse angka */
             int val = 0;
             for (int i = 0; i < t.length; i++)
@@ -132,6 +156,9 @@ Token lexer_next(Lexer *lx) {
             case ')': return make_token(lx, TOK_RPAREN, start, 1);
             case '{': return make_token(lx, TOK_LBRACE, start, 1);
             case '}': return make_token(lx, TOK_RBRACE, start, 1);
+            case '[': return make_token(lx, TOK_LBRACKET, start, 1);
+            case ']': return make_token(lx, TOK_RBRACKET, start, 1);
+            case ':': return make_token(lx, TOK_COLON, start, 1);
             case ',': return make_token(lx, TOK_COMMA,  start, 1);
             case '.': return make_token(lx, TOK_DOT,    start, 1);
             default:

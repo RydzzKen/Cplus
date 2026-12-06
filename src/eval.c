@@ -3,6 +3,7 @@
 #include "http.h"
 #include "datetime.h"
 #include "json.h"
+#include "dotenv.h"
 #include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,10 +39,13 @@ static char *to_text(Value v) {
     switch (v.type) {
         case VAL_NIL:    t = "nil"; break;
         case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%d", v.ival); t = tmp; break;
+        case VAL_FLOAT: snprintf(tmp, sizeof tmp, "%.15g", v.fval); t = tmp; break;
         case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
         case VAL_STRING: t = v.sval ? v.sval : ""; break;
         case VAL_FUNC:   t = "<fn>"; break;
         case VAL_MODULE: { const char *rt = value_response_text(v); t = rt ? rt : "<module>"; break; }
+        case VAL_ARRAY: t = "<array>"; break;
+        case VAL_DICT: t = "<dictionary>"; break;
     }
     size_t len = strlen(t);
     char *r = malloc(len + 1);
@@ -50,14 +54,22 @@ static char *to_text(Value v) {
 }
 
 static int values_equal(Value a, Value b) {
+    if ((a.type == VAL_NUMBER || a.type == VAL_FLOAT) &&
+        (b.type == VAL_NUMBER || b.type == VAL_FLOAT)) {
+        double x = a.type == VAL_FLOAT ? a.fval : a.ival;
+        double y = b.type == VAL_FLOAT ? b.fval : b.ival;
+        return x == y;
+    }
     if (a.type != b.type) return 0;
     switch (a.type) {
         case VAL_NIL:    return 1;
         case VAL_NUMBER:
         case VAL_BOOL:   return a.ival == b.ival;
+        case VAL_FLOAT:  return a.fval == b.fval;
         case VAL_STRING: return strcmp(a.sval, b.sval) == 0;
         case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
         case VAL_MODULE: return a.env == b.env;
+        case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
     }
     return 0;
 }
@@ -88,26 +100,34 @@ static Value eval_binary(Node *n, Env *env) {
         out = value_string(buf, (int)(lx + ly));
         free(x); free(y); free(buf);
     } else {
-        if (l.type != VAL_NUMBER || r.type != VAL_NUMBER) {
+        int ln = l.type == VAL_NUMBER || l.type == VAL_FLOAT;
+        int rn = r.type == VAL_NUMBER || r.type == VAL_FLOAT;
+        if (!ln || !rn) {
             cp_report("Error line %d: operator requires numbers\n", n->line);
             cp_abort();
         }
+        double lv = l.type == VAL_FLOAT ? l.fval : l.ival;
+        double rv = r.type == VAL_FLOAT ? r.fval : r.ival;
+        if (n->op == TOK_PERCENT && (l.type == VAL_FLOAT || r.type == VAL_FLOAT)) {
+            cp_report("Error line %d: modulo requires integers\n", n->line);
+            cp_abort();
+        }
         switch (n->op) {
-            case TOK_PLUS:  out = value_number(l.ival + r.ival); break;
-            case TOK_MINUS: out = value_number(l.ival - r.ival); break;
-            case TOK_STAR:  out = value_number(l.ival * r.ival); break;
+            case TOK_PLUS:  out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv + rv) : value_number(l.ival + r.ival); break;
+            case TOK_MINUS: out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv - rv) : value_number(l.ival - r.ival); break;
+            case TOK_STAR:  out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv * rv) : value_number(l.ival * r.ival); break;
             case TOK_SLASH:
-                if (r.ival == 0) { cp_report("Error line %d: division by zero\n", n->line); cp_abort(); }
-                out = value_number(l.ival / r.ival);
+                if (rv == 0) { cp_report("Error line %d: division by zero\n", n->line); cp_abort(); }
+                out = (l.type == VAL_NUMBER && r.type == VAL_NUMBER) ? value_number(l.ival / r.ival) : value_float(lv / rv);
                 break;
             case TOK_PERCENT:
                 if (r.ival == 0) { cp_report("Error line %d: modulo by zero\n", n->line); cp_abort(); }
                 out = value_number(l.ival % r.ival);
                 break;
-            case TOK_GT: out = value_bool(l.ival >  r.ival); break;
-            case TOK_LT: out = value_bool(l.ival <  r.ival); break;
-            case TOK_GE: out = value_bool(l.ival >= r.ival); break;
-            case TOK_LE: out = value_bool(l.ival <= r.ival); break;
+            case TOK_GT: out = value_bool(lv >  rv); break;
+            case TOK_LT: out = value_bool(lv <  rv); break;
+            case TOK_GE: out = value_bool(lv >= rv); break;
+            case TOK_LE: out = value_bool(lv <= rv); break;
             default: break;
         }
     }
@@ -217,6 +237,9 @@ static Value builtin_int(Node *call, Env *env) {
     Value out = value_nil();
     if (v.type == VAL_NUMBER || v.type == VAL_BOOL) {
         out = value_number(v.ival);
+    } else if (v.type == VAL_FLOAT) {
+        if (v.fval >= -2147483648.0 && v.fval <= 2147483647.0)
+            out = value_number((int)v.fval);
     } else if (v.type == VAL_STRING) {
         const char *s = v.sval;
         while (*s == ' ' || *s == '\t') s++;
@@ -249,12 +272,12 @@ static Value builtin_str(Node *call, Env *env) {
 static Value builtin_len(Node *call, Env *env) {
     need_args(call, "len", 1);
     Value v = eval_expr(call->args[0], env);
-    if (v.type != VAL_STRING) {
+    if (v.type != VAL_STRING && v.type != VAL_ARRAY && v.type != VAL_DICT) {
         value_free(v);
-        cp_report("Error line %d: len() requires a string\n", call->line);
+        cp_report("Error line %d: len() requires a string, array, or dictionary\n", call->line);
         cp_abort();
     }
-    Value out = value_number((int)strlen(v.sval));
+    Value out = value_number(v.type == VAL_STRING ? (int)strlen(v.sval) : value_collection_length(v));
     value_free(v);
     return out;
 }
@@ -303,6 +326,11 @@ static Value builtin_substr(Node *call, Env *env) {
 
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
 static Value member_of(Node *n, Value o) {
+    if (o.type == VAL_DICT) {
+        Value *v = value_dict_get(o, n->name, n->name_len);
+        if (!v) return value_nil();
+        return value_copy(*v);
+    }
     if (o.type != VAL_MODULE) {
         cp_report("Error line %d: '.%.*s' can only be used on a module\n",
                 n->line, n->name_len, n->name);
@@ -317,6 +345,55 @@ static Value member_of(Node *n, Value o) {
     return value_copy(*v);
 }
 
+static Value index_of(Node *n, Env *env) {
+    Value obj = eval_expr(n->left, env);
+    Value key = eval_expr(n->right, env);
+    Value out = value_nil();
+    if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
+        int i = key.ival;
+        Value *v = value_collection_at(obj, i);
+        if (i >= 0 && v) out = value_copy(*v);
+    } else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
+        Value *v = value_dict_get(obj, key.sval, (int)strlen(key.sval));
+        if (v) out = value_copy(*v);
+    } else {
+        value_free(obj); value_free(key);
+        cp_report("Error line %d: index requires array[number] or dictionary[string]\n", n->line);
+        cp_abort();
+    }
+    value_free(obj); value_free(key);
+    return out;
+}
+
+static int assign_index(Node *n, Env *env) {
+    Value obj = eval_expr(n->left->left, env);
+    Value key;
+    if (n->left->type == NODE_INDEX) key = eval_expr(n->left->right, env);
+    else {
+        key = value_string(n->left->name, n->left->name_len);
+    }
+    Value rhs = eval_expr(n->value, env);
+    int ok = 0;
+    if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER)
+        ok = value_array_set(obj, key.ival, rhs);
+    else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
+        value_dict_set(&obj, key.sval, (int)strlen(key.sval), rhs);
+        ok = 1;
+    } else {
+        value_free(rhs); value_free(key); value_free(obj);
+        cp_report("Error line %d: assignment requires array[number] or dictionary[string]\n", n->line);
+        cp_abort();
+    }
+    value_free(key);
+    value_free(obj);
+    if (!ok) {
+        value_free(rhs);
+        cp_report("Error line %d: array index is out of range\n", n->line);
+        cp_abort();
+    }
+    return SIG_NONE;
+}
+
 /* panggil fungsi dari modul bawaan (mis. http.get(...), time.now()) */
 static Value call_native(Node *call, Env *env, const char *mod) {
     Node *m = call->left;
@@ -327,6 +404,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     if      (strcmp(mod, "http") == 0) r = http_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "time") == 0) r = time_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "json") == 0) r = json_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "env") == 0) r = dotenv_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     for (int i = 0; i < argc; i++) value_free(args[i]);
     free(args);
@@ -365,6 +443,7 @@ static Value eval_call(Node *n, Env *env) {
 static Value eval_expr(Node *n, Env *env) {
     switch (n->type) {
         case NODE_NUMBER: return value_number(n->ival);
+        case NODE_FLOAT:  return value_float(n->fval);
         case NODE_STRING: return value_string(n->start, n->length);
         case NODE_INTERP: return eval_interp(n, env);
         case NODE_BOOL:   return value_bool(n->ival);
@@ -379,14 +458,37 @@ static Value eval_expr(Node *n, Env *env) {
             return value_copy(*v);
         }
         case NODE_MEMBER: return member_of(n, eval_expr(n->left, env));
+        case NODE_INDEX: return index_of(n, env);
+        case NODE_ARRAY: {
+            Value a = value_collection(VAL_ARRAY);
+            for (int i = 0; i < n->arg_count; i++)
+                value_array_push(&a, eval_expr(n->args[i], env));
+            return a;
+        }
+        case NODE_DICT: {
+            Value d = value_collection(VAL_DICT);
+            for (int i = 0; i + 1 < n->arg_count; i += 2) {
+                Value k = eval_expr(n->args[i], env);
+                if (k.type != VAL_STRING) {
+                    value_free(k); value_free(d);
+                    cp_report("Error line %d: dictionary keys must be strings\n", n->line);
+                    cp_abort();
+                }
+                Value v = eval_expr(n->args[i + 1], env);
+                value_dict_set(&d, k.sval, (int)strlen(k.sval), v);
+                value_free(k);
+            }
+            return d;
+        }
         case NODE_UNARY: {
             Value v = eval_expr(n->operand, env);
             if (n->op == TOK_NOT) return value_bool(!is_truthy(v));
-            if (v.type != VAL_NUMBER) {
+            if (v.type != VAL_NUMBER && v.type != VAL_FLOAT) {
                 cp_report("Error line %d: '-' requires a number\n", n->line);
                 cp_abort();
             }
-            v.ival = -v.ival;
+            if (v.type == VAL_FLOAT) v.fval = -v.fval;
+            else v.ival = -v.ival;
             return v;
         }
         case NODE_BINARY: return eval_binary(n, env);
@@ -417,7 +519,9 @@ static int is_truthy(Value c) {
         case VAL_NIL:    t = 0; break;
         case VAL_BOOL:
         case VAL_NUMBER: t = c.ival != 0; break;
+        case VAL_FLOAT: t = c.fval != 0; break;
         case VAL_STRING: t = c.sval && c.sval[0] != '\0'; break;
+        case VAL_ARRAY: case VAL_DICT: t = value_collection_length(c) != 0; break;
         default: break;
     }
     value_free(c);
@@ -476,6 +580,8 @@ static int eval_stmt(Node *n, Env *env) {
             }
             return SIG_NONE;
         }
+        case NODE_INDEX_ASSIGN:
+            return assign_index(n, env);
         case NODE_FUNC: {
             /* fn nama(...) { } -> daftarkan sebagai variabel */
             if (n->name) {
@@ -553,7 +659,7 @@ static int eval_stmt(Node *n, Env *env) {
 static void exec_top(Node *stmt, Env *env, int echo) {
     if (echo) {
         switch (stmt->type) {
-            case NODE_LET: case NODE_ASSIGN: case NODE_FUNC: case NODE_RETURN:
+            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_FUNC: case NODE_RETURN:
             case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
             case NODE_BREAK: case NODE_CONTINUE:
                 break;

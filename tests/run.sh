@@ -33,7 +33,11 @@ echo "== contoh di examples/"
 for exp in tests/expected/*.out; do
     name=$(basename "$exp" .out)
     in=tests/expected/$name.in
-    if [ -f "$in" ]; then out=$("$CPLUS" "examples/$name.cp" < "$in" 2>&1)
+    if [ "$name" = data ]; then
+        tmp=$(mktemp)
+        out=$("$CPLUS" "examples/$name.cp" "$tmp" 2>&1 < /dev/null)
+        rm -f "$tmp"
+    elif [ -f "$in" ]; then out=$("$CPLUS" "examples/$name.cp" < "$in" 2>&1)
     else                  out=$("$CPLUS" "examples/$name.cp" 2>&1 < /dev/null); fi
     expect_eq "$name.cp" "$(cat "$exp")" "$out"
 done
@@ -71,6 +75,16 @@ expect_eq "menu interaktif" "Total perhitungan: 1" \
     "$(printf '1\n2\n3\n0\n' | "$CPLUS" $K | grep -o 'Total perhitungan: [0-9]*')"
 
 echo "== bahasa"
+expect_eq "array/dictionary/float" "9.5 3.14 Budi" "$("$CPLUS" -e 'let a = [1, 9.5]
+let d = {"nama": "Budi", "pi": 3.14}
+print(a[1], d.pi, d.nama)')"
+expect_eq "mutasi array dan dictionary" "[7, 2] 3" "$("$CPLUS" -e 'let a = [1, 2]
+let b = a
+a[0] = 7
+let d = {}
+d["x"] = 3
+print(b, d.x)')"
+expect_eq "operasi float" "0.3 true" "$("$CPLUS" -e 'print(0.1 + 0.2, 2.5 > 2)')"
 expect_eq "else if"     "B"     "$("$CPLUS" -e 'let n = 85
 if n >= 90 { print("A") } else if n >= 80 { print("B") } else { print("C") }')"
 expect_eq "modulo"      "2"     "$("$CPLUS" -e 'print(17 % 5)')"
@@ -247,6 +261,8 @@ expect_eq "json: lewat skalar"    "nil"           "$(jget "$DOC" message.x)"
 expect_eq "json: indeks 01"       "nil"           "$(jget "$DOC" items.01)"
 expect_eq "json: string kosong"   ""              "$(jget "$DOC" empty)"
 expect_eq "json: desimal = teks"  "3.14"          "$(jget "$DOC" pi)"
+expect_eq "json: desimal = float" "3.14"          "$(printf '%s\n' '{"pi":3.14}' | "$CPLUS" -e 'import "json"
+print(json.get(input(), "pi") + 0)')"
 expect_eq "json: angka besar"     "99999999999"   "$(jget "$DOC" big)"
 expect_eq "json: escape + utf-8"  "a
 b é 😀 \"q\""   "$(jget "$DOC" esc)"
@@ -300,6 +316,18 @@ expect_err "json: jumlah argumen"    "requires 2 argument(s)"       1 "$CPLUS" -
 json.get("x")'
 expect_err "json: fungsi tidak ada"  "has no function 'nope'"       1 "$CPLUS" -e 'import "json"
 json.nope("x", "a")'
+out=$(mktemp)
+expect_eq "json.write()" "true" "$("$CPLUS" -e "import \"json\"
+print(json.write(\"$out\", {\"items\": [1, 2.5], \"ok\": true}))")"
+expect_eq "json.write() output" '{"items":[1,2.5],"ok":true}' "$(tr -d '\n' < "$out")"
+rm -f "$out"
+
+echo "== modul env"
+expect_eq "env.load()" "C+ Test 8080 true nilai" "$("$CPLUS" -e 'import "env"
+let e = env.load("tests/fixtures/sample.env")
+print(e.APP_NAME, e.PORT, e.DEBUG, e.INLINE)')"
+expect_err "env.load(): fungsi tidak ada" "has no function 'missing'" 1 "$CPLUS" -e 'import "env"
+env.missing()'
 
 echo "== modul time / datetime (TZ=UTC)"
 TZ=UTC; export TZ

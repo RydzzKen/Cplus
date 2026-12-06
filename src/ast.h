@@ -5,6 +5,7 @@
 
 typedef enum {
     NODE_NUMBER,
+    NODE_FLOAT,
     NODE_STRING,
     NODE_INTERP,
     NODE_BOOL,
@@ -14,9 +15,13 @@ typedef enum {
     NODE_UNARY,
     NODE_LET,
     NODE_ASSIGN,
+    NODE_INDEX_ASSIGN,
     NODE_PRINT,
     NODE_CALL,
     NODE_MEMBER,
+    NODE_INDEX,
+    NODE_ARRAY,
+    NODE_DICT,
     NODE_FUNC,
     NODE_RETURN,
     NODE_IMPORT,
@@ -38,6 +43,7 @@ struct Node {
 
     /* literals */
     int ival;
+    double fval;
     const char *start;
     int length;
 

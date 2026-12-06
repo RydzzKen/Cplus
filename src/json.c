@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <math.h>
 
 #define JSON_MAX_DEPTH 256   /* batas kedalaman objek/array (cegah stack overflow) */
 
@@ -264,7 +265,17 @@ static Value to_value(const char *p) {
                 long long x = strtoll(buf, NULL, 10);
                 if (x >= INT_MIN && x <= INT_MAX) return value_number((int)x);
             }
-            return value_string(p, n);   /* desimal / terlalu besar: teks aslinya */
+            if (!integral) {
+                char buf[128];
+                if (n < (int)sizeof(buf)) {
+                    memcpy(buf, p, (size_t)n);
+                    buf[n] = '\0';
+                    char *tail;
+                    double d = strtod(buf, &tail);
+                    if (*tail == '\0' && isfinite(d)) return value_float(d);
+                }
+            }
+            return value_string(p, n);   /* angka bulat di luar jangkauan 32-bit */
         }
     }
 }
@@ -317,9 +328,105 @@ static Value json_quote(const char *s) {
     return v;
 }
 
+typedef struct { char *data; size_t len, cap; } JsonBuf;
+
+static void jb_add(JsonBuf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 128;
+        while (cap < b->len + n + 1) cap *= 2;
+        b->data = realloc(b->data, cap);
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static int json_encode(JsonBuf *b, Value v, int depth) {
+    if (depth > JSON_MAX_DEPTH) return 0;
+    char num[64];
+    switch (v.type) {
+        case VAL_NIL: jb_add(b, "null", 4); return 1;
+        case VAL_BOOL: {
+            const char *s = v.ival ? "true" : "false";
+            jb_add(b, s, strlen(s)); return 1;
+        }
+        case VAL_NUMBER:
+            snprintf(num, sizeof num, "%d", v.ival);
+            jb_add(b, num, strlen(num)); return 1;
+        case VAL_FLOAT:
+            if (!isfinite(v.fval)) return 0;
+            snprintf(num, sizeof num, "%.17g", v.fval);
+            jb_add(b, num, strlen(num)); return 1;
+        case VAL_STRING: {
+            Value q = json_quote(v.sval ? v.sval : "");
+            jb_add(b, q.sval, strlen(q.sval));
+            value_free(q);
+            return 1;
+        }
+        case VAL_ARRAY:
+        case VAL_DICT: {
+            int count = value_collection_length(v);
+            char open = v.type == VAL_ARRAY ? '[' : '{';
+            char close = v.type == VAL_ARRAY ? ']' : '}';
+            jb_add(b, &open, 1);
+            for (int i = 0; i < count; i++) {
+                if (i) jb_add(b, ",", 1);
+                if (v.type == VAL_DICT) {
+                    Value key = value_string(value_collection_key(v, i),
+                                             (int)strlen(value_collection_key(v, i)));
+                    Value q = json_quote(key.sval);
+                    jb_add(b, q.sval, strlen(q.sval));
+                    value_free(key); value_free(q);
+                    jb_add(b, ":", 1);
+                }
+                Value *child = value_collection_at(v, i);
+                if (!child || !json_encode(b, *child, depth + 1)) return 0;
+            }
+            jb_add(b, &close, 1);
+            return 1;
+        }
+        default: return 0;
+    }
+}
+
+static Value json_write(int line, Value *args, int argc) {
+    if (argc != 2) {
+        cp_report("Error line %d: json.write() requires 2 argument(s)\n", line);
+        cp_abort();
+    }
+    if (args[0].type != VAL_STRING) {
+        cp_report("Error line %d: json.write() requires path to be a string\n", line);
+        cp_abort();
+    }
+    JsonBuf b = {0};
+    if (!json_encode(&b, args[1], 0)) {
+        free(b.data);
+        cp_report("Error line %d: json.write() cannot serialize this value (or nesting is too deep)\n", line);
+        cp_abort();
+    }
+    FILE *f = fopen(args[0].sval, "w");
+    if (!f) {
+        free(b.data);
+        cp_report("Error line %d: json.write() cannot open '%s'\n", line, args[0].sval);
+        cp_abort();
+    }
+    int ok = fputs(b.data ? b.data : "", f) >= 0;
+    if (fputc('\n', f) == EOF) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) {
+        free(b.data);
+        cp_report("Error line %d: json.write() failed writing '%s'\n", line, args[0].sval);
+        cp_abort();
+    }
+    free(b.data);
+    return value_bool(1);
+}
+
 /* ---------------------------------------------------------------- entry */
 
 Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    if (fn_is(fn, fnlen, "write")) return json_write(line, args, argc);
     if (fn_is(fn, fnlen, "quote")) {
         if (argc != 1) {
             cp_report("Error line %d: json.quote() requires 1 argument(s)\n", line);

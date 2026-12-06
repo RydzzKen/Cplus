@@ -7,29 +7,44 @@
 typedef enum {
     VAL_NIL,
     VAL_NUMBER,
+    VAL_FLOAT,
     VAL_STRING,
     VAL_BOOL,
     VAL_FUNC,
-    VAL_MODULE
+    VAL_MODULE,
+    VAL_ARRAY,
+    VAL_DICT
 } ValueType;
 
 struct Node;
 struct Env;
+struct Collection;
 
 typedef struct {
     ValueType type;
     int   ival;          /* number / bool */
+    double fval;         /* float */
     char *sval;          /* string (owned) */
     struct Node *fn;     /* VAL_FUNC: node fungsi (AST) */
     struct Env  *env;    /* VAL_FUNC: closure, VAL_MODULE: isi modul */
+    struct Collection *collection;
 } Value;
 
 Value value_number(int v);
+Value value_float(double v);
 Value value_bool(int v);
 Value value_string(const char *s, int len);
 Value value_nil(void);
 Value value_func(struct Node *fn, struct Env *closure);
 Value value_module(struct Env *env);
+Value value_collection(ValueType type);
+void value_array_push(Value *array, Value v);
+int value_array_set(Value array, int index, Value v);
+void value_dict_set(Value *dict, const char *key, int len, Value v);
+Value *value_dict_get(Value dict, const char *key, int len);
+int value_collection_length(Value v);
+Value *value_collection_at(Value v, int index);
+const char *value_collection_key(Value v, int index);
 Value value_copy(Value v);
 void  value_free(Value v);
 void  value_print(Value v);
