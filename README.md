@@ -31,6 +31,9 @@ for i in range(10) {
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
 - Pesan error dengan nama file, nomor baris, dan cuplikan kode
+- Installer/update satu langkah lewat `install.sh` (build dari source)
+
+Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
 
 ## Memulai
 
@@ -53,6 +56,24 @@ Cara lain menjalankan:
 ```
 
 ### Memasang ke sistem
+
+Untuk instalasi/update tanpa `git clone`, unduh script installer lalu jalankan:
+
+```sh
+curl -fsSLo "$HOME/cplus-install.sh" https://raw.githubusercontent.com/RydzzKen/Cplus/master/install.sh
+sh "$HOME/cplus-install.sh"
+```
+
+Script memasang ke `$HOME/.local` di Linux biasa, atau `$PREFIX` di Termux, tanpa `sudo`.
+Untuk memilih lokasi lain, tambahkan `--prefix /path/tujuan`. Jalankan lagi script yang sama untuk
+membangun dan memasang versi terbaru dari branch `master`; script mengunduh source archive, jadi `git`
+tidak diperlukan. Di Termux, siapkan compiler dan alat build terlebih dahulu, misalnya
+`pkg install clang make tar curl`.
+
+Sebaiknya tinjau `install.sh` sebelum menjalankannya. File sementara memakai `TMPDIR` jika bisa ditulis,
+dan jika tidak, memakai `$HOME/.cache/cplus/tmp`.
+
+Instalasi manual dari checkout source juga tetap tersedia:
 
 ```sh
 sudo make install                # ke /usr/local/bin dan /usr/local/share/cplus
@@ -244,6 +265,8 @@ Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memas
 Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
 repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
 clamp, interpolasi, dan perbandingan float dengan toleransi.
+Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file sementara dibuat di
+`$HOME/.cache/cplus/tmp` agar tidak bergantung pada akses ke `/tmp`.
 
 ```sh
 cplus install float_utils
@@ -466,6 +489,7 @@ make clean
 Struktur kode:
 
 ```
+install.sh     installer/update satu langkah dari source
 src/
   token.[ch]    kosakata bahasa
   lexer.[ch]    teks -> token
@@ -482,6 +506,7 @@ src/
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
   main.c        CLI dan REPL
 lib/            library standar (ditulis dalam C+)
+docs/           cheat sheet bahasa dan fitur
 examples/       contoh program
 tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 ```

@@ -147,6 +147,22 @@ static int mkdir_p(const char *path) {
     return 1;
 }
 
+static int make_temp_dir(char *out, size_t cap, const char *home) {
+    const char *tmpdir = getenv("TMPDIR");
+    if (tmpdir && tmpdir[0] == '/') {
+        if (snprintf(out, cap, "%s/cplus-install-XXXXXX", tmpdir) < (int)cap &&
+            mkdtemp(out))
+            return 1;
+    }
+
+    char fallback[PATH_MAX];
+    if (snprintf(fallback, sizeof fallback, "%s/.cache/cplus/tmp", home) >= (int)sizeof fallback ||
+        !mkdir_p(fallback))
+        return 0;
+    return snprintf(out, cap, "%s/cplus-install-XXXXXX", fallback) < (int)cap &&
+           mkdtemp(out) != NULL;
+}
+
 static char *read_file(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -159,6 +175,15 @@ static char *read_file(const char *path) {
     buf[got] = '\0';
     fclose(f);
     return buf;
+}
+
+static int join_path(char *out, size_t cap, const char *base, const char *leaf) {
+    size_t a = strlen(base), b = strlen(leaf);
+    if (a + b + 2 > cap) return 0;
+    memcpy(out, base, a);
+    out[a] = '/';
+    memcpy(out + a + 1, leaf, b + 1);
+    return 1;
 }
 
 static Value registry_field(const char *doc, const char *name, const char *field) {
@@ -223,15 +248,19 @@ int package_install(const char *name) {
         fprintf(stderr, "cplus: module '%s' is already installed\n", name);
         return 1;
     }
-    char temp[] = "/tmp/cplus-install-XXXXXX";
-    if (!mkdtemp(temp)) {
+    char temp[PATH_MAX];
+    if (!make_temp_dir(temp, sizeof temp, home)) {
         fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
         return 1;
     }
     char registry_dir[PATH_MAX], package_dir[PATH_MAX], index_path[PATH_MAX];
-    snprintf(registry_dir, sizeof registry_dir, "%s/registry", temp);
-    snprintf(package_dir, sizeof package_dir, "%s/package", temp);
-    snprintf(index_path, sizeof index_path, "%s/registry/index.json", temp);
+    if (!join_path(registry_dir, sizeof registry_dir, temp, "registry") ||
+        !join_path(package_dir, sizeof package_dir, temp, "package") ||
+        !join_path(index_path, sizeof index_path, registry_dir, "index.json")) {
+        fprintf(stderr, "cplus: temporary path is too long\n");
+        remove_tree(temp);
+        return 1;
+    }
 
     char *registry_clone[] = { "git", "clone", "--quiet", "--depth", "1",
                                REGISTRY_URL, registry_dir, NULL };

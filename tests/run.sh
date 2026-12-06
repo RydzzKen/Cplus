@@ -43,6 +43,8 @@ for exp in tests/expected/*.out; do
 done
 
 echo "== flag interpreter"
+if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
+expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
 expect_eq "--version"  "C+ v0.2" "$("$CPLUS" --version)"
 expect_eq "-v"         "C+ v0.2" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"

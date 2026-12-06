@@ -1,0 +1,406 @@
+# C+ Cheat Sheet
+
+Ringkasan sintaks dan fitur C+ v0.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+[README utama](../README.md) dan folder [`examples/`](../examples/).
+
+## Daftar isi
+
+- [Jalankan C+](#jalankan-c)
+- [Sintaks dasar](#sintaks-dasar)
+- [Tipe nilai](#tipe-nilai)
+- [String](#string)
+- [Array dan dictionary](#array-dan-dictionary)
+- [Operator](#operator)
+- [Kondisi dan perulangan](#kondisi-dan-perulangan)
+- [Fungsi dan closure](#fungsi-dan-closure)
+- [Error: try/catch](#error-trycatch)
+- [Fungsi bawaan](#fungsi-bawaan)
+- [Modul](#modul)
+- [Library standar](#library-standar)
+- [File `.env`](#file-env)
+- [HTTP dan JSON](#http-dan-json)
+- [Waktu dan tanggal](#waktu-dan-tanggal)
+- [Argumen skrip](#argumen-skrip)
+- [Batasan penting](#batasan-penting)
+
+## Jalankan C+
+
+```sh
+make                             # build dari source
+./cplus                          # REPL interaktif
+./cplus program.cp               # jalankan file
+./cplus program.cp budi 20       # jalankan file dengan argumen
+./cplus -e 'print(1 + 2)'        # jalankan kode langsung
+./cplus --help
+./cplus --version
+```
+
+Opsi interpreter: `-e`/`--eval CODE`, `-h`/`--help`, dan `-v`/`--version`. Opsi harus ditulis
+sebelum nama file.
+
+Installer source tersedia di root repo:
+
+```sh
+sh install.sh                    # pasang ke $HOME/.local (Linux)
+sh install.sh --prefix /lokasi   # pilih prefix sendiri
+```
+
+Di Termux, siapkan compiler dan alat build (mis. `pkg install clang make tar curl`); installer
+memakai `$PREFIX`. Jalankan kembali installer untuk membangun dan memasang versi terbaru. Perintah
+bawaan `cplus upgrade` belum tersedia. Dari source checkout, pemasangan manual juga bisa dilakukan
+dengan `make install PREFIX="$HOME/.local"`.
+
+## Sintaks dasar
+
+```cplus
+# Komentar dimulai dengan #
+let nama = "Dunia"
+let jumlah = 3
+
+jumlah = jumlah + 1               # variabel harus dibuat dengan let lebih dulu
+print("Halo, ${nama}!")
+```
+
+- Nama variabel membedakan huruf besar/kecil; huruf, angka, dan `_` dapat dipakai (karakter pertama
+  bukan angka).
+- Baris baru memisahkan pernyataan. Blok kode ditulis dengan `{ ... }`.
+- Gunakan koma untuk memisahkan argumen fungsi atau elemen koleksi.
+
+## Tipe nilai
+
+| Tipe | Contoh |
+|---|---|
+| Integer 32-bit | `0`, `42`, `-7` |
+| Float 64-bit | `3.14`, `1.5e2` |
+| String | `"halo"` |
+| Boolean | `true`, `false` |
+| Nilai kosong | `nil` |
+| Array | `[1, "dua", true]` |
+| Dictionary | `{"nama": "Ayu", "aktif": true}` |
+| Fungsi | `fn(x) { return x * 2 }` |
+
+Kondisi memakai truthiness: `false`, `nil`, angka nol, string kosong, dan koleksi kosong dianggap
+salah; nilai lainnya dianggap benar. `and` dan `or` melakukan short-circuit dan mengembalikan salah
+satu operand, sehingga bisa dipakai untuk nilai default:
+
+```cplus
+let nama_tampil = nama or "Anonim"
+```
+
+## String
+
+String memakai tanda kutip ganda. Interpolasi menggunakan `${...}`:
+
+```cplus
+let nama = "Ayu"
+let skor = 95
+print("Halo ${nama}, skor: ${skor + 1}")
+print("Harga: $$5")               # $$ menghasilkan $
+print("baris satu\nbaris dua")
+```
+
+Escape yang didukung: `\"`, `\\`, `\n`, `\t`, `\r`, dan `\$`. Escape lain dibiarkan apa adanya.
+Ekspresi string bersarang di dalam `${...}` belum didukung; hitung dulu dan simpan hasilnya ke
+variabel.
+
+Operator `+` menyambung string jika salah satu operand adalah string:
+
+```cplus
+print("PORT=" + 3000)
+```
+
+## Array dan dictionary
+
+```cplus
+let angka = [10, 20, 30]
+print(angka[0])                   # indeks dimulai dari 0
+angka[1] = 25
+
+let user = {"nama": "Ayu", "aktif": true}
+print(user["nama"])
+print(user.nama)                  # akses key sederhana
+user["umur"] = 16                 # boleh menambah key
+user.aktif = false
+```
+
+- Key dictionary harus berupa string. Pakai `dict["key"]` untuk semua nama key; notasi titik hanya
+  cocok untuk key yang merupakan identifier.
+- Key dictionary yang tidak ada dan indeks array di luar batas menghasilkan `nil`.
+- Assignment array hanya bisa mengganti indeks yang sudah ada.
+- `len(...)` menerima string, array, dan dictionary.
+- Array/dictionary yang disimpan ke variabel lain menunjuk koleksi yang sama; perubahan elemen
+  terlihat melalui referensi lain tersebut.
+
+## Operator
+
+Prioritas dari tinggi ke rendah:
+
+| Operator | Arti |
+|---|---|
+| `f(...)`, `a[i]`, `a.nama`, `-x` | pemanggilan, indeks, member, negasi |
+| `*`, `/`, `%` | kali, bagi, sisa bagi |
+| `+`, `-` | tambah/gabung string, kurang |
+| `<`, `>`, `<=`, `>=`, `==`, `!=` | perbandingan |
+| `not` | negasi boolean |
+| `and` | AND short-circuit |
+| `or` | OR short-circuit |
+
+- Operasi angka menerima integer dan float. Jika salah satu operand aritmetika adalah float, hasilnya
+  float.
+- Pembagian dua integer menghasilkan integer dan dibulatkan ke arah nol: `7 / 2` menghasilkan `3`;
+  gunakan `7 / 2.0` untuk hasil float.
+- `%` hanya menerima integer. Pembagian atau modulo dengan nol menghasilkan error.
+- `==` dan `!=` dapat membandingkan nilai dari semua tipe. Tidak ada operator pangkat; gunakan
+  `math.pow(a, b)`.
+
+## Kondisi dan perulangan
+
+```cplus
+if skor >= 90 {
+  print("A")
+} else if skor >= 80 {
+  print("B")
+} else {
+  print("Perlu latihan")
+}
+
+let i = 0
+while i < 3 {
+  print(i)
+  i = i + 1
+}
+
+for n in range(5) {              # 0, 1, 2, 3, 4
+  print(n)
+}
+for n in range(2, 6) {           # 2, 3, 4, 5
+  print(n)
+}
+for n in range(10, 0, -3) {       # 10, 7, 4, 1
+  print(n)
+}
+```
+
+`range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` hanya digunakan di dalam `for`;
+`stop` tidak ikut. `step` tidak boleh nol. Gunakan `break` untuk keluar dari loop dan `continue`
+untuk lanjut ke iterasi berikutnya. Loop `for` saat ini tidak mengiterasi isi array/dictionary.
+
+## Fungsi dan closure
+
+```cplus
+fn tambah(a, b) {
+  return a + b
+}
+
+fn buat_pengali(faktor) {
+  return fn(nilai) {
+    return nilai * faktor
+  }
+}
+
+let kali3 = buat_pengali(3)
+print(tambah(2, 4))               # 6
+print(kali3(5))                   # 15
+```
+
+- Fungsi dibuat dengan `fn nama(parameter, ...) { ... }`; fungsi anonim juga dapat ditulis sebagai
+  `fn(parameter, ...) { ... }`.
+- Jumlah argumen fungsi harus sesuai dengan jumlah parameter.
+- `return` tanpa nilai menghasilkan `nil`.
+- Closure mengingat variabel dari scope tempat fungsi dibuat.
+
+## Error: try/catch
+
+```cplus
+try {
+  print(10 / 0)
+} catch e {
+  print("Terjadi error: ${e}")
+}
+```
+
+`e` berisi pesan error sebagai string. `try/catch` menangani error saat program berjalan; parse error
+karena sintaks salah tidak dapat ditangkap. Error di dalam blok `catch` juga tidak ditangkap oleh
+`try` yang sama. Blok `try` harus diikuti `catch nama { ... }`.
+
+## Fungsi bawaan
+
+| Fungsi | Kegunaan |
+|---|---|
+| `print(a, b, ...)` | Cetak nilai dipisah spasi, lalu baris baru |
+| `input()` / `input(prompt)` | Baca satu baris string; `nil` jika input berakhir |
+| `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
+| `str(x)` | Ubah nilai ke string |
+| `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, atau `module` |
+| `len(x)` | Panjang string/array/dictionary |
+| `substr(s, mulai, jumlah)` | Ambil potongan string; indeks mulai dari 0 |
+| `argc()` | Jumlah argumen skrip |
+| `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
+
+## Modul
+
+```cplus
+import "math"                    # library standar
+import "geometri"                # modules/geometri.cp di samping skrip utama
+import "./helper.cp"             # path relatif ke file yang melakukan import
+
+print(math.sqrt(25))
+```
+
+Satu file `.cp` adalah satu modul. Deklarasi `let` dan `fn` di tingkat atas dapat diakses melalui
+nama modul. Modul dimuat satu kali walaupun di-import berkali-kali. Import absolut, path yang berisi
+`..`, dan import melingkar ditolak.
+
+Library standar dicari di `$CPLUS_HOME/lib`, `lib/` di samping binary, lalu
+`<PREFIX>/share/cplus/lib`. Modul proyek dicari di folder `modules/` di samping skrip utama; modul
+pengguna dari registry dipasang di `~/.local/share/cplus/modules/`.
+
+Modul registry dipasang berdasarkan nama:
+
+```sh
+cplus install float_utils
+```
+
+Setelah dipasang, pakai seperti modul lain: `import "float_utils"`.
+
+## Library standar
+
+### `math`
+
+```cplus
+import "math"
+print(math.abs(-4), math.max(2, 7), math.min(2, 7))
+print(math.pow(2, 5), math.factorial(5))
+```
+
+Fungsi: `abs(x)`, `max(a,b)`, `min(a,b)`, `pow(base,exp)`, `factorial(n)`, `gcd(a,b)`,
+`lcm(a,b)`, `sign(x)`, `clamp(x,lo,hi)`, `is_even(n)`, `is_odd(n)`, `sqrt(n)`, `is_prime(n)`,
+dan `fib(n)`. `sqrt` menghasilkan akar bulat yang dibulatkan ke bawah (`nil` untuk input negatif).
+
+### `text`
+
+Fungsi: `repeat(s,n)`, `reverse(s)`, `is_palindrome(s)`, `pad_left(s,width,ch)`,
+`starts_with(s,prefix)`, `ends_with(s,suffix)`, `index_of(s,sub)`, `contains(s,sub)`, dan
+`count(s,sub)`. `index_of` menghasilkan `-1` jika tidak ditemukan; `count` menghitung kemunculan
+yang tidak tumpang tindih.
+
+## File `.env`
+
+Contoh isi file `.env`:
+
+```dotenv
+PORT=3000
+API_KEY="rahasia"
+```
+
+```cplus
+import "env"
+let config = env.load(".env")
+let port = int(config.PORT)
+let api_key = config["API_KEY"]
+```
+
+`env.load(path)` membaca file `.env` (bukan environment shell) dan mengembalikan dictionary;
+`env.try_load(path)` mengembalikan `nil` jika file tidak dapat dibuka. Nilai selalu dibaca sebagai
+string—misalnya `PORT=3000` menjadi `"3000"`—jadi konversikan secara eksplisit dengan `int(...)`
+bila dibutuhkan sebagai angka.
+
+Baris kosong dan komentar `#` dilewati. Format `export KEY=value`, spasi di sekitar `=`, dan nilai
+berpetik tunggal/ganda didukung. Escape di dalam nilai berpetik tidak diurai. Jangan commit file
+`.env` yang berisi rahasia ke repository publik.
+
+## HTTP dan JSON
+
+### `http`
+
+```cplus
+import "http"
+
+let res = http.get("https://example.com")
+print(res.status_code, res.ok)
+print(res.text)
+```
+
+- `http.get(url)`, `http.post(url, data)`, dan `http.post_json(url, body)` menghasilkan objek respons
+  dengan `.status_code`, `.text`, dan `.ok`.
+- `http.status()` memberi status request terakhir; `http.error()` memberi pesan error terakhir.
+- Status HTTP seperti 404 bukan error koneksi; cek `res.ok` atau `res.status_code`.
+- Hanya URL `http://` dan `https://` didukung. Redirect diikuti (maksimal 10); timeout request
+  30 detik dan ukuran respons maksimal 16 MB.
+- Build perlu libcurl untuk mengaktifkan request HTTP. Tanpa libcurl, C+ tetap dapat dibangun tetapi
+  fungsi HTTP tidak tersedia.
+- Error koneksi dapat ditangani dengan `try/catch`.
+
+### `json`
+
+```cplus
+import "json"
+
+let teks = "{\"user\":{\"name\":\"Ayu\"},\"items\":[10,20]}"
+print(json.get(teks, "user.name"))       # Ayu
+print(json.get(teks, "items.1"))         # 20
+
+let nama_json = json.quote("Ayu berkata \"halo\"")
+let data = {"nama": "Ayu", "aktif": true}
+json.write("data.json", data)
+```
+
+- `json.get(teks, path)` mengambil nilai dengan path bertitik; segmen angka mengakses array. Path
+  kosong menunjuk seluruh dokumen. Key objek yang berisi titik tidak dapat diakses lewat path.
+- String, integer 32-bit, float, boolean, dan `null` menjadi tipe C+ yang sesuai (`null` menjadi
+  `nil`). Objek/array menjadi teks JSON mentah; angka bulat di luar rentang 32-bit juga menjadi string.
+- Path tidak ada atau JSON tidak valid menghasilkan `nil`.
+- `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
+- `json.write(path, nilai)` menulis nilai C+ yang dapat diserialisasi ke file dan menghasilkan `true`
+  bila berhasil.
+
+## Waktu dan tanggal
+
+```cplus
+import "time"
+import "datetime"
+
+let mulai = time.clock()
+time.sleep(1)
+print("milidetik berlalu: ${time.clock() - mulai}")
+
+let ts = datetime.make(2026, 12, 6, 14, 30, 0)
+print(datetime.format(ts, "%d/%m/%Y %H:%M"))
+```
+
+- `time.now()` menghasilkan timestamp detik sejak 1970-01-01 UTC; `time.clock()` menghasilkan
+  milidetik sejak program mulai.
+- `time.sleep(detik)` dan `time.sleep_ms(ms)` menunggu durasi integer non-negatif.
+- `datetime.now()`, `date([ts])`, dan `time([ts])` menghasilkan teks tanggal/waktu lokal.
+- `year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`, dan `yearday` menerima timestamp
+  opsional; tanpa argumen memakai waktu sekarang. `weekday`: Senin = 1, Minggu = 7.
+- `datetime.format(ts, fmt)` memakai format `strftime`.
+- `datetime.make(y,m,d)` atau `datetime.make(y,m,d,h,mi,s)` membuat timestamp; `nil` jika tanggal
+  tidak valid. `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` mengurai tanggal; format atau tanggal salah
+  menghasilkan `nil`.
+- Timestamp integer 32-bit hanya mencakup sampai Januari 2038.
+
+## Argumen skrip
+
+```cplus
+if argc() == 0 {
+  print("Pakai: cplus program.cp NAMA")
+} else {
+  let nama = arg(0)
+  print("Halo, ${nama}!")
+  let umur = int(arg(1))
+}
+```
+
+Argumen pertama skrip adalah `arg(0)`. Semua argumen selalu berupa string; konversikan dengan
+`int(...)` jika perlu angka. Opsi interpreter (`-h`, `-v`, `-e`) hanya dibaca sebelum nama file;
+setelah nama file, argumen diteruskan ke skrip.
+
+## Batasan penting
+
+- Integer 32-bit; overflow tidak diperiksa. Float memakai presisi `double`.
+- Belum ada iterasi langsung atas array/dictionary dengan `for`.
+- Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
+- Fungsi bawaan seperti `print` belum dapat dipakai sebagai nilai fungsi.
+- Tidak ada operator pangkat; gunakan `math.pow`.
+- C+ saat ini baru diuji di Linux.
