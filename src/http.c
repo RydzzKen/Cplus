@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #define HTTP_MAX_BODY   (16 * 1024 * 1024)   /* batas ukuran respons */
 #define HTTP_TIMEOUT    30L                   /* detik, total per request */
@@ -32,18 +33,67 @@ static void need_string(int line, const char *name, Value v, const char *what) {
 #ifdef HAVE_CURL
 #include <curl/curl.h>
 
-/* objek respons: modul kecil berisi status_code, text, ok */
-static Value make_response(int code, const char *text, int len) {
+/* objek respons berisi status_code, text, ok, dan headers */
+static Value make_response(int code, const char *text, int len, Value headers) {
     Env *e = env_new(NULL);
     e->native = "response";
     e->captured = 1;   /* hidup selama masih ada yang memegangnya */
     env_define(e, "status_code", 11, value_number(code));
     env_define(e, "text", 4, value_string(text, len));
     env_define(e, "ok", 2, value_bool(code >= 200 && code < 300));
+    env_define(e, "headers", 7, headers);
     return value_module(e);
 }
 
 typedef struct { char *buf; size_t len, cap; } Body;
+typedef struct { Value values; } ResponseHeaders;
+
+static void headers_clear(ResponseHeaders *headers) {
+    value_free(headers->values);
+    headers->values = value_collection(VAL_DICT);
+}
+
+static size_t on_header(char *line, size_t size, size_t nmemb, void *ud) {
+    size_t len = size * nmemb;
+    ResponseHeaders *headers = ud;
+
+    /* Redirect dan response interim memulai blok header baru; simpan yang terakhir saja. */
+    if (len >= 5 && memcmp(line, "HTTP/", 5) == 0) {
+        headers_clear(headers);
+        return len;
+    }
+
+    char *colon = memchr(line, ':', len);
+    if (!colon) return len;
+
+    size_t key_start = 0;
+    size_t key_end = (size_t)(colon - line);
+    while (key_start < key_end && (line[key_start] == ' ' || line[key_start] == '\t'))
+        key_start++;
+    while (key_end > key_start && (line[key_end - 1] == ' ' || line[key_end - 1] == '\t'))
+        key_end--;
+    if (key_start == key_end) return len;
+
+    size_t value_start = (size_t)(colon - line) + 1;
+    while (value_start < len && (line[value_start] == ' ' || line[value_start] == '\t'))
+        value_start++;
+    size_t value_end = len;
+    while (value_end > value_start &&
+           (line[value_end - 1] == '\r' || line[value_end - 1] == '\n' ||
+            line[value_end - 1] == ' ' || line[value_end - 1] == '\t'))
+        value_end--;
+
+    size_t key_len = key_end - key_start;
+    char *key = malloc(key_len + 1);
+    for (size_t i = 0; i < key_len; i++)
+        key[i] = (char)tolower((unsigned char)line[key_start + i]);
+    key[key_len] = '\0';
+
+    Value value = value_string(line + value_start, (int)(value_end - value_start));
+    value_dict_set(&headers->values, key, (int)key_len, value);
+    free(key);
+    return len;
+}
 
 static size_t on_write(char *p, size_t size, size_t nmemb, void *ud) {
     Body *b = ud;
@@ -78,12 +128,15 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
         return value_nil();
     }
     Body body = { NULL, 0, 0 };
+    ResponseHeaders headers = { value_collection(VAL_DICT) };
     char errbuf[CURL_ERROR_SIZE];
     errbuf[0] = '\0';
 
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_write);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &headers);
     curl_easy_setopt(c, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
@@ -114,7 +167,8 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
         long code = 0;
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
         g_status = (int)code;
-        out = make_response(g_status, body.buf ? body.buf : "", (int)body.len);
+        out = make_response(g_status, body.buf ? body.buf : "", (int)body.len, headers.values);
+        headers.values = value_nil();  /* kepemilikan berpindah ke objek respons */
     } else {
         const char *msg = errbuf[0] ? errbuf : curl_easy_strerror(rc);
         if (rc == CURLE_WRITE_ERROR && body.len + 1 >= HTTP_MAX_BODY)
@@ -122,6 +176,7 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
         snprintf(g_error, sizeof g_error, "%s", msg);
     }
     free(body.buf);
+    value_free(headers.values);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(c);
     return out;

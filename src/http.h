@@ -11,7 +11,8 @@
  *   http.status()          -> kode status HTTP request terakhir (0 kalau gagal)
  *   http.error()           -> pesan error request terakhir (string kosong kalau sukses)
  *
- * Objek respons: res.status_code (angka), res.text (string), res.ok (true kalau 200-299).
+ * Objek respons: res.status_code (angka), res.text (string), res.ok (true kalau 200-299),
+ * dan res.headers (dictionary; nama header huruf kecil, duplikat memakai nilai terakhir).
  * print(res) dan "${res}" menampilkan res.text.
  *
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args

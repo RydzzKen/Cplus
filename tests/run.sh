@@ -196,6 +196,12 @@ print(res.status_code)")"
 let a = http.get(\"$U/api\")
 let b = http.get(\"$U/404\")
 print(a.ok, b.ok)")"
+    expect_eq "res.headers"      "dictionary cplus-test text/plain" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/api\")
+print(type(res.headers), res.headers[\"x-test\"], res.headers[\"content-type\"])")"
+    expect_eq "headers redirect final" "cplus-test none" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/pindah\")
+print(res.headers[\"x-test\"], res.headers[\"x-redirect\"] or \"none\")")"
     expect_eq "404 bukan error"  "404 tidak ada" "$("$CPLUS" -e "import \"http\"
 let res = http.get(\"$U/404\")
 print(res.status_code, res.text)")"

@@ -34,6 +34,8 @@ for i in range(10) {
 - Installer/update satu langkah lewat `install.sh` (build dari source)
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
+Untuk syntax highlighting di VS Code, lihat source extension di
+[`editors/vscode/`](editors/vscode/README.md).
 
 ## Memulai
 
@@ -342,7 +344,14 @@ print(hasil.status_code)
 | `http.status()` | kode status request terakhir (`0` kalau gagal) |
 | `http.error()` | pesan error request terakhir (string kosong kalau sukses) |
 
-Objek respons punya `status_code` (angka), `text` (string), dan `ok` (`true` kalau 200-299).
+Objek respons punya `status_code` (angka), `text` (string), `ok` (`true` kalau 200-299), dan
+`headers` (dictionary dengan nama header huruf kecil):
+
+```cplus
+print(res.headers["content-type"])
+```
+
+Jika server mengirim nama header yang sama beberapa kali, nilai terakhir yang dipakai.
 `print(res)` dan `"${res}"` menampilkan `res.text`.
 
 Status 404/500 dan sejenisnya **bukan** error: objeknya tetap dikembalikan, cek `res.ok` atau `res.status_code`.

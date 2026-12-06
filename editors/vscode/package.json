@@ -1,0 +1,52 @@
+{
+  "name": "cplus-language-support",
+  "displayName": "C+ Language Support",
+  "description": "Syntax highlighting and basic editor support for the C+ language.",
+  "version": "0.1.0",
+  "publisher": "rydzzken",
+  "files": [
+    "README.md",
+    "package.json",
+    "language-configuration.json",
+    "syntaxes/**"
+  ],
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "cplus",
+    "C+",
+    "language",
+    "syntax"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RydzzKen/Cplus.git",
+    "directory": "editors/vscode"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "cplus",
+        "aliases": [
+          "C+",
+          "cplus"
+        ],
+        "extensions": [
+          ".cp"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cplus",
+        "scopeName": "source.cplus",
+        "path": "./syntaxes/cplus.tmLanguage.json"
+      }
+    ]
+  }
+}

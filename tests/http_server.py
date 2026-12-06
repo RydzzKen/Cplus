@@ -18,8 +18,16 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path == "/api":      self._send(200, "halo dari server")
-        elif self.path == "/pindah": self._send(302, "", {"Location": "/api"})
+        if self.path == "/api":
+            self._send(200, "halo dari server", {
+                "X-Test": "cplus-test",
+                "Content-Type": "text/plain",
+            })
+        elif self.path == "/pindah":
+            self._send(302, "", {
+                "Location": "/api",
+                "X-Redirect": "redirect-only",
+            })
         elif self.path == "/json":   self._send(200, '{"message": "Hello, World!", "status": 200, "user": {"name": "Budi"}, "items": [{"title": "satu"}, {"title": "dua"}]}')
         else:                        self._send(404, "tidak ada")
 

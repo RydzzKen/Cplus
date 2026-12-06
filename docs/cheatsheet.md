@@ -322,7 +322,9 @@ print(res.text)
 ```
 
 - `http.get(url)`, `http.post(url, data)`, dan `http.post_json(url, body)` menghasilkan objek respons
-  dengan `.status_code`, `.text`, dan `.ok`.
+  dengan `.status_code`, `.text`, `.ok`, dan `.headers`.
+- `res.headers` adalah dictionary; nama key selalu huruf kecil, misalnya
+  `res.headers["content-type"]`. Jika ada header duplikat, nilai terakhir dipakai.
 - `http.status()` memberi status request terakhir; `http.error()` memberi pesan error terakhir.
 - Status HTTP seperti 404 bukan error koneksi; cek `res.ok` atau `res.status_code`.
 - Hanya URL `http://` dan `https://` didukung. Redirect diikuti (maksimal 10); timeout request

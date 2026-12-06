@@ -1,0 +1,163 @@
+{
+  "scopeName": "source.cplus",
+  "name": "C+",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#function-declaration"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    },
+    {
+      "include": "#identifiers"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.number-sign.cplus",
+      "match": "#.*$"
+    },
+    "function-declaration": {
+      "match": "\\b(fn)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.cplus"
+        },
+        "3": {
+          "name": "entity.name.function.cplus"
+        }
+      }
+    },
+    "strings": {
+      "name": "string.quoted.double.cplus",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.cplus"
+        }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.cplus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#escapes"
+        },
+        {
+          "include": "#escaped-dollar"
+        },
+        {
+          "include": "#interpolation"
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.cplus",
+      "match": "\\\\(?:[\"\\\\ntr$])"
+    },
+    "escaped-dollar": {
+      "name": "constant.character.escape.cplus",
+      "match": "\\$\\$"
+    },
+    "interpolation": {
+      "name": "meta.interpolation.cplus",
+      "begin": "\\$\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.cplus"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.cplus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#identifiers"
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.cplus",
+      "match": "\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b"
+    },
+    "builtins": {
+      "name": "support.function.builtin.cplus",
+      "match": "\\b(?:print|input|int|str|type|len|substr|argc|arg|range)(?=\\s*\\()"
+    },
+    "keywords": {
+      "name": "keyword.control.cplus",
+      "match": "\\b(?:let|if|else|while|for|in|fn|import|return|try|catch|break|continue)\\b"
+    },
+    "constants": {
+      "name": "constant.language.cplus",
+      "match": "\\b(?:true|false|nil)\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.cplus",
+      "match": "(?:==|!=|<=|>=|[+*/%<>=-]|\\b(?:and|or|not)\\b)"
+    },
+    "punctuation": {
+      "name": "punctuation.cplus",
+      "match": "[{}()\\[\\],:.]"
+    },
+    "identifiers": {
+      "name": "variable.other.cplus",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+    }
+  }
+}
