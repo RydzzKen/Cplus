@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libcurl
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: Build
+        run: make
+
+      - name: Test
+        run: make test
+
+      - name: Install (staging) and run from the installed location
+        run: |
+          make install PREFIX=/usr/local DESTDIR="$RUNNER_TEMP/stage"
+          printf 'import "math"\nprint(math.max(3, 9))\n' > "$RUNNER_TEMP/m.cp"
+          # lib ada di <prefix>/share/cplus/lib, bukan di samping binary
+          CPLUS_HOME="$RUNNER_TEMP/stage/usr/local/share/cplus" \
+            "$RUNNER_TEMP/stage/usr/local/bin/cplus" "$RUNNER_TEMP/m.cp"

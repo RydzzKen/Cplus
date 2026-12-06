@@ -1,0 +1,595 @@
+#include "eval.h"
+#include "module.h"
+#include "http.h"
+#include "datetime.h"
+#include "json.h"
+#include "error.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* sinyal kontrol alur dari eksekusi statement */
+enum { SIG_NONE = 0, SIG_BREAK, SIG_CONTINUE, SIG_RETURN };
+
+#if defined(__GNUC__)
+#define CP_NOINLINE __attribute__((noinline))
+#else
+#define CP_NOINLINE
+#endif
+
+#define MAX_DEPTH 2000
+
+static Value g_ret;        /* nilai return yang sedang "terbang" */
+static int   g_depth = 0;  /* kedalaman pemanggilan fungsi */
+
+static Value eval_expr(Node *n, Env *env);
+static int   eval_stmt(Node *n, Env *env);
+static Value builtin_print(Node *call, Env *env);
+
+static int    g_argc = 0;      /* argumen skrip (setelah nama file) */
+static char **g_argv = NULL;
+void eval_set_args(int argc, char **argv) { g_argc = argc; g_argv = argv; }
+static int   is_truthy(Value c);   /* consumes (frees) its argument */
+
+/* teks dari sebuah nilai (hasil malloc, caller free) */
+static char *to_text(Value v) {
+    char tmp[32];
+    const char *t = "";
+    switch (v.type) {
+        case VAL_NIL:    t = "nil"; break;
+        case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%d", v.ival); t = tmp; break;
+        case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
+        case VAL_STRING: t = v.sval ? v.sval : ""; break;
+        case VAL_FUNC:   t = "<fn>"; break;
+        case VAL_MODULE: { const char *rt = value_response_text(v); t = rt ? rt : "<module>"; break; }
+    }
+    size_t len = strlen(t);
+    char *r = malloc(len + 1);
+    memcpy(r, t, len + 1);
+    return r;
+}
+
+static int values_equal(Value a, Value b) {
+    if (a.type != b.type) return 0;
+    switch (a.type) {
+        case VAL_NIL:    return 1;
+        case VAL_NUMBER:
+        case VAL_BOOL:   return a.ival == b.ival;
+        case VAL_STRING: return strcmp(a.sval, b.sval) == 0;
+        case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
+        case VAL_MODULE: return a.env == b.env;
+    }
+    return 0;
+}
+
+static Value eval_binary(Node *n, Env *env) {
+    Value l = eval_expr(n->left, env);
+
+    /* and / or: short-circuit, hasilnya salah satu operand (seperti Lua) */
+    if (n->op == TOK_AND || n->op == TOK_OR) {
+        int truthy = is_truthy(value_copy(l));
+        if (n->op == TOK_AND ? !truthy : truthy) return l;
+        value_free(l);
+        return eval_expr(n->right, env);
+    }
+
+    Value r = eval_expr(n->right, env);
+    Value out = value_nil();
+
+    if (n->op == TOK_EQEQ || n->op == TOK_NEQ) {          /* == dan != untuk semua tipe */
+        int eq = values_equal(l, r);
+        out = value_bool(n->op == TOK_EQEQ ? eq : !eq);
+    } else if (n->op == TOK_PLUS && (l.type == VAL_STRING || r.type == VAL_STRING)) {
+        char *x = to_text(l), *y = to_text(r);              /* string + apa saja = gabung */
+        size_t lx = strlen(x), ly = strlen(y);
+        char *buf = malloc(lx + ly + 1);
+        memcpy(buf, x, lx);
+        memcpy(buf + lx, y, ly + 1);
+        out = value_string(buf, (int)(lx + ly));
+        free(x); free(y); free(buf);
+    } else {
+        if (l.type != VAL_NUMBER || r.type != VAL_NUMBER) {
+            cp_report("Error line %d: operator requires numbers\n", n->line);
+            cp_abort();
+        }
+        switch (n->op) {
+            case TOK_PLUS:  out = value_number(l.ival + r.ival); break;
+            case TOK_MINUS: out = value_number(l.ival - r.ival); break;
+            case TOK_STAR:  out = value_number(l.ival * r.ival); break;
+            case TOK_SLASH:
+                if (r.ival == 0) { cp_report("Error line %d: division by zero\n", n->line); cp_abort(); }
+                out = value_number(l.ival / r.ival);
+                break;
+            case TOK_PERCENT:
+                if (r.ival == 0) { cp_report("Error line %d: modulo by zero\n", n->line); cp_abort(); }
+                out = value_number(l.ival % r.ival);
+                break;
+            case TOK_GT: out = value_bool(l.ival >  r.ival); break;
+            case TOK_LT: out = value_bool(l.ival <  r.ival); break;
+            case TOK_GE: out = value_bool(l.ival >= r.ival); break;
+            case TOK_LE: out = value_bool(l.ival <= r.ival); break;
+            default: break;
+        }
+    }
+    value_free(l);
+    value_free(r);
+    return out;
+}
+
+/* gabungkan semua bagian string interpolasi jadi satu string */
+static Value eval_interp(Node *n, Env *env) {
+    int cap = 64, len = 0;
+    char *buf = malloc(cap);
+    for (int i = 0; i < n->arg_count; i++) {
+        Value v = eval_expr(n->args[i], env);
+        char *txt = to_text(v);
+        int tlen = (int)strlen(txt);
+        while (len + tlen + 1 > cap) { cap *= 2; buf = realloc(buf, cap); }
+        memcpy(buf + len, txt, tlen);
+        len += tlen;
+        free(txt);
+        value_free(v);
+    }
+    buf[len] = '\0';
+    Value out = value_string(buf, len);
+    free(buf);
+    return out;
+}
+
+/* panggil fungsi buatan user */
+static Value call_function(Node *call, Value f, Env *env) {
+    Node *fn = f.fn;
+    if (call->arg_count != fn->arg_count) {
+        cp_report("Error line %d: function expects %d argument(s), got %d\n",
+                call->line, fn->arg_count, call->arg_count);
+        cp_abort();
+    }
+    if (g_depth >= MAX_DEPTH) {
+        cp_report("Error line %d: recursion too deep (max %d)\n", call->line, MAX_DEPTH);
+        cp_abort();
+    }
+
+    Env *scope = env_new(f.env);   /* scope fungsi, induknya = tempat fungsi dibuat */
+    for (int i = 0; i < fn->arg_count; i++) {
+        Value a = eval_expr(call->args[i], env);   /* argumen dihitung di scope pemanggil */
+        env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
+    }
+
+    Value result = value_nil();
+    g_depth++;
+    for (int i = 0; i < fn->then_branch->stmt_count; i++) {
+        int sig = eval_stmt(fn->then_branch->stmts[i], scope);
+        if (sig == SIG_RETURN) { result = g_ret; g_ret = value_nil(); break; }
+        if (sig != SIG_NONE) {
+            cp_report("Error line %d: break/continue outside while\n", fn->then_branch->stmts[i]->line);
+            cp_abort();
+        }
+    }
+    g_depth--;
+    env_free(scope);   /* tidak di-free kalau ada closure yang menangkapnya */
+    return result;
+}
+
+static int name_is(Node *id, const char *s) {
+    return id->type == NODE_IDENT && id->name_len == (int)strlen(s) &&
+           strncmp(id->name, s, id->name_len) == 0;
+}
+
+static void need_args(Node *call, const char *name, int n) {
+    if (call->arg_count != n) {
+        cp_report("Error line %d: %s() requires %d argument(s)\n", call->line, name, n);
+        cp_abort();
+    }
+}
+
+/* input("prompt") -> string satu baris; nil kalau input habis (Ctrl+D) */
+static Value builtin_input(Node *call, Env *env) {
+    if (call->arg_count > 1) {
+        cp_report("Error line %d: input() takes at most 1 argument (prompt)\n", call->line);
+        cp_abort();
+    }
+    if (call->arg_count == 1) {
+        Value p = eval_expr(call->args[0], env);
+        value_print(p);
+        value_free(p);
+    }
+    fflush(stdout);
+
+    int cap = 64, len = 0, c, got = 0;
+    char *buf = malloc(cap);
+    while ((c = fgetc(stdin)) != EOF) {
+        got = 1;
+        if (c == '\n') break;
+        if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); }
+        buf[len++] = (char)c;
+    }
+    if (!got) { free(buf); return value_nil(); }
+    if (len > 0 && buf[len - 1] == '\r') len--;
+    Value v = value_string(buf, len);
+    free(buf);
+    return v;
+}
+
+/* int(x) -> angka; nil kalau tidak bisa diubah */
+static Value builtin_int(Node *call, Env *env) {
+    need_args(call, "int", 1);
+    Value v = eval_expr(call->args[0], env);
+    Value out = value_nil();
+    if (v.type == VAL_NUMBER || v.type == VAL_BOOL) {
+        out = value_number(v.ival);
+    } else if (v.type == VAL_STRING) {
+        const char *s = v.sval;
+        while (*s == ' ' || *s == '\t') s++;
+        int neg = 0;
+        if (*s == '-' || *s == '+') { neg = (*s == '-'); s++; }
+        long acc = 0;
+        int digits = 0, ok = 1;
+        while (*s >= '0' && *s <= '9') {
+            acc = acc * 10 + (*s - '0');
+            digits++; s++;
+            if (acc > 2147483647L) { ok = 0; break; }
+        }
+        while (*s == ' ' || *s == '\t') s++;
+        if (ok && digits > 0 && *s == '\0') out = value_number((int)(neg ? -acc : acc));
+    }
+    value_free(v);
+    return out;
+}
+
+static Value builtin_str(Node *call, Env *env) {
+    need_args(call, "str", 1);
+    Value v = eval_expr(call->args[0], env);
+    char *t = to_text(v);
+    Value out = value_string(t, (int)strlen(t));
+    free(t);
+    value_free(v);
+    return out;
+}
+
+static Value builtin_len(Node *call, Env *env) {
+    need_args(call, "len", 1);
+    Value v = eval_expr(call->args[0], env);
+    if (v.type != VAL_STRING) {
+        value_free(v);
+        cp_report("Error line %d: len() requires a string\n", call->line);
+        cp_abort();
+    }
+    Value out = value_number((int)strlen(v.sval));
+    value_free(v);
+    return out;
+}
+
+/* argc() -> jumlah argumen skrip */
+static Value builtin_argc(Node *call, Env *env) {
+    (void)env;
+    need_args(call, "argc", 0);
+    return value_number(g_argc);
+}
+
+/* arg(i) -> argumen ke-i (mulai dari 0) sebagai string; nil kalau tidak ada */
+static Value builtin_arg(Node *call, Env *env) {
+    need_args(call, "arg", 1);
+    Value a = eval_expr(call->args[0], env);
+    if (a.type != VAL_NUMBER) {
+        value_free(a);
+        cp_report("Error line %d: arg() requires a number\n", call->line);
+        cp_abort();
+    }
+    int i = a.ival;
+    value_free(a);
+    if (i < 0 || i >= g_argc) return value_nil();
+    return value_string(g_argv[i], (int)strlen(g_argv[i]));
+}
+
+/* substr(s, start, count) -> potongan string (indeks mulai dari 0) */
+static Value builtin_substr(Node *call, Env *env) {
+    need_args(call, "substr", 3);
+    Value s = eval_expr(call->args[0], env);
+    Value a = eval_expr(call->args[1], env);
+    Value c = eval_expr(call->args[2], env);
+    if (s.type != VAL_STRING || a.type != VAL_NUMBER || c.type != VAL_NUMBER) {
+        value_free(s); value_free(a); value_free(c);
+        cp_report("Error line %d: substr() requires (string, number, number)\n", call->line);
+        cp_abort();
+    }
+    int len = (int)strlen(s.sval);
+    int start = a.ival < 0 ? 0 : (a.ival > len ? len : a.ival);
+    int count = c.ival < 0 ? 0 : c.ival;
+    if (count > len - start) count = len - start;
+    Value out = value_string(s.sval + start, count);
+    value_free(s); value_free(a); value_free(c);
+    return out;
+}
+
+/* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
+static Value member_of(Node *n, Value o) {
+    if (o.type != VAL_MODULE) {
+        cp_report("Error line %d: '.%.*s' can only be used on a module\n",
+                n->line, n->name_len, n->name);
+        cp_abort();
+    }
+    Value *v = env_get_local(o.env, n->name, n->name_len);
+    if (!v) {
+        cp_report("Error line %d: module has no member '%.*s'\n",
+                n->line, n->name_len, n->name);
+        cp_abort();
+    }
+    return value_copy(*v);
+}
+
+/* panggil fungsi dari modul bawaan (mis. http.get(...), time.now()) */
+static Value call_native(Node *call, Env *env, const char *mod) {
+    Node *m = call->left;
+    int argc = call->arg_count;
+    Value *args = malloc(sizeof(Value) * (argc ? argc : 1));
+    for (int i = 0; i < argc; i++) args[i] = eval_expr(call->args[i], env);
+    Value r;
+    if      (strcmp(mod, "http") == 0) r = http_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "time") == 0) r = time_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "json") == 0) r = json_call(call->line, m->name, m->name_len, args, argc);
+    else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
+    for (int i = 0; i < argc; i++) value_free(args[i]);
+    free(args);
+    return r;
+}
+
+static Value eval_call(Node *n, Env *env) {
+    /* fungsi bawaan (kecuali user mendefinisikan nama yang sama) */
+    Node *id = n->left;
+    if (id->type == NODE_IDENT && !env_get(env, id->name, id->name_len)) {
+        if (name_is(id, "print")) return builtin_print(n, env);
+        if (name_is(id, "input")) return builtin_input(n, env);
+        if (name_is(id, "int"))   return builtin_int(n, env);
+        if (name_is(id, "str"))   return builtin_str(n, env);
+        if (name_is(id, "len"))   return builtin_len(n, env);
+        if (name_is(id, "argc"))  return builtin_argc(n, env);
+        if (name_is(id, "arg"))   return builtin_arg(n, env);
+        if (name_is(id, "substr")) return builtin_substr(n, env);
+    }
+
+    Value f;
+    if (n->left->type == NODE_MEMBER) {
+        Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
+        if (o.type == VAL_MODULE && o.env->native && strcmp(o.env->native, "response") != 0) return call_native(n, env, o.env->native);
+        f = member_of(n->left, o);
+    } else {
+        f = eval_expr(n->left, env);
+    }
+    if (f.type != VAL_FUNC) {
+        cp_report("Error line %d: not a function, cannot be called\n", n->line);
+        cp_abort();
+    }
+    return call_function(n, f, env);
+}
+
+static Value eval_expr(Node *n, Env *env) {
+    switch (n->type) {
+        case NODE_NUMBER: return value_number(n->ival);
+        case NODE_STRING: return value_string(n->start, n->length);
+        case NODE_INTERP: return eval_interp(n, env);
+        case NODE_BOOL:   return value_bool(n->ival);
+        case NODE_NIL:    return value_nil();
+        case NODE_IDENT: {
+            Value *v = env_get(env, n->name, n->name_len);
+            if (!v) {
+                cp_report("Error line %d: unknown variable '%.*s'\n",
+                        n->line, n->name_len, n->name);
+                cp_abort();
+            }
+            return value_copy(*v);
+        }
+        case NODE_MEMBER: return member_of(n, eval_expr(n->left, env));
+        case NODE_UNARY: {
+            Value v = eval_expr(n->operand, env);
+            if (n->op == TOK_NOT) return value_bool(!is_truthy(v));
+            if (v.type != VAL_NUMBER) {
+                cp_report("Error line %d: '-' requires a number\n", n->line);
+                cp_abort();
+            }
+            v.ival = -v.ival;
+            return v;
+        }
+        case NODE_BINARY: return eval_binary(n, env);
+        case NODE_CALL:   return eval_call(n, env);
+        case NODE_FUNC:   /* fungsi anonim / nilai fungsi */
+            env_capture(env);
+            return value_func(n, env);
+        default:
+            cp_report("Eval error: unexpected node\n");
+            cp_abort();
+    }
+}
+
+static Value builtin_print(Node *call, Env *env) {
+    for (int i = 0; i < call->arg_count; i++) {
+        if (i > 0) printf(" ");
+        Value v = eval_expr(call->args[i], env);
+        value_print(v);
+        value_free(v);
+    }
+    printf("\n");
+    return value_nil();
+}
+
+static int is_truthy(Value c) {
+    int t = 1;
+    switch (c.type) {
+        case VAL_NIL:    t = 0; break;
+        case VAL_BOOL:
+        case VAL_NUMBER: t = c.ival != 0; break;
+        case VAL_STRING: t = c.sval && c.sval[0] != '\0'; break;
+        default: break;
+    }
+    value_free(c);
+    return t;
+}
+
+/* jalankan blok di scope anak; berhenti kalau ada break/continue/return */
+static int eval_block(Node *block, Env *env) {
+    Env *child = env_new(env);
+    int sig = SIG_NONE;
+    for (int i = 0; i < block->stmt_count && sig == SIG_NONE; i++)
+        sig = eval_stmt(block->stmts[i], child);
+    env_free(child);
+    return sig;
+}
+
+/* try { ... } catch nama { ... }
+ * Sengaja fungsi tersendiri (bukan di dalam eval_stmt): jmp_buf dan ModMark besar,
+ * dan eval_stmt dipanggil rekursif, jadi frame-nya harus tetap kecil. */
+static CP_NOINLINE int eval_try(Node *n, Env *env) {
+    /* error di blok try -> cp_abort() melompat ke sini, lalu blok catch jalan */
+    jmp_buf jb;
+    ModMark mark;
+    int saved_depth = g_depth;
+    module_mark(&mark);
+    cp_try_push(&jb);
+    if (setjmp(jb) == 0) {
+        int sig = eval_block(n->then_branch, env);
+        cp_try_pop();
+        return sig;
+    }
+    g_depth = saved_depth;
+    module_rollback(&mark);
+    const char *msg = cp_last_error();
+    Env *scope = env_new(env);
+    env_define(scope, n->name, n->name_len, value_string(msg, (int)strlen(msg)));
+    int sig = eval_block(n->else_branch, scope);
+    env_free(scope);
+    return sig;
+}
+
+static int eval_stmt(Node *n, Env *env) {
+    switch (n->type) {
+        case NODE_LET: {
+            Value v = eval_expr(n->value, env);
+            env_define(env, n->name, n->name_len, v);
+            return SIG_NONE;
+        }
+        case NODE_ASSIGN: {
+            Value v = eval_expr(n->value, env);
+            if (!env_assign(env, n->name, n->name_len, v)) {
+                value_free(v);
+                cp_report("Error line %d: variable '%.*s' is not defined (use let first)\n",
+                        n->line, n->name_len, n->name);
+                cp_abort();
+            }
+            return SIG_NONE;
+        }
+        case NODE_FUNC: {
+            /* fn nama(...) { } -> daftarkan sebagai variabel */
+            if (n->name) {
+                env_capture(env);
+                env_define(env, n->name, n->name_len, value_func(n, env));
+            }
+            return SIG_NONE;
+        }
+        case NODE_RETURN: {
+            value_free(g_ret);
+            g_ret = n->value ? eval_expr(n->value, env) : value_nil();
+            return SIG_RETURN;
+        }
+        case NODE_IMPORT:
+            module_import(n, env);
+            return SIG_NONE;
+        case NODE_IF: {
+            int truthy = is_truthy(eval_expr(n->cond, env));
+            if (truthy && n->then_branch) return eval_block(n->then_branch, env);
+            if (!truthy && n->else_branch) return eval_block(n->else_branch, env);
+            return SIG_NONE;
+        }
+        case NODE_WHILE: {
+            while (is_truthy(eval_expr(n->cond, env))) {
+                int sig = eval_block(n->then_branch, env);
+                if (sig == SIG_BREAK) break;
+                if (sig == SIG_RETURN) return sig;
+                /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
+            }
+            return SIG_NONE;
+        }
+        case NODE_FOR: {
+            /* range(stop) | range(start, stop) | range(start, stop, step) */
+            long v[3] = {0, 0, 1};
+            int k = n->arg_count;
+            for (int i = 0; i < k; i++) {
+                Value a = eval_expr(n->args[i], env);
+                if (a.type != VAL_NUMBER) {
+                    value_free(a);
+                    cp_report("Error line %d: range() requires numbers\n", n->line);
+                    cp_abort();
+                }
+                v[i] = a.ival;
+            }
+            long start = 0, stop, step = 1;
+            if (k == 1)      { stop = v[0]; }
+            else if (k == 2) { start = v[0]; stop = v[1]; }
+            else             { start = v[0]; stop = v[1]; step = v[2]; }
+            if (step == 0) {
+                cp_report("Error line %d: range() step cannot be 0\n", n->line);
+                cp_abort();
+            }
+            for (long i = start; step > 0 ? i < stop : i > stop; i += step) {
+                Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
+                env_define(iter, n->name, n->name_len, value_number((int)i));
+                int sig = eval_block(n->then_branch, iter);
+                env_free(iter);
+                if (sig == SIG_BREAK) break;
+                if (sig == SIG_RETURN) return sig;
+                /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
+            }
+            return SIG_NONE;
+        }
+        case NODE_TRY:      return eval_try(n, env);
+        case NODE_BREAK:    return SIG_BREAK;
+        case NODE_CONTINUE: return SIG_CONTINUE;
+        default: {
+            Value v = eval_expr(n, env);
+            value_free(v);
+            return SIG_NONE;
+        }
+    }
+}
+
+static void exec_top(Node *stmt, Env *env, int echo) {
+    if (echo) {
+        switch (stmt->type) {
+            case NODE_LET: case NODE_ASSIGN: case NODE_FUNC: case NODE_RETURN:
+            case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
+            case NODE_BREAK: case NODE_CONTINUE:
+                break;
+            default: {
+                /* REPL: ekspresi polos -> tampilkan hasilnya (kecuali nil) */
+                Value v = eval_expr(stmt, env);
+                if (v.type == VAL_STRING) printf("\"%s\"\n", v.sval);
+                else if (v.type != VAL_NIL) { value_print(v); printf("\n"); }
+                value_free(v);
+                return;
+            }
+        }
+    }
+    int sig = eval_stmt(stmt, env);
+    if (sig != SIG_NONE) {
+        cp_report("Error line %d: %s outside %s\n", stmt->line,
+                sig == SIG_RETURN ? "return" : "break/continue",
+                sig == SIG_RETURN ? "function" : "while");
+        cp_abort();
+    }
+}
+
+void eval_program(Node *prog, Env *env) {
+    for (int i = 0; i < prog->stmt_count; i++)
+        exec_top(prog->stmts[i], env, 0);
+}
+
+void eval_repl(Node *prog, Env *env) {
+    for (int i = 0; i < prog->stmt_count; i++)
+        exec_top(prog->stmts[i], env, 1);
+}
+
+/* dipanggil REPL setelah error, supaya state internal bersih lagi */
+void eval_reset(void) {
+    g_depth = 0;
+    cp_try_reset();
+    value_free(g_ret);
+    g_ret = value_nil();
+}

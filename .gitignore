@@ -1,0 +1,5 @@
+# hasil build
+/cplus
+/.prefix
+*.o
+*.dSYM/

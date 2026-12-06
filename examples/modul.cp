@@ -1,0 +1,11 @@
+import "math"             # library standar  (lib/math.cp)
+import "greet"            # modul proyek     (modules/greet.cp)
+import "./helper.cp"      # path relatif     (helper.cp)
+
+print("abs(-5)      = ${math.abs(-5)}")
+print("max(3, 9)    = ${math.max(3, 9)}")
+print("2 pangkat 10 = ${math.pow(2, 10)}")
+print("10!          = ${math.factorial(10)}")
+print("gcd(48, 18)  = ${math.gcd(48, 18)}")
+print(greet.halo("dunia"))
+print("kuadrat(12)  = ${helper.kuadrat(12)}, versi = ${helper.versi}")

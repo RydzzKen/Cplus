@@ -1,0 +1,17 @@
+i = 0
+i = 1
+i = 2
+i = 3
+i = 4
+jumlah 1..10 = 55
+turun: 10
+turun: 7
+turun: 4
+turun: 1
+ganjil: 1
+ganjil: 3
+ganjil: 5
+ganjil: 7
+ganjil: 9
+pasangan 42: 607
+hasil closure: 30

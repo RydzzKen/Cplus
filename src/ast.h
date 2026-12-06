@@ -1,0 +1,71 @@
+#ifndef CPLUS_AST_H
+#define CPLUS_AST_H
+
+#include "token.h"
+
+typedef enum {
+    NODE_NUMBER,
+    NODE_STRING,
+    NODE_INTERP,
+    NODE_BOOL,
+    NODE_NIL,
+    NODE_IDENT,
+    NODE_BINARY,
+    NODE_UNARY,
+    NODE_LET,
+    NODE_ASSIGN,
+    NODE_PRINT,
+    NODE_CALL,
+    NODE_MEMBER,
+    NODE_FUNC,
+    NODE_RETURN,
+    NODE_IMPORT,
+    NODE_IF,
+    NODE_WHILE,
+    NODE_FOR,
+    NODE_TRY,
+    NODE_BREAK,
+    NODE_CONTINUE,
+    NODE_BLOCK,
+    NODE_PROGRAM
+} NodeType;
+
+typedef struct Node Node;
+
+struct Node {
+    NodeType type;
+    int line;
+
+    /* literals */
+    int ival;
+    const char *start;
+    int length;
+
+    /* binary / unary */
+    TokenType op;
+    Node *left;
+    Node *right;
+    Node *operand;
+
+    /* let: name + value */
+    const char *name;
+    int name_len;
+    Node *value;
+
+    /* block / program: list of statements */
+    Node **stmts;
+    int stmt_count;
+
+    /* if: cond + then + else */
+    Node *cond;
+    Node *then_branch;
+    Node *else_branch;
+
+    /* call: callee + args */
+    Node **args;
+    int arg_count;
+};
+
+const char *node_type_name(NodeType type);
+
+#endif

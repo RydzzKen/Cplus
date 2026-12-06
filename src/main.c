@@ -1,0 +1,194 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "parser.h"
+#include "eval.h"
+#include "env.h"
+#include "module.h"
+#include "error.h"
+#include <errno.h>
+
+#define CPLUS_VERSION "0.1"
+
+/* ============================================================
+ * Baca seluruh isi file ke buffer (di-malloc, caller free)
+ * ============================================================ */
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cplus: cannot open '%s': %s\n", path, strerror(errno)); exit(1); }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc(size + 1);
+    if (!buf) { perror("malloc"); exit(1); }
+    size_t got = fread(buf, 1, size, f);
+    buf[got] = '\0';
+    fclose(f);
+    return buf;
+}
+
+/* ============================================================
+ * REPL
+ * ============================================================ */
+
+/* true kalau baris (setelah di-trim) persis `word` */
+static int line_is(const char *line, const char *word) {
+    while (*line == ' ' || *line == '\t') line++;
+    size_t n = strlen(word);
+    if (strncmp(line, word, n) != 0) return 0;
+    line += n;
+    while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n') line++;
+    return *line == '\0';
+}
+
+/* selisih '{' dan '}' di satu baris (abaikan isi string dan komentar) */
+static int brace_delta(const char *line) {
+    int depth = 0, in_str = 0;
+    for (const char *c = line; *c; c++) {
+        if (in_str && *c == '\\' && c[1]) { c++; continue; }   /* escape di dalam string */
+        if (*c == '"') in_str = !in_str;
+        else if (in_str) continue;
+        else if (*c == '#') break;
+        else if (*c == '{') depth++;
+        else if (*c == '}') depth--;
+    }
+    return depth;
+}
+
+static void repl(void) {
+    printf("C+ v" CPLUS_VERSION " - type 'exit' or press Ctrl+D to quit\n");
+    Env *env = env_new(NULL);
+    char buf[8192];
+
+    cp_error_arm(1);   /* error di REPL tidak mematikan sesi */
+
+    while (1) {
+        /* titik kembali kalau ada error saat parse / eval */
+        if (setjmp(*cp_error_jmp()) != 0) {
+            eval_reset();
+            module_reset();
+        }
+
+        buf[0] = '\0';
+        int depth = 0, first = 1, cancelled = 0;
+
+        /* baca baris; kalau '{' belum ditutup, minta baris lanjutan */
+        do {
+            printf(first ? "c+> " : "... ");
+            fflush(stdout);
+            char line[1024];
+            if (!fgets(line, sizeof(line), stdin)) {
+                if (first) {                      /* Ctrl+D di prompt utama: keluar */
+                    printf("\nbye!\n");
+                    cp_error_arm(0);
+                    return;
+                }
+                printf("\n");                     /* Ctrl+D saat blok: batalkan blok */
+                cancelled = 1;
+                break;
+            }
+            if (first && (line_is(line, "exit") || line_is(line, "quit"))) {
+                printf("bye!\n");
+                cp_error_arm(0);
+                return;
+            }
+            depth += brace_delta(line);
+            if (strlen(buf) + strlen(line) < sizeof(buf)) strcat(buf, line);
+            first = 0;
+        } while (depth > 0);
+
+        if (cancelled) continue;
+
+        /* baris kosong: skip */
+        const char *p = buf;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (*p == '\0') continue;
+
+        /* AST menunjuk ke teks sumber (nama, string, fungsi), jadi salin
+         * dan biarkan hidup: fungsi dari baris lama masih bisa dipanggil */
+        size_t blen = strlen(buf);
+        char *keep = malloc(blen + 1);
+        memcpy(keep, buf, blen + 1);
+
+        Node *prog = parse(keep);
+        eval_repl(prog, env);
+    }
+}
+
+/* ============================================================
+ * Entry point
+ *   ./cplus                       -> REPL
+ *   ./cplus file.cp [args...]     -> jalankan file (args dibaca lewat argc()/arg(i))
+ *   ./cplus -e "kode" [args...]   -> jalankan kode langsung
+ *   ./cplus -h | --help           -> bantuan
+ *   ./cplus -v | --version        -> versi
+ * Opsi hanya dibaca SEBELUM nama file; semua sesudahnya milik skrip.
+ * ============================================================ */
+static void usage(FILE *out) {
+    fprintf(out,
+        "C+ v" CPLUS_VERSION "\n"
+        "\n"
+        "Usage:\n"
+        "  cplus                      start the REPL\n"
+        "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
+        "  cplus -e CODE [ARGS...]    run CODE directly\n"
+        "\n"
+        "Options:\n"
+        "  -e, --eval CODE   run CODE instead of a file\n"
+        "  -h, --help        show this help\n"
+        "  -v, --version     show the version\n");
+}
+
+int main(int argc, char **argv) {
+    const char *code = NULL;
+    int i = 1;
+
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        const char *a = argv[i];
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+            usage(stdout);
+            return 0;
+        } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
+            printf("C+ v" CPLUS_VERSION "\n");
+            return 0;
+        } else if (!strcmp(a, "-e") || !strcmp(a, "--eval")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "cplus: option '%s' requires code\n", a);
+                return 2;
+            }
+            code = argv[i + 1];
+            i += 2;
+            break;
+        } else {
+            fprintf(stderr, "cplus: unknown option '%s' (try --help)\n", a);
+            return 2;
+        }
+    }
+
+    if (code) {
+        module_init(argv[0], NULL);
+        eval_set_args(argc - i, argv + i);
+        Env *env = env_new(NULL);
+        Node *prog = parse(code);
+        eval_program(prog, env);
+        env_free(env);
+        return 0;
+    }
+
+    if (i < argc) {
+        const char *path = argv[i];
+        module_init(argv[0], path);
+        eval_set_args(argc - i - 1, argv + i + 1);
+        char *src = read_file(path);
+        Env *env = env_new(NULL);
+        Node *prog = parse(src);
+        eval_program(prog, env);
+        env_free(env);
+        free(src);
+        return 0;
+    }
+
+    module_init(argv[0], NULL);
+    repl();
+    return 0;
+}

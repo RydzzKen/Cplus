@@ -1,0 +1,60 @@
+#ifndef CPLUS_ENV_H
+#define CPLUS_ENV_H
+
+#include <stddef.h>
+
+/* Nilai runtime C+ */
+typedef enum {
+    VAL_NIL,
+    VAL_NUMBER,
+    VAL_STRING,
+    VAL_BOOL,
+    VAL_FUNC,
+    VAL_MODULE
+} ValueType;
+
+struct Node;
+struct Env;
+
+typedef struct {
+    ValueType type;
+    int   ival;          /* number / bool */
+    char *sval;          /* string (owned) */
+    struct Node *fn;     /* VAL_FUNC: node fungsi (AST) */
+    struct Env  *env;    /* VAL_FUNC: closure, VAL_MODULE: isi modul */
+} Value;
+
+Value value_number(int v);
+Value value_bool(int v);
+Value value_string(const char *s, int len);
+Value value_nil(void);
+Value value_func(struct Node *fn, struct Env *closure);
+Value value_module(struct Env *env);
+Value value_copy(Value v);
+void  value_free(Value v);
+void  value_print(Value v);
+
+/* Objek respons http (modul bawaan "response"): teks isinya, atau NULL kalau bukan respons */
+const char *value_response_text(Value v);
+
+/* Environment: map nama -> Value, dengan parent (scope) */
+typedef struct Env Env;
+struct Env {
+    Env   *parent;
+    char **names;
+    Value *values;
+    int    count;
+    int    cap;
+    int    captured;   /* 1 = dipakai closure/modul, jangan di-free */
+    const char *native; /* nama modul bawaan (mis. "http"), NULL untuk env biasa */
+};
+
+Env  *env_new(Env *parent);
+void  env_free(Env *e);
+void  env_capture(Env *e);   /* tandai env + semua parent agar tetap hidup */
+void  env_define(Env *e, const char *name, int len, Value v);
+Value *env_get(Env *e, const char *name, int len);
+Value *env_get_local(Env *e, const char *name, int len);  /* hanya scope ini */
+int    env_assign(Env *e, const char *name, int len, Value v);
+
+#endif

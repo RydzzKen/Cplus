@@ -1,0 +1,429 @@
+# C+
+
+[![CI](https://github.com/USERNAME/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
+![Language: C99](https://img.shields.io/badge/language-C99-blue.svg)
+![Version: 0.1](https://img.shields.io/badge/version-0.1-orange.svg)
+![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+
+Bahasa pemrograman kecil yang diinterpretasi, ditulis dalam C dari nol: lexer, parser, dan evaluator
+berbasis AST, tanpa dependensi di luar standard library.
+
+```
+fn fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+for i in range(10) {
+  print("fib(${i}) = ${fib(i)}")
+}
+```
+
+## Fitur
+
+- Variabel (`let`), fungsi, rekursi, dan **closure**
+- `if` / `else if` / `else`, `while`, `for ... in range(...)`, `break`, `continue`
+- Interpolasi string: `"Halo, ${nama}!"`
+- Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
+- **Sistem modul**: `import "math"`, modul proyek, dan path relatif
+- Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
+- **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
+- Pesan error dengan nomor baris
+
+## Memulai
+
+Butuh `gcc` (atau compiler C99 lain) dan `make`.
+
+```sh
+git clone https://github.com/USERNAME/cplus.git
+cd cplus
+make
+./cplus examples/hello.cp        # Hello, World!
+```
+
+Cara lain menjalankan:
+
+```sh
+./cplus                          # REPL interaktif
+./cplus skrip.cp budi 20         # skrip dengan argumen
+./cplus -e 'print(1 + 2)'        # kode langsung
+./cplus --help
+```
+
+### Memasang ke sistem
+
+```sh
+sudo make install                # ke /usr/local/bin dan /usr/local/share/cplus
+make install PREFIX=$HOME/.local # tanpa root
+sudo make uninstall
+```
+
+`make install` memasang binary `cplus` dan library standar. `PREFIX` ikut dikompilasi ke binary, jadi
+`import "math"` tetap ketemu di lokasi mana pun C+ dipasang. Variabel `DESTDIR` didukung untuk
+keperluan pengemasan.
+
+Library standar dicari berurutan di:
+
+1. `$CPLUS_HOME/lib` (untuk mengganti secara manual)
+2. `lib/` di samping binary (supaya `make` lalu jalan di folder yang sama tetap bisa)
+3. `<PREFIX>/share/cplus/lib`
+
+## Tur sintaks
+
+### Dasar
+
+```
+# komentar sampai akhir baris
+let nama = "dunia"
+let umur = 20
+nama = "C+"                     # assign ulang (harus sudah di-let)
+
+print("Halo, ${nama}!")         # interpolasi ekspresi: ${umur + 1}
+print("harga: $$5, kurung: {ok}")   # $$ = tanda dolar, { } biasa tetap apa adanya
+```
+
+**Escape string.** Di dalam `"..."` backslash menulis karakter khusus:
+
+| Tulisan | Hasil |
+|---|---|
+| `\"` | tanda kutip `"` |
+| `\\` | backslash `\` |
+| `\n`, `\t`, `\r` | baris baru, tab, carriage return |
+| `\$` | tanda dolar `$` (tidak memulai interpolasi; `$$` juga bisa) |
+
+Escape lain dibiarkan apa adanya, jadi `"C:\dir"` tetap `C:\dir`. Hati-hati dengan backslash di akhir string:
+`"C:\"` tidak tertutup (kutipnya ikut ter-escape), tulis `"C:\\"`. Sebelum ada escape, `\n` di dalam string tampil
+apa adanya sebagai dua karakter; sekarang berarti baris baru.
+
+```
+print("dia bilang \"halo\"\nbaris dua")
+```
+
+Tipe nilai: **angka** (integer 32-bit), **string**, **boolean** (`true`/`false`), **`nil`**, dan **fungsi**.
+Nilai yang dianggap salah di kondisi: `false`, `nil`, `0`, dan `""`. Sisanya benar.
+
+### Operator
+
+Dari prioritas tertinggi ke terendah:
+
+| Operator | Keterangan |
+|---|---|
+| `-x` | negasi |
+| `*` `/` `%` | kali, bagi bulat (dibulatkan ke arah nol), sisa bagi |
+| `+` `-` | tambah, kurang. `+` menyambung string kalau salah satu sisi string |
+| `<` `>` `<=` `>=` `==` `!=` | perbandingan. `==` bisa untuk semua tipe (`1 == "1"` itu `false`) |
+| `not` | |
+| `and` | short-circuit, hasilnya salah satu operand |
+| `or` | short-circuit, hasilnya salah satu operand |
+
+Karena `and` / `or` mengembalikan operand, `nama or "anonim"` bisa dipakai sebagai nilai default.
+
+### Percabangan dan perulangan
+
+```
+if x > 10 {
+  print("besar")
+} else if x > 5 {
+  print("sedang")
+} else {
+  print("kecil")
+}
+
+while kondisi { ... }
+
+for i in range(5) { ... }            # 0 sampai 4
+for i in range(1, 11) { ... }        # 1 sampai 10
+for i in range(10, 0, -3) { ... }    # 10, 7, 4, 1
+
+while true {
+  if selesai { break }
+  if lewati { continue }
+}
+```
+
+`range(...)` hanya bisa dipakai di dalam `for`. Variabel loop dibuat baru di setiap iterasi.
+
+### Fungsi dan closure
+
+```
+fn tambah(a, b) {
+  return a + b
+}
+
+fn buat_counter() {
+  let n = 0
+  return fn() {            # fungsi anonim, mengingat `n`
+    n = n + 1
+    return n
+  }
+}
+
+let c = buat_counter()
+c()
+print(c())                  # 2
+```
+
+### try / catch
+
+```
+try {
+  let res = http.get("https://example.com")
+  print(res.status_code)
+  print(10 / 0)
+} catch e {
+  print("gagal: ${e}")     # e = pesan error (string), mis. "Error line 4: division by zero"
+}
+```
+
+Error saat program jalan (bagi nol, variabel tidak ada, argumen salah, `http` gagal, modul tidak ketemu,
+rekursi terlalu dalam) menghentikan blok `try` dan menjalankan blok `catch`. `return`, `break`, dan `continue`
+di dalam `try` bekerja seperti biasa, `try` boleh bersarang, dan variabel `catch` hanya hidup di blok `catch`.
+Error di dalam blok `catch` tidak ditangkap oleh `try` yang sama. Parse error pada skrip utama (salah tulis kode)
+tidak bisa ditangkap. `try` dan `catch` sekarang kata kunci, jadi tidak bisa jadi nama variabel. `catch` wajib diikuti nama variabel dan `}` penutup `try` harus satu baris dengan `catch`
+(`} catch e {`), sama seperti `else`.
+
+### Modul
+
+Satu file `.cp` adalah satu modul. Semua `let` dan `fn` di tingkat atas file bisa diakses dari luar.
+
+```
+# modules/geometri.cp
+fn luas_persegi(s) { return s * s }
+```
+
+```
+# main.cp
+import "math"               # library standar
+import "geometri"           # modules/geometri.cp di samping skrip utama
+import "./helper.cp"        # path relatif terhadap file yang meng-import
+
+print(geometri.luas_persegi(5))
+```
+
+Dimuat sekali walau di-import berkali-kali. Path absolut, `..`, dan import melingkar ditolak.
+
+### Argumen baris perintah
+
+```
+# salam.cp
+if argc() < 1 {
+  print("Pemakaian: cplus salam.cp NAMA")
+} else {
+  print("Halo, ${arg(0)}!")
+}
+```
+
+```sh
+./cplus salam.cp budi            # Halo, budi!
+```
+
+`arg(i)` selalu string (atau `nil` kalau tidak ada); pakai `int(...)` untuk angka. Opsi interpreter
+(`-h`, `-v`, `-e`) hanya dibaca **sebelum** nama file, jadi `./cplus skrip.cp -v` mengirim `-v` ke skrip.
+
+## Fungsi bawaan
+
+| Fungsi | Keterangan |
+|---|---|
+| `print(...)` | cetak argumen dipisah spasi, lalu baris baru |
+| `input(prompt)` | baca satu baris; `nil` kalau input habis (Ctrl+D) |
+| `int(x)` | ubah ke angka; `nil` kalau tidak bisa |
+| `str(x)` | ubah ke string |
+| `len(s)` | panjang string |
+| `substr(s, mulai, jumlah)` | potongan string, indeks mulai dari 0 |
+| `argc()` | jumlah argumen skrip |
+| `arg(i)` | argumen ke-`i` (string) atau `nil` |
+
+## Library standar
+
+**`math`**: `abs`, `max`, `min`, `pow`, `factorial`, `gcd`, `lcm`, `sign`, `clamp`, `is_even`, `is_odd`,
+`sqrt` (bulat, dibulatkan ke bawah), `is_prime`, `fib`
+
+**`text`**: `repeat`, `reverse`, `is_palindrome`, `pad_left`, `starts_with`, `ends_with`, `index_of`,
+`contains`, `count`
+
+Keduanya ditulis dalam C+ sendiri; lihat folder [`lib/`](lib).
+
+**`http`** (bawaan, ditulis dalam C; butuh libcurl saat build):
+
+```
+import "http"
+
+let res = http.get("https://api.github.com")
+print(res.status_code)     # 200
+print(res.ok)              # true kalau 200-299
+print(res.text)            # isi respons sebagai string
+
+let hasil = http.post("https://example.com/api", "nama=budi&umur=20")
+print(hasil.status_code)
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `http.get(url)` | mengembalikan objek respons |
+| `http.post(url, data)` | kirim `data` sebagai `application/x-www-form-urlencoded`; hasil seperti `get` |
+| `http.post_json(url, body)` | kirim `body` (teks JSON) dengan header `Content-Type: application/json`; hasil seperti `get` |
+| `http.status()` | kode status request terakhir (`0` kalau gagal) |
+| `http.error()` | pesan error request terakhir (string kosong kalau sukses) |
+
+Objek respons punya `status_code` (angka), `text` (string), dan `ok` (`true` kalau 200-299).
+`print(res)` dan `"${res}"` menampilkan `res.text`.
+
+Status 404/500 dan sejenisnya **bukan** error: objeknya tetap dikembalikan, cek `res.ok` atau `res.status_code`.
+Yang menimbulkan error adalah gagal terhubung (DNS, timeout, koneksi ditolak, URL bukan http/https);
+tangkap dengan `try/catch`, kalau tidak skrip berhenti dengan pesan error.
+
+Hanya `http://` dan `https://`; redirect diikuti (maks 10), timeout 30 detik, respons maks 16 MB.
+Build butuh paket libcurl (`apt install libcurl4-openssl-dev`, `brew install curl`); tanpa itu C+ tetap
+terbangun, tapi `http.get`/`http.post` menampilkan error.
+
+**`json`** (bawaan, ditulis dalam C; tanpa dependensi). Mengambil nilai dari string JSON lewat *path*:
+
+```
+import "http"
+import "json"
+
+let res = http.get("https://example.com/api")
+let pesan = json.get(res.text, "message")
+print(pesan)                                  # Hello, World!
+print(json.get(res.text, "status"))           # 200
+print(json.get(res.text, "user.name"))        # objek bersarang
+print(json.get(res.text, "items.0.title"))    # elemen array
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `json.get(teks, path)` | nilai di `path` dalam string JSON `teks` |
+| `json.quote(teks)` | `teks` sebagai literal string JSON lengkap dengan tanda kutip (`"` `\` dan karakter kontrol di-escape) |
+
+Path memakai titik sebagai pemisah; angka dipakai sebagai indeks kalau yang dilewati adalah array.
+Path kosong (`""`) menunjuk ke seluruh dokumen. Modul ini jalan untuk string JSON apa pun, tidak harus dari `http`.
+
+| Isi JSON | Hasil |
+|---|---|
+| string | string (escape seperti `\n` dan `\u00e9` sudah diurai) |
+| angka bulat 32-bit | angka |
+| `true` / `false` | boolean |
+| `null` | `nil` |
+| objek atau array | teks JSON mentah, jadi bisa dipanggil `json.get` lagi |
+| angka desimal (`3.14`, `1e5`) atau di luar 32-bit | string berisi teks aslinya (belum ada float) |
+| path tidak ada, atau `teks` bukan JSON valid | `nil` |
+
+Path bisa disusun dengan interpolasi, mis. `json.get(teks, "items.${i}.title")` di dalam `for`.
+
+`json.quote` dipakai untuk menyusun body JSON dari teks bebas, supaya tanda kutip dan baris baru di dalamnya tidak
+merusak JSON. Simpan hasilnya ke variabel dulu (string di dalam `${...}` belum bisa):
+
+```
+let teks = json.quote(user)
+let body = "{\"contents\": [{\"parts\": [{\"text\": ${teks}}]}]}"
+let res = http.post_json(url, body)
+```
+
+Yang menimbulkan error hanya pemakaian yang salah (jumlah argumen salah, atau argumen bukan string).
+Kunci yang mengandung titik tidak bisa dijangkau lewat path. Kedalaman objek/array dibatasi 256 tingkat.
+
+**`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
+1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
+lokal mesin (ubah dengan variabel lingkungan `TZ`).
+
+```
+import "time"
+import "datetime"
+
+let t = datetime.make(2026, 12, 6, 14, 30, 5)
+print(datetime.format(t, "%d/%m/%Y"))    # 06/12/2026
+print(datetime.now())                     # 2026-12-06 14:30:05
+time.sleep(1)
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `time.now()` | timestamp saat ini |
+| `time.clock()` | milidetik sejak program mulai (untuk mengukur durasi) |
+| `time.sleep(detik)`, `time.sleep_ms(ms)` | tidur |
+| `datetime.now()` | `"2026-12-06 14:30:05"` |
+| `datetime.date([ts])`, `datetime.time([ts])` | `"2026-12-06"` / `"14:30:05"` |
+| `datetime.year/month/day/hour/minute/second([ts])` | bagian waktu sebagai angka |
+| `datetime.weekday([ts])` | 1 = Senin ... 7 = Minggu |
+| `datetime.yearday([ts])` | hari ke-1 sampai 366 dalam tahun |
+| `datetime.format(ts, fmt)` | format `strftime`, mis. `"%d/%m/%Y %H:%M"` |
+| `datetime.make(y, m, d [, h, mi, s])` | timestamp; `nil` kalau tidak valid (30 Februari, bulan 13, ...) |
+| `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` | timestamp; `nil` kalau salah format atau tidak valid |
+
+`[ts]` boleh dihilangkan, artinya sekarang. Selisih waktu cukup dikurangkan: `(b - a) / 86400` = selisih hari.
+
+## Contoh
+
+| File | Isi |
+|---|---|
+| [`examples/hello.cp`](examples/hello.cp) | Hello, World |
+| [`examples/fn.cp`](examples/fn.cp) | fungsi, rekursi, closure |
+| [`examples/for.cp`](examples/for.cp) | `for` dengan `range`, `break`, `continue` |
+| [`examples/while.cp`](examples/while.cp), [`while_true.cp`](examples/while_true.cp) | perulangan |
+| [`examples/else_if.cp`](examples/else_if.cp) | percabangan |
+| [`examples/modul.cp`](examples/modul.cp) | `import` |
+| [`examples/input.cp`](examples/input.cp) | input pengguna |
+| [`examples/upgrade.cp`](examples/upgrade.cp) | `%`, `and`/`or`/`not`, `substr`, modul `text` |
+| [`examples/try.cp`](examples/try.cp) | `try` / `catch` |
+| [`examples/http.cp`](examples/http.cp) | modul `http` (butuh internet) |
+| [`examples/waktu.cp`](examples/waktu.cp) | modul `time` dan `datetime` |
+| [`examples/json.cp`](examples/json.cp) | modul `json`: `json.get` dengan path dan `json.quote` |
+| [`examples/gemini.cp`](examples/gemini.cp) | chatbot Gemini API (`http.post_json` + `json`; butuh internet, libcurl, API key) |
+| [`examples/kalkulator.cp`](examples/kalkulator.cp) | kalkulator interaktif sekaligus mode baris perintah |
+
+## REPL
+
+`./cplus` tanpa argumen membuka REPL. Blok `{ ... }` yang belum ditutup dilanjutkan di baris berikutnya,
+ekspresi polos langsung menampilkan hasilnya, dan error tidak menutup sesi. Keluar dengan `exit` atau Ctrl+D.
+
+## Pengembangan
+
+```sh
+make          # build
+make test     # jalankan tests/run.sh (membandingkan output examples/ dengan tests/expected/)
+make clean
+```
+
+Struktur kode:
+
+```
+src/
+  token.[ch]    kosakata bahasa
+  lexer.[ch]    teks -> token
+  parser.[ch]   token -> AST (recursive descent)
+  ast.h         jenis node
+  eval.[ch]     evaluator AST + fungsi bawaan
+  http.[ch]     modul bawaan `http` (libcurl)
+  datetime.[ch] modul bawaan `time` dan `datetime`
+  json.[ch]     modul bawaan `json`
+  env.[ch]      nilai dan scope
+  module.[ch]   pencarian dan pemuatan modul
+  error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
+  main.c        CLI dan REPL
+lib/            library standar (ditulis dalam C+)
+examples/       contoh program
+tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
+```
+
+## Batasan saat ini
+
+- Angka hanya integer 32-bit; overflow tidak dicek. Belum ada float.
+- Belum ada array/list atau tipe koleksi lain, jadi `range(...)` hanya untuk `for`.
+- String di dalam `${...}` belum bisa (`"${f("x")}"` gagal; simpan dulu ke variabel). Escape belum mendukung
+  `\0`, `\xNN`, atau `\uXXXX`.
+- Belum ada `export`: semua nama di tingkat atas modul terbuka.
+- Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
+- Karakter yang tidak dikenal oleh lexer diabaikan begitu saja.
+- Sebagian pesan parse error masih menampilkan nama token mentah (misalnya `TOK_NEWLINE`).
+- Belum ada manajer paket untuk modul eksternal; sementara ini salin file `.cp` ke `modules/`.
+- Baru diuji di Linux.
+
+## Rencana
+
+- [x] Modul `time` / `datetime`
+- [x] Modul `http` untuk mengirim request
+- [x] Modul `json` (`json.get` dengan path)
+- [ ] Float dan array
+- [ ] Instal modul eksternal (`cplus install`)
+- [ ] Pesan error parser yang lebih ramah

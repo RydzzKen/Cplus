@@ -1,0 +1,158 @@
+#include "lexer.h"
+#include "error.h"
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+void lexer_init(Lexer *lx, const char *source) {
+    lx->source = source;
+    lx->pos = 0;
+    lx->line = 1;
+}
+
+static char peek(Lexer *lx)        { return lx->source[lx->pos]; }
+static char peek_next(Lexer *lx)   { return lx->source[lx->pos + 1]; }
+static char advance(Lexer *lx)     { return lx->source[lx->pos++]; }
+
+static Token make_token(Lexer *lx, TokenType type, int start, int length) {
+    Token t;
+    t.type = type;
+    t.start = lx->source + start;
+    t.length = length;
+    t.line = lx->line;
+    t.ival = 0;
+    return t;
+}
+
+static int is_ident_start(char c) { return isalpha((unsigned char)c) || c == '_'; }
+static int is_ident_char(char c)  { return isalnum((unsigned char)c) || c == '_'; }
+
+Token lexer_next(Lexer *lx) {
+    while (peek(lx) != '\0') {
+        char c = peek(lx);
+
+        /* spasi & tab: skip */
+        if (c == ' ' || c == '\t' || c == '\r') { advance(lx); continue; }
+
+        /* newline: token sendiri (pemisah statement) */
+        if (c == '\n') {
+            int start = lx->pos;
+            advance(lx);
+            Token t = make_token(lx, TOK_NEWLINE, start, 1);
+            lx->line++;
+            return t;
+        }
+
+        /* komentar '#' sampai newline */
+        if (c == '#') {
+            while (peek(lx) != '\0' && peek(lx) != '\n') advance(lx);
+            continue;
+        }
+
+        /* number */
+        if (isdigit((unsigned char)c)) {
+            int start = lx->pos;
+            while (isdigit((unsigned char)peek(lx))) advance(lx);
+            Token t = make_token(lx, TOK_NUMBER, start, lx->pos - start);
+            /* parse angka */
+            int val = 0;
+            for (int i = 0; i < t.length; i++)
+                val = val * 10 + (t.start[i] - '0');
+            t.ival = val;
+            return t;
+        }
+
+        /* identifier / keyword */
+        if (is_ident_start(c)) {
+            int start = lx->pos;
+            while (is_ident_char(peek(lx))) advance(lx);
+            int len = lx->pos - start;
+            const char *s = lx->source + start;
+
+            #define KW(str, tok) if (len == (int)strlen(str) && strncmp(s, str, len) == 0) return make_token(lx, tok, start, len)
+            KW("let", TOK_LET);
+            KW("if", TOK_IF);
+            KW("else", TOK_ELSE);
+            KW("while", TOK_WHILE);
+            KW("for", TOK_FOR);
+            KW("in", TOK_IN);
+            KW("fn", TOK_FUNC);
+            KW("import", TOK_IMPORT);
+            KW("return", TOK_RETURN);
+            KW("try", TOK_TRY);
+            KW("catch", TOK_CATCH);
+            KW("break", TOK_BREAK);
+            KW("continue", TOK_CONTINUE);
+            KW("and", TOK_AND);
+            KW("or", TOK_OR);
+            KW("not", TOK_NOT);
+            KW("true", TOK_TRUE);
+            KW("false", TOK_FALSE);
+            KW("nil", TOK_NIL);
+            #undef KW
+
+            return make_token(lx, TOK_IDENT, start, len);
+        }
+
+        /* string "..." */
+        if (c == '"') {
+            int start = lx->pos;
+            advance(lx);
+            while (peek(lx) != '\0' && peek(lx) != '"') {
+                if (peek(lx) == '\\' && peek_next(lx) != '\0') {
+                    advance(lx);                    /* \" \\ \n ...: lewati karakter setelah backslash */
+                }
+                if (peek(lx) == '\n') lx->line++;
+                advance(lx);
+            }
+            if (peek(lx) == '"') advance(lx);
+            /* token termasuk tanda kutip */
+            return make_token(lx, TOK_STRING, start, lx->pos - start);
+        }
+
+        /* operator dua karakter dulu */
+        int start = lx->pos;
+        if (c == '>' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_GE, start, 2); }
+        if (c == '<' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_LE, start, 2); }
+        if (c == '=' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_EQEQ, start, 2); }
+        if (c == '!' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_NEQ, start, 2); }
+
+        /* operator & punctuation satu karakter */
+        advance(lx);
+        switch (c) {
+            case '+': return make_token(lx, TOK_PLUS,   start, 1);
+            case '-': return make_token(lx, TOK_MINUS,  start, 1);
+            case '*': return make_token(lx, TOK_STAR,   start, 1);
+            case '/': return make_token(lx, TOK_SLASH,  start, 1);
+            case '%': return make_token(lx, TOK_PERCENT, start, 1);
+            case '>': return make_token(lx, TOK_GT,     start, 1);
+            case '<': return make_token(lx, TOK_LT,     start, 1);
+            case '=': return make_token(lx, TOK_ASSIGN, start, 1);
+            case '(': return make_token(lx, TOK_LPAREN, start, 1);
+            case ')': return make_token(lx, TOK_RPAREN, start, 1);
+            case '{': return make_token(lx, TOK_LBRACE, start, 1);
+            case '}': return make_token(lx, TOK_RBRACE, start, 1);
+            case ',': return make_token(lx, TOK_COMMA,  start, 1);
+            case '.': return make_token(lx, TOK_DOT,    start, 1);
+            default:
+                /* karakter tak dikenal: skip aja, atau nanti error */
+                continue;
+        }
+    }
+    return make_token(lx, TOK_EOF, lx->pos, 0);
+}
+
+Token *lexer_tokenize(const char *source, int *count) {
+    Lexer lx;
+    lexer_init(&lx, source);
+    int cap = 64, n = 0;
+    Token *arr = malloc(sizeof(Token) * cap);
+    while (1) {
+        Token t = lexer_next(&lx);
+        if (n >= cap) { cap *= 2; arr = realloc(arr, sizeof(Token) * cap); }
+        arr[n++] = t;
+        if (t.type == TOK_EOF) break;
+    }
+    *count = n;
+    return arr;
+}

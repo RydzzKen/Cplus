@@ -1,0 +1,46 @@
+CC      = gcc
+PREFIX ?= /usr/local
+CFLAGS  = -Wall -Wextra -std=c99 -g -DCPLUS_PREFIX=\"$(PREFIX)\"
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/module.c src/http.c src/datetime.c src/json.c src/error.c src/main.c
+TARGET  = cplus
+
+# Modul `http` butuh libcurl (paket libcurl-dev). Kalau tidak ada, C+ tetap
+# bisa dibangun, hanya request http yang menampilkan error.
+CURL_CFLAGS ?= $(shell pkg-config --cflags libcurl 2>/dev/null)
+CURL_LIBS   ?= $(shell pkg-config --libs libcurl 2>/dev/null)
+ifneq ($(strip $(CURL_LIBS)),)
+CFLAGS += -DHAVE_CURL $(CURL_CFLAGS)
+LDLIBS  = $(CURL_LIBS)
+endif
+
+BINDIR  = $(DESTDIR)$(PREFIX)/bin
+LIBDIR  = $(DESTDIR)$(PREFIX)/share/cplus/lib
+
+all: $(TARGET)
+
+# PREFIX ikut dikompilasi ke binary, jadi bangun ulang kalau PREFIX berubah
+.prefix: FORCE
+	@echo '$(PREFIX)' | cmp -s - $@ || echo '$(PREFIX)' > $@
+
+$(TARGET): $(SRC) .prefix
+	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDLIBS)
+
+install: $(TARGET)
+	install -d $(BINDIR) $(LIBDIR)
+	install -m 755 $(TARGET) $(BINDIR)/$(TARGET)
+	install -m 644 lib/*.cp $(LIBDIR)/
+	@echo "Terpasang: $(BINDIR)/$(TARGET)"
+	@echo "Library  : $(LIBDIR)"
+
+uninstall:
+	rm -f $(BINDIR)/$(TARGET)
+	rm -rf $(DESTDIR)$(PREFIX)/share/cplus
+
+test: $(TARGET)
+	sh tests/run.sh ./$(TARGET)
+
+clean:
+	rm -f $(TARGET) .prefix
+
+FORCE:
+.PHONY: all install uninstall test clean FORCE

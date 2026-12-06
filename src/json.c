@@ -1,0 +1,351 @@
+#include "json.h"
+#include "error.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+
+#define JSON_MAX_DEPTH 256   /* batas kedalaman objek/array (cegah stack overflow) */
+
+static int fn_is(const char *fn, int fnlen, const char *s) {
+    return fnlen == (int)strlen(s) && strncmp(fn, s, fnlen) == 0;
+}
+
+/* ---------------------------------------------------------------- scanner
+ * Semua fungsi skip_* menerima pointer ke awal token dan mengembalikan
+ * pointer tepat setelah token, atau NULL kalau JSON tidak valid. */
+
+static const char *ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    return p;
+}
+
+static const char *skip_value(const char *p, int depth);
+
+static const char *skip_string(const char *p) {
+    if (*p != '"') return NULL;
+    p++;
+    for (;;) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '\0' || c < 0x20) return NULL;      /* tak tertutup / kontrol mentah */
+        if (c == '"') return p + 1;
+        if (c == '\\') {
+            p++;
+            switch (*p) {
+                case '"': case '\\': case '/': case 'b': case 'f':
+                case 'n': case 'r': case 't': break;
+                case 'u':
+                    for (int i = 1; i <= 4; i++) {
+                        char h = p[i];
+                        if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')))
+                            return NULL;
+                    }
+                    p += 4;
+                    break;
+                default: return NULL;
+            }
+        }
+        p++;
+    }
+}
+
+static const char *skip_number(const char *p) {
+    if (*p == '-') p++;
+    if (*p == '0') p++;
+    else if (*p >= '1' && *p <= '9') { while (*p >= '0' && *p <= '9') p++; }
+    else return NULL;
+    if (*p == '.') {
+        p++;
+        if (!(*p >= '0' && *p <= '9')) return NULL;
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-') p++;
+        if (!(*p >= '0' && *p <= '9')) return NULL;
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    return p;
+}
+
+static const char *skip_literal(const char *p, const char *word) {
+    size_t n = strlen(word);
+    return strncmp(p, word, n) == 0 ? p + n : NULL;
+}
+
+static const char *skip_value(const char *p, int depth) {
+    if (depth > JSON_MAX_DEPTH) return NULL;
+    p = ws(p);
+    switch (*p) {
+        case '"': return skip_string(p);
+        case 't': return skip_literal(p, "true");
+        case 'f': return skip_literal(p, "false");
+        case 'n': return skip_literal(p, "null");
+        case '[': {
+            p = ws(p + 1);
+            if (*p == ']') return p + 1;
+            for (;;) {
+                p = skip_value(p, depth + 1);
+                if (!p) return NULL;
+                p = ws(p);
+                if (*p == ',') { p++; continue; }
+                if (*p == ']') return p + 1;
+                return NULL;
+            }
+        }
+        case '{': {
+            p = ws(p + 1);
+            if (*p == '}') return p + 1;
+            for (;;) {
+                p = ws(p);
+                p = skip_string(p);
+                if (!p) return NULL;
+                p = ws(p);
+                if (*p != ':') return NULL;
+                p = skip_value(p + 1, depth + 1);
+                if (!p) return NULL;
+                p = ws(p);
+                if (*p == ',') { p++; continue; }
+                if (*p == '}') return p + 1;
+                return NULL;
+            }
+        }
+        default:
+            if (*p == '-' || (*p >= '0' && *p <= '9')) return skip_number(p);
+            return NULL;
+    }
+}
+
+/* ------------------------------------------------------------ string decode */
+
+static int hex4(const char *p) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        char h = p[i];
+        v <<= 4;
+        if      (h >= '0' && h <= '9') v |= h - '0';
+        else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
+        else                           v |= h - 'A' + 10;
+    }
+    return v;
+}
+
+static char *put_utf8(char *o, unsigned long cp) {
+    if (cp < 0x80)         { *o++ = (char)cp; }
+    else if (cp < 0x800)   { *o++ = (char)(0xC0 | (cp >> 6));
+                             *o++ = (char)(0x80 | (cp & 0x3F)); }
+    else if (cp < 0x10000) { *o++ = (char)(0xE0 | (cp >> 12));
+                             *o++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+                             *o++ = (char)(0x80 | (cp & 0x3F)); }
+    else                   { *o++ = (char)(0xF0 | (cp >> 18));
+                             *o++ = (char)(0x80 | ((cp >> 12) & 0x3F));
+                             *o++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+                             *o++ = (char)(0x80 | (cp & 0x3F)); }
+    return o;
+}
+
+/* Urai string JSON di p (p menunjuk ke '"' pembuka, sudah divalidasi skip_string).
+ * Hasil malloc, diakhiri '\0'; *outlen = panjang. Hasil tidak pernah memuat
+ * byte NUL: \u0000 diganti U+FFFD karena string C+ berakhir di NUL. */
+static char *decode_string(const char *p, int *outlen) {
+    const char *end = skip_string(p);
+    size_t cap = (size_t)(end - p) + 1;       /* hasil tidak pernah lebih panjang dari sumber */
+    char *out = malloc(cap + 4);
+    char *o = out;
+    for (p++; *p != '"'; p++) {
+        if (*p != '\\') { *o++ = *p; continue; }
+        p++;
+        switch (*p) {
+            case 'b': *o++ = '\b'; break;
+            case 'f': *o++ = '\f'; break;
+            case 'n': *o++ = '\n'; break;
+            case 'r': *o++ = '\r'; break;
+            case 't': *o++ = '\t'; break;
+            case 'u': {
+                unsigned long cp = (unsigned long)hex4(p + 1);
+                p += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {          /* pasangan surrogate */
+                    if (p[1] == '\\' && p[2] == 'u') {
+                        unsigned long lo = (unsigned long)hex4(p + 3);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            p += 6;
+                        } else cp = 0xFFFD;
+                    } else cp = 0xFFFD;
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    cp = 0xFFFD;
+                }
+                if (cp == 0) cp = 0xFFFD;
+                o = put_utf8(o, cp);
+                break;
+            }
+            default: *o++ = *p;      /* " \ / */
+        }
+    }
+    *o = '\0';
+    *outlen = (int)(o - out);
+    return out;
+}
+
+/* ------------------------------------------------------------ path lookup */
+
+/* apakah string JSON di p (kunci objek) sama dengan seg[0..seglen)? */
+static int key_equals(const char *p, const char *seg, int seglen) {
+    int n;
+    char *k = decode_string(p, &n);
+    int eq = (n == seglen && memcmp(k, seg, (size_t)n) == 0);
+    free(k);
+    return eq;
+}
+
+/* Turun satu langkah dari nilai di p memakai segmen seg.
+ * return: awal nilai anak, atau NULL kalau tidak ada. Dokumen sudah valid. */
+static const char *step(const char *p, const char *seg, int seglen) {
+    p = ws(p);
+    if (*p == '{') {
+        p = ws(p + 1);
+        while (*p != '}') {
+            const char *key = p;
+            p = ws(skip_string(p));
+            p = ws(p + 1);                 /* lewati ':' */
+            if (key_equals(key, seg, seglen)) return p;
+            p = ws(skip_value(p, 0));
+            if (*p == ',') p = ws(p + 1);
+        }
+        return NULL;
+    }
+    if (*p == '[') {
+        if (seglen == 0 || seglen > 9) return NULL;
+        long want = 0;
+        for (int i = 0; i < seglen; i++) {
+            if (seg[i] < '0' || seg[i] > '9') return NULL;
+            want = want * 10 + (seg[i] - '0');
+        }
+        if (seglen > 1 && seg[0] == '0') return NULL;   /* "01" bukan indeks */
+        p = ws(p + 1);
+        for (long i = 0; *p != ']'; i++) {
+            if (i == want) return p;
+            p = ws(skip_value(p, 0));
+            if (*p == ',') p = ws(p + 1);
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+/* Ubah nilai JSON di p menjadi Value C+ */
+static Value to_value(const char *p) {
+    p = ws(p);
+    switch (*p) {
+        case '"': {
+            int n;
+            char *s = decode_string(p, &n);
+            Value v = value_string(s, n);
+            free(s);
+            return v;
+        }
+        case 't': return value_bool(1);
+        case 'f': return value_bool(0);
+        case 'n': return value_nil();
+        case '{': case '[': {
+            const char *end = skip_value(p, 0);
+            return value_string(p, (int)(end - p));
+        }
+        default: {
+            const char *end = skip_number(p);
+            int n = (int)(end - p);
+            int integral = 1;
+            for (int i = 0; i < n; i++)
+                if (p[i] == '.' || p[i] == 'e' || p[i] == 'E') { integral = 0; break; }
+            if (integral && n < 24) {
+                char buf[32];
+                memcpy(buf, p, (size_t)n);
+                buf[n] = '\0';
+                long long x = strtoll(buf, NULL, 10);
+                if (x >= INT_MIN && x <= INT_MAX) return value_number((int)x);
+            }
+            return value_string(p, n);   /* desimal / terlalu besar: teks aslinya */
+        }
+    }
+}
+
+static Value json_get(const char *text, const char *path) {
+    const char *end = skip_value(text, 0);
+    if (!end || *ws(end) != '\0') return value_nil();   /* bukan JSON valid */
+
+    const char *p = ws(text);
+    if (*path == '\0') return to_value(p);
+
+    for (;;) {
+        const char *dot = strchr(path, '.');
+        int seglen = dot ? (int)(dot - path) : (int)strlen(path);
+        p = step(p, path, seglen);
+        if (!p) return value_nil();
+        if (!dot) break;
+        path = dot + 1;
+    }
+    return to_value(p);
+}
+
+/* ---------------------------------------------------------------- quote */
+
+/* teks -> literal string JSON lengkap dengan tanda kutip. Byte >= 0x80 (UTF-8)
+ * dibiarkan apa adanya; karakter kontrol ditulis sebagai escape. */
+static Value json_quote(const char *s) {
+    size_t n = strlen(s);
+    char *out = malloc(n * 6 + 3);
+    char *o = out;
+    *o++ = '"';
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+            case '"':  *o++ = '\\'; *o++ = '"';  break;
+            case '\\': *o++ = '\\'; *o++ = '\\'; break;
+            case '\n': *o++ = '\\'; *o++ = 'n';  break;
+            case '\r': *o++ = '\\'; *o++ = 'r';  break;
+            case '\t': *o++ = '\\'; *o++ = 't';  break;
+            case '\b': *o++ = '\\'; *o++ = 'b';  break;
+            case '\f': *o++ = '\\'; *o++ = 'f';  break;
+            default:
+                if (*p < 0x20) o += sprintf(o, "\\u%04x", *p);
+                else           *o++ = (char)*p;
+        }
+    }
+    *o++ = '"';
+    *o = '\0';
+    Value v = value_string(out, (int)(o - out));
+    free(out);
+    return v;
+}
+
+/* ---------------------------------------------------------------- entry */
+
+Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    if (fn_is(fn, fnlen, "quote")) {
+        if (argc != 1) {
+            cp_report("Error line %d: json.quote() requires 1 argument(s)\n", line);
+            cp_abort();
+        }
+        if (args[0].type != VAL_STRING) {
+            cp_report("Error line %d: json.quote() requires text to be a string\n", line);
+            cp_abort();
+        }
+        return json_quote(args[0].sval);
+    }
+    if (!fn_is(fn, fnlen, "get")) {
+        cp_report("Error line %d: module 'json' has no function '%.*s'\n", line, fnlen, fn);
+        cp_abort();
+    }
+    if (argc != 2) {
+        cp_report("Error line %d: json.get() requires 2 argument(s)\n", line);
+        cp_abort();
+    }
+    if (args[0].type != VAL_STRING) {
+        cp_report("Error line %d: json.get() requires text to be a string\n", line);
+        cp_abort();
+    }
+    if (args[1].type != VAL_STRING) {
+        cp_report("Error line %d: json.get() requires path to be a string\n", line);
+        cp_abort();
+    }
+    return json_get(args[0].sval, args[1].sval);
+}
