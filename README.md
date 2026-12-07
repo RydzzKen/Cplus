@@ -24,7 +24,7 @@ for i in range(10) {
 
 - Variabel (`let`), fungsi, rekursi, dan **closure**
 - `if` / `else if` / `else`, `while`, `for ... in range(...)`, `break`, `continue`
-- Interpolasi string: `"Halo, ${nama}!"`
+- String kutip ganda/tunggal (boleh multi-baris) dengan interpolasi: `"Halo, ${nama}!"`
 - Array/list, dictionary, dan angka desimal (`float`)
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
@@ -109,18 +109,33 @@ nama = "C+"                     # assign ulang (harus sudah di-let)
 
 print("Halo, ${nama}!")         # interpolasi ekspresi: ${umur + 1}
 print("harga: $$5, kurung: {ok}")   # $$ = tanda dolar, { } biasa tetap apa adanya
+
+let paragraf = "baris satu
+baris dua"                       # string boleh multi-baris
+
+print("satu"); print("dua")      # ';' juga pemisah statement
 ```
 
-**Escape string.** Di dalam `"..."` backslash menulis karakter khusus:
+**Escape string.** Di dalam `"..."` atau `'...'` backslash menulis karakter khusus:
 
 | Tulisan | Hasil |
 |---|---|
 | `\"` | tanda kutip `"` |
+| `\'` | tanda kutip `'` |
 | `\\` | backslash `\` |
 | `\n`, `\t`, `\r` | baris baru, tab, carriage return |
+| `\xNN` | satu byte hex `NN` (mis. `\x41` = `A`, `\x1b` = ESC) |
+| `\uXXXX` | satu karakter Unicode dari 4 digit hex, dikodekan UTF-8 (mis. `\u00e9` = `é`) |
 | `\$` | tanda dolar `$` (tidak memulai interpolasi; `$$` juga bisa) |
 
-Escape lain dibiarkan apa adanya, jadi `"C:\dir"` tetap `C:\dir`. Hati-hati dengan backslash di akhir string:
+Kutip ganda dan tunggal setara: sama-sama mendukung escape dan interpolasi `${...}`. Pilih yang
+membuat isi string tidak perlu di-escape, misalnya `"it's"` atau `'dia "hebat"'`. String boleh
+melewati banyak baris; baris baru ikut menjadi isi string dan indentasinya tidak dibuang.
+
+Escape lain dibiarkan apa adanya, jadi `"C:\dir"` tetap `C:\dir`. Hal yang sama berlaku untuk `\x`/`\u`
+yang tidak diikuti digit hex yang cukup (`"\xZZ"` tetap `\xZZ`). `\x00` dan `\u0000` ditolak dengan
+pesan error karena string C+ tidak boleh berisi NUL; pasangan surrogate (`\uD83D\uDE00` = 😀) didukung.
+Hati-hati dengan backslash di akhir string:
 `"C:\"` tidak tertutup (kutipnya ikut ter-escape), tulis `"C:\\"`. Sebelum ada escape, `\n` di dalam string tampil
 apa adanya sebagai dua karakter; sekarang berarti baris baru.
 
@@ -232,8 +247,10 @@ tidak bisa ditangkap. `try` dan `catch` sekarang kata kunci, jadi tidak bisa jad
 (`} catch e {`), sama seperti `else`.
 
 Untuk error yang tidak ditangkap `try/catch`, interpreter menampilkan nama file, nomor baris, dan cuplikan
-baris sumber. Di REPL lokasinya ditandai `<repl>`; kode yang dijalankan dengan `-e` ditandai
-`<command line>`. Error yang ditangkap tetap tersedia sebagai pesan singkat di variabel `catch`.
+baris sumber. Pesan parse error juga menyebut apa yang ditemukan (mis. `found end of file`) dan, untuk
+blok yang belum ditutup, baris pembuka bloknya. Di REPL lokasinya ditandai `<repl>`; kode yang dijalankan
+dengan `-e` ditandai `<command line>`. Error yang ditangkap tetap tersedia sebagai pesan singkat di
+variabel `catch`.
 
 ### Modul
 
@@ -281,6 +298,27 @@ print(float_utils.round_to(19.995, 2))
 print(float_utils.is_close(0.1 + 0.2, 0.3, 0.000001))
 ```
 
+Contoh modul external yang lebih besar adalah **`harbor`** — framework web server kecil di atas modul
+bawaan `net`. Source-nya tinggal di repositori registry
+[`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor)
+dan dipasang dengan:
+
+```sh
+cplus install harbor
+```
+
+Setelah terpasang, modul tersedia untuk semua proyek (`~/.local/share/cplus/modules/harbor.cp`).
+
+```cplus
+import "harbor"
+
+let app = harbor.new()
+app.get("/", fn(req) { return "Hello from C+" })
+app.get("/hello/:name", fn(req) { return "Hello, " + req.params.name })
+app.static("/public", "public")   # static files stay inside ./public
+app.listen(8080)
+```
+
 ### Argumen baris perintah
 
 ```
@@ -310,6 +348,9 @@ if argc() < 1 {
 | `type(x)` | nama tipe nilai: `string`, `number`, `float`, `array`, `dictionary`, dan lainnya |
 | `len(s)` | panjang string |
 | `substr(s, mulai, jumlah)` | potongan string, indeks mulai dari 0 |
+| `push(array, nilai)` | tambah `nilai` di akhir array |
+| `keys(dictionary)` | array berisi nama-nama key |
+| `chr(n)` | satu byte `n` (1..255) sebagai string |
 | `argc()` | jumlah argumen skrip |
 | `arg(i)` | argumen ke-`i` (string) atau `nil` |
 
@@ -378,12 +419,14 @@ print(json.get(res.text, "items.0.title"))    # elemen array
 
 let data = {"nama": "Budi", "nilai": [9.5, 10.0]}
 json.write("data.json", data)
+print(json.stringify(data))    # {"nama":"Budi","nilai":[9.5,10]}
 ```
 
 | Fungsi | Keterangan |
 |---|---|
 | `json.get(teks, path)` | nilai di `path` dalam string JSON `teks` |
 | `json.quote(teks)` | `teks` sebagai literal string JSON lengkap dengan tanda kutip (`"` `\` dan karakter kontrol di-escape) |
+| `json.stringify(nilai)` | nilai C+ (string, number, float, boolean, nil, array, dictionary) sebagai teks JSON |
 | `json.write(path, nilai)` | serialisasi nilai C+ ke file JSON; mengembalikan `true` jika berhasil |
 
 Path memakai titik sebagai pemisah; angka dipakai sebagai indeks kalau yang dilewati adalah array.
@@ -433,6 +476,68 @@ tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nil
 dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
 `env.load()` menimbulkan error jika file tidak dapat dibuka; `env.try_load()` mengembalikan `nil`.
 
+**`shell`** (bawaan, ditulis dalam C; POSIX). Menjalankan perintah shell dan menangkap hasilnya:
+
+```
+import "shell"
+
+let r = shell.run("ls -1 | head -3")
+print(r.out)               # stdout
+print(r.status, r.ok)      # 0 true
+
+if not r.ok {
+  print(r.err)             # stderr
+}
+
+print(shell.which("git"))  # /usr/bin/git, atau nil
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `shell.run(cmd)` | jalankan `cmd` lewat `/bin/sh -c`; hasil `{status, out, err, ok}` |
+| `shell.which(name)` | path absolut `name` di `PATH`, atau `nil` kalau tidak ditemukan |
+
+`status` adalah exit code (`128 + N` kalau dihentikan sinyal `N`). Exit code selain 0 **bukan** error:
+`shell.run` tetap mengembalikan hasil, jadi cek `status` atau `ok`. Error yang bisa ditangkap `try/catch`
+hanya terjadi kalau proses gagal dijalankan atau output melebihi 16 MB per stream (stdout/stderr).
+Perintah mewarisi environment dan stdin proses C+; stdout dan stderr ditangkap, tidak dicetak.
+
+**Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan menyusun `cmd` dari input tak
+tepercaya tanpa escape; lebih aman memanggil perintah tetap dengan argumen yang sudah divalidasi.
+
+**`net`** (bawaan, ditulis dalam C; POSIX, IPv4). Primitif socket untuk membangun server/client sendiri:
+
+```
+import "net"
+
+let server = net.listen(8080)          # 127.0.0.1; net.listen(8080, "0.0.0.0") untuk semua interface
+print(net.port(server))                # port yang benar-benar dipakai (berguna untuk port 0)
+
+let client = net.accept(server)        # blocking: satu koneksi
+let data = net.read(client, 4096)      # string, atau nil saat koneksi ditutup
+net.write(client, "HTTP/1.1 200 OK\r\n\r\nHalo")
+net.close(client)
+net.close(server)
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `net.listen(port [, host])` | buat socket server; host default `127.0.0.1`, `"*"`/`"0.0.0.0"` untuk semua interface |
+| `net.connect(host, port)` | buka koneksi client |
+| `net.accept(server)` | terima satu koneksi (blocking) |
+| `net.port(fd)` | port yang sedang dipakai |
+| `net.read(fd [, max])` | baca sampai `max` byte (default 4096); `nil` saat EOF/timeout/error |
+| `net.write(fd, data)` | tulis semua data; jumlah byte, atau `nil` kalau gagal |
+| `net.timeout(fd, ms)` | batas baca/tulis dalam milidetik; `0` = tanpa batas |
+| `net.close(fd)` | tutup socket |
+
+Socket diwakili nomor file descriptor (number). `accept` memblokir, jadi server berjalan satu koneksi
+pada satu waktu. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread di modul ini.
+
+Untuk web server siap pakai (routing, query, JSON, header), pasang modul external `harbor` dari
+registry (`cplus install harbor`); dokumentasinya ada di
+[`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
+
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
 lokal mesin (ubah dengan variabel lingkungan `TZ`).
@@ -480,13 +585,16 @@ time.sleep(1)
 | [`examples/waktu.cp`](examples/waktu.cp) | modul `time` dan `datetime` |
 | [`examples/json.cp`](examples/json.cp) | modul `json`: `json.get` dengan path dan `json.quote` |
 | [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
+| [`examples/shell.cp`](examples/shell.cp) | modul `shell`: jalankan perintah dan baca `out`/`err`/`status` |
+| [`cplus-registry: packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor) | web server: routing, parameter, JSON, dan header (modul external `harbor`) |
 | [`examples/gemini.cp`](examples/gemini.cp) | chatbot Gemini API (`http.post_json` + `json`; butuh internet, libcurl, API key) |
 | [`examples/kalkulator.cp`](examples/kalkulator.cp) | kalkulator interaktif sekaligus mode baris perintah |
 
 ## REPL
 
-`./cplus` tanpa argumen membuka REPL. Blok `{ ... }` yang belum ditutup dilanjutkan di baris berikutnya,
-ekspresi polos langsung menampilkan hasilnya, dan error tidak menutup sesi. Keluar dengan `exit` atau Ctrl+D.
+`./cplus` tanpa argumen membuka REPL. Blok `{ ... }` atau string multi-baris yang belum ditutup
+dilanjutkan di baris berikutnya, ekspresi polos langsung menampilkan hasilnya, dan error tidak menutup
+sesi. Keluar dengan `exit` atau Ctrl+D.
 
 ## Pengembangan
 
@@ -510,6 +618,8 @@ src/
   datetime.[ch] modul bawaan `time` dan `datetime`
   json.[ch]     modul bawaan `json`
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
+  shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
+  net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
   package.[ch]  perintah CLI `cplus install`
   env.[ch]      nilai dan scope
   module.[ch]   pencarian dan pemuatan modul
@@ -525,12 +635,11 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 
 - Integer tetap 32-bit dan overflow tidak dicek. Float memakai presisi `double`.
 - Array dan dictionary mendukung pembacaan serta assignment elemen; belum ada loop langsung `for ... in` pada koleksi.
-- String di dalam `${...}` belum bisa (`"${f("x")}"` gagal; simpan dulu ke variabel). Escape belum mendukung
-  `\0`, `\xNN`, atau `\uXXXX`.
+- String di dalam `${...}` harus memakai jenis kutip yang berbeda dari kutip luar, mis.
+  `"${f('x')}"` atau `'${f("x")}'`; ekspresi yang berisi `}` di dalam `${...}` belum didukung.
+  Escape NUL (`\0`, `\x00`, `\u0000`) tidak didukung karena string C+ tidak boleh berisi NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
-- Karakter yang tidak dikenal oleh lexer diabaikan begitu saja.
-- Sebagian pesan parse error masih menampilkan nama token mentah (misalnya `TOK_NEWLINE`).
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis atau perintah update.
 - Baru diuji di Linux.
 
@@ -541,4 +650,6 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `json` (`json.get` dengan path)
 - [x] Float, array/list, dan dictionary
 - [x] Instal modul eksternal dari registry (`cplus install`)
-- [ ] Pesan error parser yang lebih ramah
+- [x] Modul `shell` untuk menjalankan perintah
+- [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
+- [x] Modul `net` (socket) dan modul external `harbor` untuk web server

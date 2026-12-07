@@ -4,6 +4,8 @@
 #include "datetime.h"
 #include "json.h"
 #include "dotenv.h"
+#include "shell.h"
+#include "net.h"
 #include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,9 @@ static int   g_depth = 0;  /* kedalaman pemanggilan fungsi */
 static Value eval_expr(Node *n, Env *env);
 static int   eval_stmt(Node *n, Env *env);
 static Value builtin_print(Node *call, Env *env);
+static Value builtin_push(Node *call, Env *env);
+static Value builtin_keys(Node *call, Env *env);
+static Value builtin_chr(Node *call, Env *env);
 
 static void use_node_source(Node *n) {
     if (n && n->source) cp_error_source_set(n->source->path, n->source->text);
@@ -78,6 +83,43 @@ static int values_equal(Value a, Value b) {
     return 0;
 }
 
+/* nama tipe yang dipakai di pesan error dan type() */
+static const char *value_type_name(Value v) {
+    switch (v.type) {
+        case VAL_NIL:    return "nil";
+        case VAL_NUMBER: return "number";
+        case VAL_FLOAT:  return "float";
+        case VAL_STRING: return "string";
+        case VAL_BOOL:   return "boolean";
+        case VAL_FUNC:   return "function";
+        case VAL_MODULE: return "module";
+        case VAL_ARRAY:  return "array";
+        case VAL_DICT:   return "dictionary";
+        default:         return "unknown";
+    }
+}
+
+/* simbol operator untuk pesan error */
+static const char *op_symbol(TokenType op) {
+    switch (op) {
+        case TOK_PLUS:    return "+";
+        case TOK_MINUS:   return "-";
+        case TOK_STAR:    return "*";
+        case TOK_SLASH:   return "/";
+        case TOK_PERCENT: return "%";
+        case TOK_GT:      return ">";
+        case TOK_LT:      return "<";
+        case TOK_GE:      return ">=";
+        case TOK_LE:      return "<=";
+        case TOK_EQEQ:    return "==";
+        case TOK_NEQ:     return "!=";
+        case TOK_AND:     return "and";
+        case TOK_OR:      return "or";
+        case TOK_NOT:     return "not";
+        default:          return "?";
+    }
+}
+
 static Value eval_binary(Node *n, Env *env) {
     Value l = eval_expr(n->left, env);
 
@@ -107,13 +149,15 @@ static Value eval_binary(Node *n, Env *env) {
         int ln = l.type == VAL_NUMBER || l.type == VAL_FLOAT;
         int rn = r.type == VAL_NUMBER || r.type == VAL_FLOAT;
         if (!ln || !rn) {
-            cp_report("Error line %d: operator requires numbers\n", n->line);
+            cp_report("Error line %d: operator '%s' requires numbers, got %s and %s\n",
+                      n->line, op_symbol(n->op), value_type_name(l), value_type_name(r));
             cp_abort();
         }
         double lv = l.type == VAL_FLOAT ? l.fval : l.ival;
         double rv = r.type == VAL_FLOAT ? r.fval : r.ival;
         if (n->op == TOK_PERCENT && (l.type == VAL_FLOAT || r.type == VAL_FLOAT)) {
-            cp_report("Error line %d: modulo requires integers\n", n->line);
+            cp_report("Error line %d: modulo '%' requires integers, got %s and %s\n",
+                      n->line, value_type_name(l), value_type_name(r));
             cp_abort();
         }
         switch (n->op) {
@@ -276,19 +320,7 @@ static Value builtin_str(Node *call, Env *env) {
 static Value builtin_type(Node *call, Env *env) {
     need_args(call, "type", 1);
     Value v = eval_expr(call->args[0], env);
-    const char *name;
-    switch (v.type) {
-        case VAL_NIL:    name = "nil"; break;
-        case VAL_NUMBER: name = "number"; break;
-        case VAL_FLOAT:  name = "float"; break;
-        case VAL_STRING: name = "string"; break;
-        case VAL_BOOL:   name = "boolean"; break;
-        case VAL_FUNC:   name = "function"; break;
-        case VAL_MODULE: name = "module"; break;
-        case VAL_ARRAY:  name = "array"; break;
-        case VAL_DICT:   name = "dictionary"; break;
-        default:         name = "unknown"; break;
-    }
+    const char *name = value_type_name(v);
     Value out = value_string(name, (int)strlen(name));
     value_free(v);
     return out;
@@ -298,8 +330,10 @@ static Value builtin_len(Node *call, Env *env) {
     need_args(call, "len", 1);
     Value v = eval_expr(call->args[0], env);
     if (v.type != VAL_STRING && v.type != VAL_ARRAY && v.type != VAL_DICT) {
+        const char *got = value_type_name(v);
         value_free(v);
-        cp_report("Error line %d: len() requires a string, array, or dictionary\n", call->line);
+        cp_report("Error line %d: len() requires a string, array, or dictionary, got %s\n",
+                  call->line, got);
         cp_abort();
     }
     Value out = value_number(v.type == VAL_STRING ? (int)strlen(v.sval) : value_collection_length(v));
@@ -319,8 +353,9 @@ static Value builtin_arg(Node *call, Env *env) {
     need_args(call, "arg", 1);
     Value a = eval_expr(call->args[0], env);
     if (a.type != VAL_NUMBER) {
+        const char *got = value_type_name(a);
         value_free(a);
-        cp_report("Error line %d: arg() requires a number\n", call->line);
+        cp_report("Error line %d: arg() requires a number index, got %s\n", call->line, got);
         cp_abort();
     }
     int i = a.ival;
@@ -336,8 +371,10 @@ static Value builtin_substr(Node *call, Env *env) {
     Value a = eval_expr(call->args[1], env);
     Value c = eval_expr(call->args[2], env);
     if (s.type != VAL_STRING || a.type != VAL_NUMBER || c.type != VAL_NUMBER) {
+        const char *st = value_type_name(s), *at = value_type_name(a), *ct = value_type_name(c);
         value_free(s); value_free(a); value_free(c);
-        cp_report("Error line %d: substr() requires (string, number, number)\n", call->line);
+        cp_report("Error line %d: substr() requires (string, number, number), got (%s, %s, %s)\n",
+                  call->line, st, at, ct);
         cp_abort();
     }
     int len = (int)strlen(s.sval);
@@ -347,6 +384,64 @@ static Value builtin_substr(Node *call, Env *env) {
     Value out = value_string(s.sval + start, count);
     value_free(s); value_free(a); value_free(c);
     return out;
+}
+
+/* push(array, nilai) -> nil; menambah elemen di akhir array */
+static Value builtin_push(Node *call, Env *env) {
+    need_args(call, "push", 2);
+    Value arr = eval_expr(call->args[0], env);
+    if (arr.type != VAL_ARRAY) {
+        const char *got = value_type_name(arr);
+        value_free(arr);
+        cp_report("Error line %d: push() requires an array as first argument, got %s\n",
+                  call->line, got);
+        cp_abort();
+    }
+    Value v = eval_expr(call->args[1], env);
+    value_array_push(&arr, v);   /* kepemilikan v pindah ke array */
+    value_free(arr);
+    return value_nil();
+}
+
+/* keys(dictionary) -> array berisi nama-nama key */
+static Value builtin_keys(Node *call, Env *env) {
+    need_args(call, "keys", 1);
+    Value d = eval_expr(call->args[0], env);
+    if (d.type != VAL_DICT) {
+        const char *got = value_type_name(d);
+        value_free(d);
+        cp_report("Error line %d: keys() requires a dictionary, got %s\n", call->line, got);
+        cp_abort();
+    }
+    int n = value_collection_length(d);
+    Value out = value_collection(VAL_ARRAY);
+    for (int i = 0; i < n; i++) {
+        const char *k = value_collection_key(d, i);
+        value_array_push(&out, value_string(k, (int)strlen(k)));
+    }
+    value_free(d);
+    return out;
+}
+
+/* chr(n) -> satu byte n (1..255) sebagai string */
+static Value builtin_chr(Node *call, Env *env) {
+    need_args(call, "chr", 1);
+    Value v = eval_expr(call->args[0], env);
+    if (v.type != VAL_NUMBER) {
+        const char *got = value_type_name(v);
+        value_free(v);
+        cp_report("Error line %d: chr() requires a number byte, got %s\n", call->line, got);
+        cp_abort();
+    }
+    int c = v.ival;
+    value_free(v);
+    if (c < 1 || c > 255) {
+        cp_report("Error line %d: chr() requires a byte between 1 and 255, got %d\n",
+                  call->line, c);
+        cp_abort();
+    }
+    char buf[2] = { (char)c, '\0' };
+    return value_string(buf, 1);
 }
 
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
@@ -382,8 +477,10 @@ static Value index_of(Node *n, Env *env) {
         Value *v = value_dict_get(obj, key.sval, (int)strlen(key.sval));
         if (v) out = value_copy(*v);
     } else {
+        const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(obj); value_free(key);
-        cp_report("Error line %d: index requires array[number] or dictionary[string]\n", n->line);
+        cp_report("Error line %d: index requires array[number] or dictionary[string], got %s[%s]\n",
+                  n->line, ot, kt);
         cp_abort();
     }
     value_free(obj); value_free(key);
@@ -405,8 +502,10 @@ static int assign_index(Node *n, Env *env) {
         value_dict_set(&obj, key.sval, (int)strlen(key.sval), rhs);
         ok = 1;
     } else {
+        const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(rhs); value_free(key); value_free(obj);
-        cp_report("Error line %d: assignment requires array[number] or dictionary[string]\n", n->line);
+        cp_report("Error line %d: assignment requires array[number] or dictionary[string], "
+                  "got %s[%s]\n", n->line, ot, kt);
         cp_abort();
     }
     value_free(key);
@@ -430,6 +529,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "time") == 0) r = time_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "json") == 0) r = json_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "env") == 0) r = dotenv_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "shell") == 0) r = shell_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "net") == 0)   r = net_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     for (int i = 0; i < argc; i++) value_free(args[i]);
     free(args);
@@ -449,6 +550,9 @@ static Value eval_call(Node *n, Env *env) {
         if (name_is(id, "argc"))  return builtin_argc(n, env);
         if (name_is(id, "arg"))   return builtin_arg(n, env);
         if (name_is(id, "substr")) return builtin_substr(n, env);
+        if (name_is(id, "push")) return builtin_push(n, env);
+        if (name_is(id, "keys")) return builtin_keys(n, env);
+        if (name_is(id, "chr")) return builtin_chr(n, env);
     }
 
     Value f;
@@ -460,7 +564,12 @@ static Value eval_call(Node *n, Env *env) {
         f = eval_expr(n->left, env);
     }
     if (f.type != VAL_FUNC) {
-        cp_report("Error line %d: not a function, cannot be called\n", n->line);
+        if (n->left->type == NODE_IDENT)
+            cp_report("Error line %d: '%.*s' is not a function (got %s)\n",
+                      n->line, n->left->name_len, n->left->name, value_type_name(f));
+        else
+            cp_report("Error line %d: not a function, cannot be called (got %s)\n",
+                      n->line, value_type_name(f));
         cp_abort();
     }
     return call_function(n, f, env);
@@ -511,7 +620,8 @@ static Value eval_expr(Node *n, Env *env) {
             Value v = eval_expr(n->operand, env);
             if (n->op == TOK_NOT) return value_bool(!is_truthy(v));
             if (v.type != VAL_NUMBER && v.type != VAL_FLOAT) {
-                cp_report("Error line %d: '-' requires a number\n", n->line);
+                cp_report("Error line %d: unary '-' requires a number, got %s\n",
+                          n->line, value_type_name(v));
                 cp_abort();
             }
             if (v.type == VAL_FLOAT) v.fval = -v.fval;
@@ -648,8 +758,10 @@ static int eval_stmt(Node *n, Env *env) {
             for (int i = 0; i < k; i++) {
                 Value a = eval_expr(n->args[i], env);
                 if (a.type != VAL_NUMBER) {
+                    const char *got = value_type_name(a);
                     value_free(a);
-                    cp_report("Error line %d: range() requires numbers\n", n->line);
+                    cp_report("Error line %d: range() argument %d must be a number, got %s\n",
+                              n->line, i + 1, got);
                     cp_abort();
                 }
                 v[i] = a.ival;

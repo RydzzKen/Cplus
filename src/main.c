@@ -68,18 +68,21 @@ static int line_is(const char *line, const char *word) {
     return *line == '\0';
 }
 
-/* selisih '{' dan '}' di satu baris (abaikan isi string dan komentar) */
-static int brace_delta(const char *line) {
-    int depth = 0, in_str = 0;
+/* pindai satu baris: kedalaman '{' dan kutip yang masih terbuka.
+ * Isi string dan komentar diabaikan. Status kutip dibawa antar-baris supaya
+ * string multi-baris bisa diketik di REPL. */
+static void scan_line(const char *line, int *depth, char *quote) {
     for (const char *c = line; *c; c++) {
-        if (in_str && *c == '\\' && c[1]) { c++; continue; }   /* escape di dalam string */
-        if (*c == '"') in_str = !in_str;
-        else if (in_str) continue;
-        else if (*c == '#') break;
-        else if (*c == '{') depth++;
-        else if (*c == '}') depth--;
+        if (*quote) {
+            if (*c == '\\' && c[1]) { c++; continue; }   /* escape di dalam string */
+            if (*c == *quote) *quote = 0;
+            continue;
+        }
+        if (*c == '"' || *c == '\'') { *quote = *c; continue; }
+        if (*c == '#') break;
+        if (*c == '{') (*depth)++;
+        else if (*c == '}') (*depth)--;
     }
-    return depth;
 }
 
 static void repl(void) {
@@ -98,8 +101,9 @@ static void repl(void) {
 
         buf[0] = '\0';
         int depth = 0, first = 1, cancelled = 0;
+        char quote = 0;
 
-        /* baca baris; kalau '{' belum ditutup, minta baris lanjutan */
+        /* baca baris; kalau '{' belum ditutup atau string belum selesai, minta baris lanjutan */
         do {
             printf(first ? "c+> " : "... ");
             fflush(stdout);
@@ -119,10 +123,10 @@ static void repl(void) {
                 cp_error_arm(0);
                 return;
             }
-            depth += brace_delta(line);
+            scan_line(line, &depth, &quote);
             if (strlen(buf) + strlen(line) < sizeof(buf)) strcat(buf, line);
             first = 0;
-        } while (depth > 0);
+        } while (depth > 0 || quote != 0);
 
         if (cancelled) continue;
 

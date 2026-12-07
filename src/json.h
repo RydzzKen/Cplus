@@ -23,6 +23,8 @@
  *   json.quote(teks)      -> teks sebagai literal string JSON, lengkap dengan
  *                            tanda kutip; " \ dan karakter kontrol di-escape.
  *                            Dipakai untuk menyusun body JSON dari teks bebas.
+ *   json.stringify(nilai) -> teks JSON untuk nilai C+ (string, number, float,
+ *                            boolean, nil, array, dictionary).
  *
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args
  * tetap milik pemanggil (jangan di-free di sini). */

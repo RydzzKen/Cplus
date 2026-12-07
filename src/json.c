@@ -426,6 +426,22 @@ static Value json_write(int line, Value *args, int argc) {
 /* ---------------------------------------------------------------- entry */
 
 Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    if (fn_is(fn, fnlen, "stringify")) {
+        if (argc != 1) {
+            cp_report("Error line %d: json.stringify() requires 1 argument(s)\n", line);
+            cp_abort();
+        }
+        JsonBuf b = {0};
+        if (!json_encode(&b, args[0], 0)) {
+            free(b.data);
+            cp_report("Error line %d: json.stringify() cannot serialize this value "
+                      "(or nesting is too deep)\n", line);
+            cp_abort();
+        }
+        Value v = value_string(b.data ? b.data : "", (int)b.len);
+        free(b.data);
+        return v;
+    }
     if (fn_is(fn, fnlen, "write")) return json_write(line, args, argc);
     if (fn_is(fn, fnlen, "quote")) {
         if (argc != 1) {

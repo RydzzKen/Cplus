@@ -10,6 +10,6 @@ typedef struct {
 } Parser;
 
 Node *parse(const char *source);
-Node *parse_expression_source(const char *source);
+Node *parse_expression_source(const char *source, int line);
 
 #endif

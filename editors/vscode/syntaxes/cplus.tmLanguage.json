@@ -9,7 +9,10 @@
       "include": "#function-declaration"
     },
     {
-      "include": "#strings"
+      "include": "#string-double"
+    },
+    {
+      "include": "#string-single"
     },
     {
       "include": "#numbers"
@@ -49,7 +52,7 @@
         }
       }
     },
-    "strings": {
+    "string-double": {
       "name": "string.quoted.double.cplus",
       "begin": "\"",
       "beginCaptures": {
@@ -75,9 +78,35 @@
         }
       ]
     },
+    "string-single": {
+      "name": "string.quoted.single.cplus",
+      "begin": "'",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.cplus"
+        }
+      },
+      "end": "'",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.cplus"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#escapes"
+        },
+        {
+          "include": "#escaped-dollar"
+        },
+        {
+          "include": "#interpolation"
+        }
+      ]
+    },
     "escapes": {
       "name": "constant.character.escape.cplus",
-      "match": "\\\\(?:[\"\\\\ntr$])"
+      "match": "\\\\(?:[\"'\\\\ntr$]|[xX][0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})"
     },
     "escaped-dollar": {
       "name": "constant.character.escape.cplus",
@@ -106,7 +135,10 @@
     "expression": {
       "patterns": [
         {
-          "include": "#strings"
+          "include": "#string-double"
+        },
+        {
+          "include": "#string-single"
         },
         {
           "include": "#numbers"

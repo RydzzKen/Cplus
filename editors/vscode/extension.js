@@ -33,6 +33,7 @@ const MODULES = {
   http: ["get(url)", "post(url, data)", "post_json(url, body)", "status()", "error()"],
   json: ["get(text, path)", "quote(text)", "write(path, value)"],
   env: ["load(path)", "try_load(path)"],
+  shell: ["run(cmd)", "which(name)"],
   time: ["now()", "clock()", "sleep(seconds)", "sleep_ms(milliseconds)"],
   datetime: [
     "now()", "date([timestamp])", "time([timestamp])", "year([timestamp])",

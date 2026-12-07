@@ -18,6 +18,8 @@ Ringkasan sintaks dan fitur C+ v0.2. Untuk penjelasan lebih panjang dan contoh p
 - [Modul](#modul)
 - [Library standar](#library-standar)
 - [File `.env`](#file-env)
+- [Menjalankan perintah shell](#menjalankan-perintah-shell)
+- [Web server dengan net dan harbor](#web-server-dengan-net-dan-harbor)
 - [HTTP dan JSON](#http-dan-json)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Argumen skrip](#argumen-skrip)
@@ -67,7 +69,7 @@ print("Halo, ${nama}!")
 
 - Nama variabel membedakan huruf besar/kecil; huruf, angka, dan `_` dapat dipakai (karakter pertama
   bukan angka).
-- Baris baru memisahkan pernyataan. Blok kode ditulis dengan `{ ... }`.
+- Baris baru atau `;` memisahkan pernyataan. Blok kode ditulis dengan `{ ... }`.
 - Gunakan koma untuk memisahkan argumen fungsi atau elemen koleksi.
 
 ## Tipe nilai
@@ -76,7 +78,7 @@ print("Halo, ${nama}!")
 |---|---|
 | Integer 32-bit | `0`, `42`, `-7` |
 | Float 64-bit | `3.14`, `1.5e2` |
-| String | `"halo"` |
+| String | `"halo"`, `'halo'` |
 | Boolean | `true`, `false` |
 | Nilai kosong | `nil` |
 | Array | `[1, "dua", true]` |
@@ -93,19 +95,33 @@ let nama_tampil = nama or "Anonim"
 
 ## String
 
-String memakai tanda kutip ganda. Interpolasi menggunakan `${...}`:
+String memakai tanda kutip ganda atau tunggal; keduanya setara dan mendukung interpolasi `${...}`.
+Pilih jenis kutip yang membuat isi string tidak perlu di-escape:
 
 ```cplus
 let nama = "Ayu"
 let skor = 95
 print("Halo ${nama}, skor: ${skor + 1}")
+print('Halo ${nama}, skor: ${skor + 1}')   # hasilnya sama
 print("Harga: $$5")               # $$ menghasilkan $
-print("baris satu\nbaris dua")
+print('dia "hebat"')              # kutip ganda tanpa escape
+print("it's fine")                # kutip tunggal tanpa escape
+print("\u00e9")                   # é (unicode 4 digit)
+print("\x1b[31mmerah\x1b[0m")    # hex byte: ESC untuk warna ANSI
+
+let paragraf = "baris satu
+baris dua"                        # string boleh multi-baris
 ```
 
-Escape yang didukung: `\"`, `\\`, `\n`, `\t`, `\r`, dan `\$`. Escape lain dibiarkan apa adanya.
-Ekspresi string bersarang di dalam `${...}` belum didukung; hitung dulu dan simpan hasilnya ke
-variabel.
+Escape yang didukung: `\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\$`, `\xNN` (satu byte hex), dan
+`\uXXXX` (satu karakter Unicode, ditulis UTF-8; pasangan surrogate seperti `\uD83D\uDE00` juga jalan).
+Escape lain dibiarkan apa adanya, termasuk `\x`/`\u` yang tidak diikuti digit hex cukup.
+`\x00` dan `\u0000` ditolak karena string C+ tidak boleh berisi NUL.
+String multi-baris menyimpan baris baru apa adanya; indentasi tidak dibuang.
+
+Di dalam `${...}`, string bersarang harus memakai jenis kutip yang berbeda dari kutip luar, mis.
+`"${len('abc')}"`. Ekspresi yang mengandung `}` di dalam `${...}` belum didukung; hitung dulu dan
+simpan hasilnya ke variabel.
 
 Operator `+` menyambung string jika salah satu operand adalah string:
 
@@ -238,6 +254,9 @@ karena sintaks salah tidak dapat ditangkap. Error di dalam blok `catch` juga tid
 | `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, atau `module` |
 | `len(x)` | Panjang string/array/dictionary |
 | `substr(s, mulai, jumlah)` | Ambil potongan string; indeks mulai dari 0 |
+| `push(array, nilai)` | Tambah `nilai` di akhir array |
+| `keys(dictionary)` | Array berisi nama-nama key |
+| `chr(n)` | Satu byte `n` (1..255) sebagai string |
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
 
@@ -313,6 +332,84 @@ Baris kosong dan komentar `#` dilewati. Format `export KEY=value`, spasi di seki
 berpetik tunggal/ganda didukung. Escape di dalam nilai berpetik tidak diurai. Jangan commit file
 `.env` yang berisi rahasia ke repository publik.
 
+## Menjalankan perintah shell
+
+```cplus
+import "shell"
+
+let r = shell.run("printf 'halo\\n'")
+print(r.out)                 # halo
+print(r.status, r.ok)        # 0 true
+
+let gagal = shell.run("ls /tidak/ada")
+if not gagal.ok {
+  print(gagal.status)        # 2
+  print(gagal.err)           # pesan dari perintah
+}
+
+print(shell.which("git"))    # path absolut, atau nil
+```
+
+- `shell.run(cmd)` menjalankan `cmd` lewat `/bin/sh -c`, jadi pipe (`|`), redirect (`>`), `&&`, dan
+  ekspansi variabel shell bisa dipakai.
+- Hasilnya dictionary: `out` (stdout), `err` (stderr), `status` (exit code; `128 + N` kalau dihentikan
+  sinyal `N`), dan `ok` (`true` kalau status 0).
+- Exit code selain 0 **bukan** error; periksa `status` atau `ok`. Error yang bisa ditangkap `try/catch`
+  hanya terjadi kalau proses gagal dijalankan (mis. `fork` gagal) atau output melebihi 16 MB per stream.
+- `shell.which(name)` mencari `name` di `PATH` dan mengembalikan path absolut, atau `nil` kalau tidak ada.
+- Perintah mewarisi environment dan stdin proses C+; stdout/stderr ditangkap ke hasil, tidak dicetak.
+- **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan masukkan input tak tepercaya ke
+  `shell.run` tanpa escape; lebih aman panggil perintah tetap dengan argumen yang sudah divalidasi.
+
+## Web server dengan net dan harbor
+
+`net` adalah primitif socket bawaan. `harbor` adalah framework HTTP external (satu file
+`harbor.cp`) yang dibangun di atasnya.
+
+```cplus
+import "net"
+
+let server = net.listen(8080)         # 127.0.0.1; net.listen(8080, "0.0.0.0") untuk semua interface
+let client = net.accept(server)       # blocking, satu koneksi
+let data = net.read(client, 4096)     # string, atau nil saat koneksi ditutup
+net.write(client, "HTTP/1.1 200 OK\r\n\r\nHalo")
+net.close(client)
+net.close(server)
+```
+
+- `net.listen(port [, host])` membuat socket server. Host default `127.0.0.1`; `"*"` atau
+  `"0.0.0.0"` membuka semua interface. Port `0` memilih port bebas; baca dengan `net.port(fd)`.
+- `net.connect(host, port)`, `net.accept(server)`, `net.read(fd [, max])`, `net.write(fd, data)`,
+  `net.timeout(fd, ms)`, dan `net.close(fd)` melengkapi API. Socket berupa nomor fd (number).
+- Server berjalan satu koneksi pada satu waktu; tidak ada TLS atau thread. Jangan kirim byte `\x00`
+  karena string C+ berhenti di NUL.
+
+Untuk routing, query, JSON, dan header, pakai `harbor`:
+
+```cplus
+import "harbor"
+
+let app = harbor.new()
+app.get("/", fn(req) { return "Hello from C+" })
+app.get("/hello/:name", fn(req) { return "Hello, " + req.params.name })
+app.get("/api", fn(req) { return harbor.json({"q": req.query["q"]}) })
+app.static("/public", "public")   # file hanya disajikan dari folder ini
+app.listen(8080)
+```
+
+Handler menerima dictionary `req` berisi `method`, `path`, `target`, `query`, `headers`, `body`,
+dan `params`. String yang dikembalikan menjadi `200 text/plain`; dictionary
+`{"status", "headers", "body"}` memberi kontrol penuh. Helper: `harbor.text`, `harbor.html`,
+`harbor.json`, `harbor.status`, `harbor.redirect`, `harbor.not_found`. Error di handler ditangkap
+dan menjadi `500`.
+
+`app.static("/public", "public")` menyajikan file GET bertingkat (contoh:
+`public/css/site.css` pada `/public/css/site.css`); `/public` memakai `index.html`.
+Path dan symlink yang keluar dari folder mount ditolak. Jangan simpan rahasia di folder publik.
+
+Pasang lewat registry (`cplus install harbor`), lalu lihat
+[`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
+
 ## HTTP dan JSON
 
 ### `http`
@@ -349,6 +446,7 @@ print(json.get(teks, "items.1"))         # 20
 let nama_json = json.quote("Ayu berkata \"halo\"")
 let data = {"nama": "Ayu", "aktif": true}
 json.write("data.json", data)
+print(json.stringify(data))               # {"nama":"Ayu","aktif":true}
 ```
 
 - `json.get(teks, path)` mengambil nilai dengan path bertitik; segmen angka mengakses array. Path
@@ -357,6 +455,8 @@ json.write("data.json", data)
   `nil`). Objek/array menjadi teks JSON mentah; angka bulat di luar rentang 32-bit juga menjadi string.
 - Path tidak ada atau JSON tidak valid menghasilkan `nil`.
 - `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
+- `json.stringify(nilai)` mengubah nilai C+ (string, number, float, boolean, `nil`, array, dictionary)
+  menjadi teks JSON.
 - `json.write(path, nilai)` menulis nilai C+ yang dapat diserialisasi ke file dan menghasilkan `true`
   bila berhasil.
 

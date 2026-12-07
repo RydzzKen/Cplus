@@ -15,10 +15,51 @@ static int match(Parser *p, TokenType t) {
     return 0;
 }
 
+/* Deskripsi token yang ramah dibaca untuk pesan error, mis. "end of file",
+ * "'}'", "identifier 'nama'", atau "number 42". */
+static const char *token_desc(Token *t) {
+    static char buf[128];
+    int max = 60;
+    int n = t->length > max ? max : t->length;
+    const char *ellipsis = t->length > max ? "..." : "";
+
+    switch (t->type) {
+        case TOK_EOF:
+            return "end of file";
+        case TOK_NEWLINE:
+            return "a newline";
+        case TOK_IDENT:
+            snprintf(buf, sizeof buf, "identifier '%.*s%s'", n, t->start, ellipsis);
+            return buf;
+        case TOK_NUMBER:
+        case TOK_FLOAT:
+            snprintf(buf, sizeof buf, "number %.*s%s", n, t->start, ellipsis);
+            return buf;
+        case TOK_STRING: {
+            /* isi string multi-baris diringkas agar pesan tetap satu baris */
+            char text[64];
+            int k = t->length > 50 ? 50 : t->length;
+            for (int i = 0; i < k; i++) {
+                char c = t->start[i];
+                text[i] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+            }
+            text[k] = '\0';
+            snprintf(buf, sizeof buf, "string %s%s", text, t->length > k ? "..." : "");
+            return buf;
+        }
+        default:
+            if (t->length > 0) {
+                snprintf(buf, sizeof buf, "'%.*s%s'", n, t->start, ellipsis);
+                return buf;
+            }
+            return token_type_name(t->type);
+    }
+}
+
 static void expect(Parser *p, TokenType t, const char *what) {
     if (match(p, t)) return;
     cp_report("Parse error line %d: expected %s, found %s\n",
-            peek(p)->line, what, token_type_name(peek(p)->type));
+            peek(p)->line, what, token_desc(peek(p)));
     cp_abort();
 }
 
@@ -41,8 +82,48 @@ static Node *parse_block(Parser *p);
 static Node *parse_postfix(Parser *p);
 
 /* ---------- string + interpolasi: "i = ${i}" ---------- */
-/* Escape di literal string: \" \\ \n \t \r \$ ; escape lain dibiarkan apa adanya
- * (backslash tetap ada), supaya path seperti "C:\\dir" tidak rusak. */
+/* nilai satu digit hex, atau -1 kalau bukan digit hex */
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* baca n digit hex mulai dari start[from]; -1 kalau tidak lengkap/bukan hex */
+static int read_hex(const char *start, int from, int len, int n) {
+    if (from + n > len) return -1;
+    int v = 0;
+    for (int k = 0; k < n; k++) {
+        int d = hex_digit(start[from + k]);
+        if (d < 0) return -1;
+        v = v * 16 + d;
+    }
+    return v;
+}
+
+/* tulis satu code point Unicode sebagai UTF-8 */
+static void append_utf8(char *buf, int *o, unsigned cp) {
+    if (cp < 0x80) {
+        buf[(*o)++] = (char)cp;
+    } else if (cp < 0x800) {
+        buf[(*o)++] = (char)(0xC0 | (cp >> 6));
+        buf[(*o)++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        buf[(*o)++] = (char)(0xE0 | (cp >> 12));
+        buf[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[(*o)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buf[(*o)++] = (char)(0xF0 | (cp >> 18));
+        buf[(*o)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[(*o)++] = (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+/* Escape di literal string: \" \\ \n \t \r \$ \xNN \uXXXX ; escape lain
+ * dibiarkan apa adanya (backslash tetap ada), supaya path seperti "C:\\dir"
+ * tidak rusak. */
 static Node *make_str_part(const char *start, int len, int line) {
     Node *n = new_node(NODE_STRING, line);
     int has_esc = 0;
@@ -60,11 +141,59 @@ static Node *make_str_part(const char *start, int len, int line) {
             char r = 0;
             switch (c) {
                 case '"':  r = '"';  break;
+                case '\'': r = '\''; break;
                 case '\\': r = '\\'; break;
                 case 'n':  r = '\n'; break;
                 case 't':  r = '\t'; break;
                 case 'r':  r = '\r'; break;
                 case '$':  r = '$';  break;
+                case 'x': {
+                    /* \xNN: satu byte hex, mis. \x41 = 'A', \x1b = ESC */
+                    int byte = read_hex(start, i + 2, len, 2);
+                    if (byte >= 0) {
+                        if (byte == 0) {
+                            cp_report("Parse error line %d: \\x00 is not allowed in a string "
+                                      "(C+ strings cannot contain NUL)\n", line);
+                            cp_abort();
+                        }
+                        buf[o++] = (char)byte;
+                        i += 3;            /* lewati \\ x N N */
+                        continue;
+                    }
+                    break;                 /* bukan dua digit hex: biarkan apa adanya */
+                }
+                case 'u': {
+                    /* \uXXXX: satu code point Unicode, ditulis sebagai UTF-8 */
+                    int cp = read_hex(start, i + 2, len, 4);
+                    if (cp >= 0) {
+                        if (cp >= 0xD800 && cp <= 0xDBFF) {
+                            /* high surrogate: butuh pasangan \uDC00-\uDFFF */
+                            int lo = -1;
+                            if (i + 7 < len && start[i + 6] == '\\' && start[i + 7] == 'u')
+                                lo = read_hex(start, i + 8, len, 4);
+                            if (lo < 0xDC00 || lo > 0xDFFF) {
+                                cp_report("Parse error line %d: invalid \\u escape: high surrogate "
+                                          "\\u%04X must be followed by a low surrogate\n", line, cp);
+                                cp_abort();
+                            }
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            i += 6;        /* lewati \\uXXXX pasangan low */
+                        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                            cp_report("Parse error line %d: invalid \\u escape: low surrogate "
+                                      "\\u%04X without a high surrogate\n", line, cp);
+                            cp_abort();
+                        }
+                        if (cp == 0) {
+                            cp_report("Parse error line %d: \\u0000 is not allowed in a string "
+                                      "(C+ strings cannot contain NUL)\n", line);
+                            cp_abort();
+                        }
+                        append_utf8(buf, &o, (unsigned)cp);
+                        i += 5;            /* lewati \\ u X X X X */
+                        continue;
+                    }
+                    break;                 /* bukan empat digit hex: biarkan apa adanya */
+                }
             }
             if (r) { buf[o++] = r; i++; continue; }
         }
@@ -115,7 +244,7 @@ static Node *parse_string_literal(Token *t) {
             char *src = malloc(elen + 1);   /* sengaja tidak di-free: AST menunjuk ke sini */
             memcpy(src, s + i + 2, elen);
             src[elen] = '\0';
-            Node *e = parse_expression_source(src);
+            Node *e = parse_expression_source(src, t->line);
             e->line = t->line;
             PUSH(e);
             i = j + 1; lit = i;
@@ -144,7 +273,8 @@ static Node *parse_function(Parser *p, int line, int named) {
         do {
             Token *pt = peek(p);
             if (pt->type != TOK_IDENT) {
-                cp_report("Parse error line %d: parameter name must be an identifier\n", pt->line);
+                cp_report("Parse error line %d: function parameter must be a name, found %s\n",
+                          pt->line, token_desc(pt));
                 cp_abort();
             }
             advance(p);
@@ -254,7 +384,7 @@ static Node *parse_primary(Parser *p) {
         n->operand = parse_postfix(p);
         return n;
     }
-    cp_report("Parse error line %d: unexpected token %s\n", t->line, token_type_name(t->type));
+    cp_report("Parse error line %d: unexpected %s\n", t->line, token_desc(t));
     cp_abort();
 }
 
@@ -266,7 +396,8 @@ static Node *parse_postfix(Parser *p) {
             Token *dot = advance(p);
             Token *nm = peek(p);
             if (nm->type != TOK_IDENT) {
-                cp_report("Parse error line %d: expected a name after '.'\n", dot->line);
+                cp_report("Parse error line %d: expected a name after '.', found %s\n",
+                          dot->line, token_desc(nm));
                 cp_abort();
             }
             advance(p);
@@ -406,7 +537,12 @@ static Node *parse_block(Parser *p) {
         }
         skip_newlines(p);
     }
-    expect(p, TOK_RBRACE, "'}' to close block");
+    if (!check(p, TOK_RBRACE)) {
+        cp_report("Parse error line %d: expected '}' to close block opened at line %d, found %s\n",
+                  peek(p)->line, brace->line, token_desc(peek(p)));
+        cp_abort();
+    }
+    advance(p);
     return n;
 }
 
@@ -454,7 +590,8 @@ static Node *parse_statement(Parser *p) {
         Node *n = new_node(NODE_FOR, t->line);
         Token *var = peek(p);
         if (var->type != TOK_IDENT) {
-            cp_report("Parse error line %d: for requires a variable name, e.g. for i in range(10) { ... }\n", t->line);
+            cp_report("Parse error line %d: for requires a variable name, found %s "
+                      "(e.g. for i in range(10) { ... })\n", t->line, token_desc(var));
             cp_abort();
         }
         advance(p);
@@ -505,7 +642,8 @@ static Node *parse_statement(Parser *p) {
         }
         Token *var = peek(p);
         if (var->type != TOK_IDENT) {
-            cp_report("Parse error line %d: catch requires a variable name, e.g. catch e { ... }\n", t->line);
+            cp_report("Parse error line %d: catch requires a variable name, found %s "
+                      "(e.g. catch e { ... })\n", t->line, token_desc(var));
             cp_abort();
         }
         advance(p);
@@ -550,7 +688,8 @@ static Node *parse_statement(Parser *p) {
         advance(p);
         Token *s = peek(p);
         if (s->type != TOK_STRING) {
-            cp_report("Parse error line %d: import requires a string, e.g. import \"math\"\n", t->line);
+            cp_report("Parse error line %d: import requires a string, found %s "
+                      "(e.g. import \"math\")\n", t->line, token_desc(s));
             cp_abort();
         }
         advance(p);
@@ -596,7 +735,7 @@ static Node *parse_statement(Parser *p) {
 }
 
 /* ---------- parse satu ekspresi dari potongan teks (dipakai interpolasi) ---------- */
-Node *parse_expression_source(const char *source) {
+Node *parse_expression_source(const char *source, int line) {
     int count;
     Token *toks = lexer_tokenize(source, &count);
     Parser p;
@@ -605,7 +744,8 @@ Node *parse_expression_source(const char *source) {
     p.pos = 0;
     Node *e = parse_expr(&p);
     if (!check(&p, TOK_EOF)) {
-        cp_report("Parse error: invalid expression '${%s}' inside string\n", source);
+        cp_report("Parse error line %d: invalid expression '${%.120s}', found %s\n",
+                  line, source, token_desc(peek(&p)));
         cp_abort();
     }
     free(toks);

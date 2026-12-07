@@ -272,9 +272,49 @@ print("Halo, \"${n}\"!")')"
 expect_eq "escape: panjang string" "5" "$("$CPLUS" -e 'print(len("a\"b\\c"))')"
 expect_eq "escape: baris berikut lanjut" "ok" "$("$CPLUS" -e 'print("a\"")
 print("ok")' | tail -1)"
+expect_eq "escape: hex byte"        "AB"    "$("$CPLUS" -e 'print("\x41\x42")')"
+expect_eq "escape: hex panjang"     "1"     "$("$CPLUS" -e 'print(len("\x41"))')"
+expect_eq "escape: hex ESC"         "^[[31mred^[[0m" "$("$CPLUS" -e 'print("\x1b[31mred\x1b[0m")' | cat -v)"
+expect_eq "escape: hex tak valid"   '\xZZ'  "$("$CPLUS" -e 'print("\xZZ")')"
+expect_eq "escape: hex bukan interpolasi" '${1+1}' "$("$CPLUS" -e 'print("\x24{1+1}")')"
+expect_eq "escape: unicode"         'é'     "$("$CPLUS" -e 'print("\u00e9")')"
+expect_eq "escape: unicode byte"    "2"     "$("$CPLUS" -e 'print(len("\u00e9"))')"
+expect_eq "escape: unicode panah"   '→'     "$("$CPLUS" -e 'print("\u2192")')"
+expect_eq "escape: unicode emoji"   '😀'    "$("$CPLUS" -e 'print("\uD83D\uDE00")')"
+
+echo "== string petik satu"
+expect_eq "petik satu: dasar" "halo" "$("$CPLUS" -e "print('halo')")"
+expect_eq "petik satu: escape kutip" "it's" "$("$CPLUS" -e "print('it\\'s')")"
+expect_eq "petik satu: interpolasi" "halo Budi" "$("$CPLUS" -e "let n = \"Budi\"
+print('halo \${n}')")"
+expect_eq "petik satu: berisi kutip ganda" 'dia "hebat"' "$("$CPLUS" -e "print('dia \"hebat\"')")"
+expect_eq "petik dua: berisi petik satu" "it's" "$("$CPLUS" -e "print(\"it's\")")"
+expect_eq "petik satu: multi-baris" "a
+b" "$("$CPLUS" -e "print('a
+b')")"
+expect_eq "pemisah ';'" "1 2" "$("$CPLUS" -e 'print(1); print(2)' | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== pesan parse error"
+expect_err "akhir file"           "found end of file"         1 "$CPLUS" -e 'if true {'
+expect_err "simbol tak terduga"   "unexpected ')'"            1 "$CPLUS" -e 'print(1))'
+expect_err "string tak tertutup"  "unclosed string literal"   1 "$CPLUS" -e 'print("abc)'
+expect_err "karakter tak dikenal" "unexpected character '@'"  1 "$CPLUS" -e 'print(1) @'
+expect_err "nama setelah titik"   "found ')'"                 1 "$CPLUS" -e 'let d = {}
+print(d.)'
+expect_err "parameter fungsi"     "found number 1"            1 "$CPLUS" -e 'fn f(1) { }'
+expect_err "import bukan string"  "found number 42"           1 "$CPLUS" -e 'import 42'
+expect_err "interpolasi: sisa"    "invalid expression"        1 "$CPLUS" -e 'print("${1 2}")'
+expect_err "blok belum ditutup"   "opened at line 1"          1 "$CPLUS" -e 'if true {'
+expect_err "tipe operator"        "got number and boolean"    1 "$CPLUS" -e 'print(1 + true)'
+expect_err "tipe len()"           "got number"                1 "$CPLUS" -e 'print(len(5))'
+expect_err "bukan fungsi"         "'x' is not a function"     1 "$CPLUS" -e 'let x = 1
+x()'
+expect_err "hex NUL ditolak"      "is not allowed in a string" 1 "$CPLUS" -e 'print("\x00")'
+expect_err "unicode NUL ditolak"  "is not allowed in a string" 1 "$CPLUS" -e 'print("\u0000")'
+expect_err "surrogate tanpa pasangan" "must be followed by a low surrogate" 1 "$CPLUS" -e 'print("\uD800")'
 
 echo "== modul json"
-# C+ belum punya escape untuk tanda kutip di literal string, jadi JSON dibaca lewat input()
+# JSON berisi banyak tanda kutip; dibaca lewat input() agar tes lebih mudah dibaca
 jget() { printf '%s\n' "$1" | "$CPLUS" -e "import \"json\"
 let d = input()
 print(json.get(d, \"$2\"))"; }
@@ -366,6 +406,35 @@ env.load("tests/fixtures/missing.env")'
 expect_err "env.load(): fungsi tidak ada" "has no function 'missing'" 1 "$CPLUS" -e 'import "env"
 env.missing()'
 
+echo "== modul shell"
+expect_eq "shell.run() stdout" "halo 0 true" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("printf halo")
+print(r.out, r.status, r.ok)')"
+expect_eq "shell.run() stderr" "oops" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("printf oops >&2")
+print(r.err)')"
+expect_eq "shell.run() exit code bukan error" "7 false" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("exit 7")
+print(r.status, r.ok)')"
+expect_eq "shell.run() pipe" "HALO" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("printf halo | tr a-z A-Z")
+print(r.out)')"
+expect_eq "shell.run() perintah hilang" "127 true" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("perintah_tidak_ada_xyz")
+print(r.status, len(r.err) > 0)')"
+expect_eq "shell.which() ketemu" "/" "$("$CPLUS" -e 'import "shell"
+print(substr(shell.which("sh"), 0, 1))')"
+expect_eq "shell.which() tidak ada" "nil" "$("$CPLUS" -e 'import "shell"
+print(shell.which("perintah_tidak_ada_xyz"))')"
+expect_err "shell.run: cmd bukan string" "requires cmd to be a string" 1 "$CPLUS" -e 'import "shell"
+shell.run(1)'
+expect_err "shell.which: name bukan string" "requires name to be a string" 1 "$CPLUS" -e 'import "shell"
+shell.which(1)'
+expect_err "shell.run: jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "shell"
+shell.run()'
+expect_err "shell: fungsi tidak ada" "has no function 'nope'" 1 "$CPLUS" -e 'import "shell"
+shell.nope("x")'
+
 echo "== modul time / datetime (TZ=UTC)"
 TZ=UTC; export TZ
 expect_eq "time.now()"       "true" "$("$CPLUS" -e 'import "time"
@@ -402,6 +471,184 @@ time.nope()'
 expect_err "datetime: tipe"  "to be a number"      1 "$CPLUS" -e 'import "datetime"
 datetime.year("x")'
 unset TZ
+
+echo "== push, keys, chr, json.stringify"
+expect_eq "push" "3 1 2 3" "$("$CPLUS" -e 'let a = [1]
+push(a, 2)
+push(a, 3)
+print(len(a), a[0], a[1], a[2])')"
+expect_eq "keys" "2 x y" "$("$CPLUS" -e 'let d = {"x": 1, "y": 2}
+let k = keys(d)
+print(len(k), k[0], k[1])')"
+expect_eq "chr" "A 1" "$("$CPLUS" -e 'print(chr(65), len(chr(233)))')"
+expect_eq "json.stringify" '{"a":1,"b":[true,null,"x\n"]}' "$("$CPLUS" -e 'import "json"
+print(json.stringify({"a": 1, "b": [true, nil, "x\n"]}))')"
+expect_err "push bukan array"   "requires an array"     1 "$CPLUS" -e 'push(1, 2)'
+expect_err "keys bukan dictionary" "requires a dictionary" 1 "$CPLUS" -e 'keys([])'
+expect_err "chr di luar byte"   "between 1 and 255"     1 "$CPLUS" -e 'chr(300)'
+
+echo "== modul net"
+expect_eq "net: listen port 0" "true" "$("$CPLUS" -e 'import "net"
+let s = net.listen(0)
+print(net.port(s) > 0)
+net.close(s)')"
+tmp_net=$(mktemp -d)
+cat > "$tmp_net/server.cp" <<'CP'
+import "net"
+import "json"
+let s = net.listen(0)
+json.write(arg(0), net.port(s))
+let c = net.accept(s)
+let data = net.read(c, 4096)
+net.write(c, "echo:" + data)
+net.close(c)
+net.close(s)
+CP
+"$CPLUS" "$tmp_net/server.cp" "$tmp_net/port" &
+net_srv=$!
+i=0
+while [ ! -s "$tmp_net/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+net_port=$(cat "$tmp_net/port" 2>/dev/null)
+if [ -n "$net_port" ]; then
+    expect_eq "net: echo" "echo:halo" "$("$CPLUS" -e "import \"net\"
+let c = net.connect(\"127.0.0.1\", $net_port)
+net.write(c, \"halo\")
+print(net.read(c, 64))
+net.close(c)")"
+else
+    bad "net: echo" "server tidak menulis port"
+fi
+wait "$net_srv" 2>/dev/null
+rm -rf "$tmp_net"
+
+echo "== modul harbor (external)"
+harbor_src=${CPLUS_HARBOR:-}
+if [ -z "$harbor_src" ]; then
+    for candidate in ../cplus-registry/packages/harbor/harbor.cp \
+                     "$HOME/Project/cplus-registry/packages/harbor/harbor.cp"; do
+        if [ -f "$candidate" ]; then harbor_src=$candidate; break; fi
+    done
+fi
+if "$CPLUS" -e 'import "http"
+http.get("http://127.0.0.1:1/")' 2>&1 | grep -q "without libcurl"; then
+    echo "  skip  harbor (tanpa libcurl)"
+elif [ ! -f "$harbor_src" ]; then
+    echo "  skip  harbor (registry tidak ditemukan; set CPLUS_HARBOR)"
+else
+    tmp_h=$(mktemp -d)
+    mkdir -p "$tmp_h/modules"
+    cp "$harbor_src" "$tmp_h/modules/harbor.cp"
+    cat > "$tmp_h/app.cp" <<'CP'
+import "harbor"
+import "net"
+import "json"
+
+let app = harbor.new()
+app.get("/", fn(req) { return "home" })
+app.get("/hello/:name", fn(req) { return "hello " + req.params.name })
+app.get("/query", fn(req) { return harbor.json(req.query) })
+app.get("/custom", fn(req) { return {"status": 201, "headers": {"X-Test": "yes", "Content-Type": "text/custom"}, "body": "ok" } })
+app.get("/html-inline", fn(req) { return harbor.html("<h1>inline</h1>") })
+app.get("/html-file", fn(req) { return harbor.html_file(arg(1)) })
+app.get("/asset", fn(req) { return harbor.file(arg(2)) })
+app.static("/assets/", arg(3))
+app.get("/boom", fn(req) { return 1 / 0 })
+app.get("/teapot", fn(req) { return harbor.status(418, "teapot") })
+app.get("/go", fn(req) { return harbor.redirect("/hello/dunia") })
+app.post("/echo", fn(req) { return req.body })
+app.fallback(fn(req) { return harbor.status(404, "custom " + req.path) })
+
+let server = app.bind(0)
+    json.write(arg(0), net.port(server))
+    app.serve(server)
+CP
+    printf '<h1>from file</h1>\n' > "$tmp_h/page.html"
+    printf 'body { color: red; }\n' > "$tmp_h/site.css"
+    mkdir -p "$tmp_h/public/css"
+    printf '<h1>static index</h1>\n' > "$tmp_h/public/index.html"
+    printf 'body { color: blue; }' > "$tmp_h/public/css/site.css"
+    printf 'secret outside' > "$tmp_h/secret.txt"
+    ln -s ../secret.txt "$tmp_h/public/escape.txt"
+    "$CPLUS" "$tmp_h/app.cp" "$tmp_h/port" "$tmp_h/page.html" "$tmp_h/site.css" "$tmp_h/public" &
+    h_srv=$!
+    i=0
+    while [ ! -s "$tmp_h/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    h_port=$(cat "$tmp_h/port" 2>/dev/null)
+    if [ -z "$h_port" ]; then
+        bad "harbor: start" "server tidak menulis port"
+    else
+        H="http://127.0.0.1:$h_port"
+        expect_eq "harbor: GET" "home" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/\").text)")"
+        expect_eq "harbor: param" "hello budi" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/hello/budi\").text)")"
+        expect_eq "harbor: url decode" "hello budi santoso" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/hello/budi%20santoso\").text)")"
+        expect_eq "harbor: query" '{"a":"halo dunia","b":"é"}' "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/query?a=halo+dunia&b=%C3%A9\").text)")"
+        expect_eq "harbor: inline HTML" "200 <h1>inline</h1> text/html; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/html-inline\")
+print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: HTML file" "200 <h1>from file</h1>
+ text/html; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/html-file\")
+print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: external asset" "200 text/css; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/asset\")
+print(r.status_code, r.headers[\"content-type\"])")"
+        expect_eq "harbor: static index" "200 <h1>static index</h1>
+ text/html; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/\")
+print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: static index at mount" "200 <h1>static index</h1>
+ text/html; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets\")
+print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: static nested file" "200 body { color: blue; } text/css; charset=utf-8" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/css/site.css\")
+print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: static missing file" "404 Not Found" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/missing.txt\")
+print(r.status_code, r.text)")"
+        expect_eq "harbor: static traversal/symlink blocked" "false false" "$("$CPLUS" -e "import \"net\"
+fn leaks(path) {
+  let c = net.connect(\"127.0.0.1\", $h_port)
+  net.write(c, \"GET \" + path + \" HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\")
+  let response = \"\"
+  while true {
+    let chunk = net.read(c, 4096)
+    if chunk == nil { break }
+    response = response + chunk
+  }
+  net.close(c)
+  let found = false
+  let i = 0
+  while i + len(\"secret outside\") <= len(response) {
+    if substr(response, i, len(\"secret outside\")) == \"secret outside\" { found = true }
+    i = i + 1
+  }
+  return found
+}
+print(leaks(\"/assets/%2e%2e/secret.txt\"), leaks(\"/assets/escape.txt\"))")"
+        expect_eq "harbor: POST" "x=1" "$("$CPLUS" -e "import \"http\"
+print(http.post(\"$H/echo\", \"x=1\").text)")"
+        expect_eq "harbor: 404" "custom /nope" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/nope\").text)")"
+        expect_eq "harbor: 500" "500" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/boom\").status_code)")"
+        expect_eq "harbor: status" "418 teapot" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/teapot\")
+print(r.status_code, r.text)")"
+        expect_eq "harbor: redirect" "hello dunia" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/go\").text)")"
+        expect_eq "harbor: custom header" "201 ok yes text/custom" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/custom\")
+print(r.status_code, r.text, r.headers[\"x-test\"], r.headers[\"content-type\"])")"
+    fi
+    kill "$h_srv" 2>/dev/null
+    wait "$h_srv" 2>/dev/null
+    rm -rf "$tmp_h"
+fi
 
 echo
 echo "$pass lulus, $fail gagal"

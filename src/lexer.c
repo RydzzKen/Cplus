@@ -7,6 +7,11 @@
 void lexer_init(Lexer *lx, const char *source) {
     lx->source = source;
     lx->pos = 0;
+    /* lewati UTF-8 BOM kalau ada */
+    if ((unsigned char)source[0] == 0xEF &&
+        (unsigned char)source[1] == 0xBB &&
+        (unsigned char)source[2] == 0xBF)
+        lx->pos = 3;
     lx->line = 1;
 }
 
@@ -33,7 +38,7 @@ Token lexer_next(Lexer *lx) {
         char c = peek(lx);
 
         /* spasi & tab: skip */
-        if (c == ' ' || c == '\t' || c == '\r') { advance(lx); continue; }
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f') { advance(lx); continue; }
 
         /* newline: token sendiri (pemisah statement) */
         if (c == '\n') {
@@ -42,6 +47,13 @@ Token lexer_next(Lexer *lx) {
             Token t = make_token(lx, TOK_NEWLINE, start, 1);
             lx->line++;
             return t;
+        }
+
+        /* ';' juga pemisah statement, mis. print(1); print(2) */
+        if (c == ';') {
+            int start = lx->pos;
+            advance(lx);
+            return make_token(lx, TOK_NEWLINE, start, 1);
         }
 
         /* komentar '#' sampai newline */
@@ -118,18 +130,25 @@ Token lexer_next(Lexer *lx) {
             return make_token(lx, TOK_IDENT, start, len);
         }
 
-        /* string "..." */
-        if (c == '"') {
+        /* string "..." atau '...' (keduanya boleh multi-baris) */
+        if (c == '"' || c == '\'') {
+            char quote = c;
             int start = lx->pos;
+            int start_line = lx->line;
             advance(lx);
-            while (peek(lx) != '\0' && peek(lx) != '"') {
+            while (peek(lx) != '\0' && peek(lx) != quote) {
                 if (peek(lx) == '\\' && peek_next(lx) != '\0') {
                     advance(lx);                    /* \" \\ \n ...: lewati karakter setelah backslash */
                 }
                 if (peek(lx) == '\n') lx->line++;
                 advance(lx);
             }
-            if (peek(lx) == '"') advance(lx);
+            if (peek(lx) != quote) {
+                cp_report("Parse error line %d: unclosed string literal (missing closing '%c')\n",
+                          start_line, quote);
+                cp_abort();
+            }
+            advance(lx);
             /* token termasuk tanda kutip */
             return make_token(lx, TOK_STRING, start, lx->pos - start);
         }
@@ -162,8 +181,12 @@ Token lexer_next(Lexer *lx) {
             case ',': return make_token(lx, TOK_COMMA,  start, 1);
             case '.': return make_token(lx, TOK_DOT,    start, 1);
             default:
-                /* karakter tak dikenal: skip aja, atau nanti error */
-                continue;
+                if (isprint((unsigned char)c))
+                    cp_report("Parse error line %d: unexpected character '%c'\n", lx->line, c);
+                else
+                    cp_report("Parse error line %d: unexpected character (byte 0x%02X)\n",
+                              lx->line, (unsigned char)c);
+                cp_abort();
         }
     }
     return make_token(lx, TOK_EOF, lx->pos, 0);
