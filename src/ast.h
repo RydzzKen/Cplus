@@ -58,7 +58,7 @@ struct Node {
     Node *right;
     Node *operand;
 
-    /* let: name + value */
+    /* let: name + value; for-in: iterable expression (arrays) */
     const char *name;
     int name_len;
     Node *value;

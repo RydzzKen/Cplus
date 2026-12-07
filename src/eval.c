@@ -752,6 +752,33 @@ static int eval_stmt(Node *n, Env *env) {
             return SIG_NONE;
         }
         case NODE_FOR: {
+            if (n->value) {
+                Value items = eval_expr(n->value, env);
+                if (items.type != VAL_ARRAY) {
+                    const char *got = value_type_name(items);
+                    value_free(items);
+                    cp_report("Error line %d: for-in requires an array, got %s\n",
+                              n->line, got);
+                    cp_abort();
+                }
+                int count = value_collection_length(items);
+                for (int i = 0; i < count; i++) {
+                    Value *item = value_collection_at(items, i);
+                    if (!item) break;
+                    Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
+                    env_define(iter, n->name, n->name_len, value_copy(*item));
+                    int sig = eval_block(n->then_branch, iter);
+                    env_free(iter);
+                    if (sig == SIG_BREAK) break;
+                    if (sig == SIG_RETURN) {
+                        value_free(items);
+                        return sig;
+                    }
+                    /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
+                }
+                value_free(items);
+                return SIG_NONE;
+            }
             /* range(stop) | range(start, stop) | range(start, stop, step) */
             long v[3] = {0, 0, 1};
             int k = n->arg_count;

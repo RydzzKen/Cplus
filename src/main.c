@@ -105,7 +105,8 @@ static void repl(void) {
 
         /* baca baris; kalau '{' belum ditutup atau string belum selesai, minta baris lanjutan */
         do {
-            printf(first ? "c+> " : "... ");
+            if (first) printf("\033[36mc+>\033[0m ");
+            else printf("... ");
             fflush(stdout);
             char line[1024];
             if (!fgets(line, sizeof(line), stdin)) {
@@ -164,7 +165,7 @@ static void usage(FILE *out) {
         "\n"
         "Usage:\n"
         "  cplus                      start the REPL\n"
-        "  cplus install MODULE      install a module from the C+ registry\n"
+        "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "  cplus --check FILE         check syntax without running the script\n"
@@ -180,11 +181,16 @@ static void usage(FILE *out) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "install") == 0) {
-        if (argc != 3) {
-            fprintf(stderr, "cplus: usage: cplus install MODULE\n");
+        if (argc < 3) {
+            fprintf(stderr, "cplus: usage: cplus install MODULE [MODULE...]\n");
             return 2;
         }
-        return package_install(argv[2]);
+        int result = 0;
+        for (int i = 2; i < argc; i++) {
+            int status = package_install(argv[i]);
+            if (status != 0 && result == 0) result = status;
+        }
+        return result;
     }
 
     const char *code = NULL;

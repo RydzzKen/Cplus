@@ -23,7 +23,7 @@ for i in range(10) {
 ## Fitur
 
 - Variabel (`let`), fungsi, rekursi, dan **closure**
-- `if` / `else if` / `else`, `while`, `for ... in range(...)`, `break`, `continue`
+- `if` / `else if` / `else`, `while`, `for ... in` untuk array dan `range(...)`, `break`, `continue`
 - String kutip ganda/tunggal (boleh multi-baris) dengan interpolasi: `"Halo, ${nama}!"`
 - Array/list, dictionary, dan angka desimal (`float`)
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
@@ -125,6 +125,7 @@ print("satu"); print("dua")      # ';' juga pemisah statement
 | `\\` | backslash `\` |
 | `\n`, `\t`, `\r` | baris baru, tab, carriage return |
 | `\xNN` | satu byte hex `NN` (mis. `\x41` = `A`, `\x1b` = ESC) |
+| `\ooo` | satu byte oktal (1–3 digit, mis. `\033` = ESC; maksimum `\377`) |
 | `\uXXXX` | satu karakter Unicode dari 4 digit hex, dikodekan UTF-8 (mis. `\u00e9` = `é`) |
 | `\$` | tanda dolar `$` (tidak memulai interpolasi; `$$` juga bisa) |
 
@@ -133,8 +134,8 @@ membuat isi string tidak perlu di-escape, misalnya `"it's"` atau `'dia "hebat"'`
 melewati banyak baris; baris baru ikut menjadi isi string dan indentasinya tidak dibuang.
 
 Escape lain dibiarkan apa adanya, jadi `"C:\dir"` tetap `C:\dir`. Hal yang sama berlaku untuk `\x`/`\u`
-yang tidak diikuti digit hex yang cukup (`"\xZZ"` tetap `\xZZ`). `\x00` dan `\u0000` ditolak dengan
-pesan error karena string C+ tidak boleh berisi NUL; pasangan surrogate (`\uD83D\uDE00` = 😀) didukung.
+yang tidak diikuti digit hex yang cukup (`"\xZZ"` tetap `\xZZ`). `\x00`, `\000`, dan `\u0000` ditolak
+karena string C+ tidak boleh berisi NUL; pasangan surrogate (`\uD83D\uDE00` = 😀) didukung.
 Hati-hati dengan backslash di akhir string:
 `"C:\"` tidak tertutup (kutipnya ikut ter-escape), tulis `"C:\\"`. Sebelum ada escape, `\n` di dalam string tampil
 apa adanya sebagai dua karakter; sekarang berarti baris baru.
@@ -199,13 +200,18 @@ for i in range(5) { ... }            # 0 sampai 4
 for i in range(1, 11) { ... }        # 1 sampai 10
 for i in range(10, 0, -3) { ... }    # 10, 7, 4, 1
 
+let lagu = ["intro", "reff", "outro"]
+for bagian in lagu { print(bagian) }
+
 while true {
   if selesai { break }
   if lewati { continue }
 }
 ```
 
-`range(...)` hanya bisa dipakai di dalam `for`. Variabel loop dibuat baru di setiap iterasi.
+`range(...)` hanya bisa dipakai di dalam `for`. `for nama in array` mengiterasi isi array dari awal
+hingga akhir; variabel loop dibuat baru di setiap iterasi. Dictionary dan string belum bisa diiterasi
+langsung.
 
 ### Fungsi dan closure
 
@@ -278,10 +284,13 @@ Pasang modul berdasarkan nama dari [registry C+](https://github.com/RydzzKen/cpl
 
 ```sh
 cplus install nama_modul
+cplus install modul1 modul2 modul3
 ```
 
 Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang file entry `.cp` ke
 `~/.local/share/cplus/modules/`. Setelah terpasang, gunakan `import "nama_modul"` seperti modul lain.
+Perintah ini menerima satu atau lebih nama; setiap modul dicoba dipasang dan perintah mengembalikan
+error jika ada yang gagal.
 Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
 repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
 clamp, interpolasi, dan perbandingan float dengan toleransi.

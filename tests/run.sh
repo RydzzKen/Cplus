@@ -49,10 +49,17 @@ expect_eq "--version"  "C+ v0.3" "$("$CPLUS" --version)"
 expect_eq "-v"         "C+ v0.3" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
 expect_eq "--help"     "C+ v0.3" "$("$CPLUS" --help | head -1)"
+expect_eq "warna prompt REPL" "C+ v0.3 - type 'exit' or press Ctrl+D to quit
+$(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
-expect_err "install tanpa nama" "usage: cplus install MODULE" 2 "$CPLUS" install
+expect_err "install tanpa nama" "usage: cplus install MODULE [MODULE...]" 2 "$CPLUS" install
 expect_err "nama install invalid" "invalid module name" 2 "$CPLUS" install "../invalid"
+expect_err "install banyak nama diterima" "invalid module name 'bad-name'" 2 \
+    "$CPLUS" install "bad-name" "../invalid"
+expect_eq "install mencoba semua nama" "cplus: invalid module name 'bad-name' (use an identifier: letters, numbers, '_')
+cplus: invalid module name '../invalid' (use an identifier: letters, numbers, '_')" \
+    "$("$CPLUS" install "bad-name" "../invalid" 2>&1)"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
 
 echo "== syntax check"
@@ -113,6 +120,16 @@ expect_eq "short-circuit" "false" "$("$CPLUS" -e 'fn boom() { print("BOOM") }
 print(false and boom())')"
 expect_eq "for range"   "0 1 2" "$("$CPLUS" -e 'for i in range(3) { print(i) }' | tr '\n' ' ' | sed 's/ $//')"
 expect_eq "for step"    "10 7 4 1" "$("$CPLUS" -e 'for i in range(10, 0, -3) { print(i) }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for array"   "lagu 2 true" "$("$CPLUS" -e 'let song = ["lagu", 2, true]
+for item in song { print(item) }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for array closure" "10 20" "$("$CPLUS" -e 'let fns = []
+for item in [10, 20] { push(fns, fn() { return item }) }
+print(fns[0](), fns[1]())')"
+expect_eq "for array break/continue" "1 3" "$("$CPLUS" -e 'for item in [1, 2, 3, 4] {
+  if item == 2 { continue }
+  if item == 4 { break }
+  print(item)
+}' | tr '\n' ' ' | sed 's/ $//')"
 expect_eq "let ganda menimpa" "2" "$("$CPLUS" -e 'let x = 1
 let x = 2
 print(x)')"
@@ -138,7 +155,9 @@ expect_err "jumlah argumen"  "expects 1 argument"      1 "$CPLUS" -e 'fn f(a) { 
 f(1, 2)'
 expect_err "modul tidak ada" "not found"               1 "$CPLUS" -e 'import "tidak_ada"'
 expect_err "step nol"        "step cannot be 0"        1 "$CPLUS" -e 'for i in range(0, 5, 0) { }'
-expect_err "for tanpa range" "requires range"          1 "$CPLUS" -e 'for i in list(3) { }'
+expect_err "for bukan array" "requires an array"       1 "$CPLUS" -e 'for i in 3 { }'
+expect_err "escape oktal NUL" "cannot contain NUL"     1 "$CPLUS" -e 'print("\000")'
+expect_err "escape oktal terlalu besar" "at most \\377" 1 "$CPLUS" -e 'print("\400")'
 expect_err "string tak tertutup" "unclosed"            1 "$CPLUS" -e 'print("${1")'
 
 echo "== try / catch"
@@ -275,6 +294,8 @@ print("ok")' | tail -1)"
 expect_eq "escape: hex byte"        "AB"    "$("$CPLUS" -e 'print("\x41\x42")')"
 expect_eq "escape: hex panjang"     "1"     "$("$CPLUS" -e 'print(len("\x41"))')"
 expect_eq "escape: hex ESC"         "^[[31mred^[[0m" "$("$CPLUS" -e 'print("\x1b[31mred\x1b[0m")' | cat -v)"
+expect_eq "escape: oktal ESC"       "^[[92mgreen^[[0m" "$("$CPLUS" -e 'let G = "\033[92m"
+print(G + "green\033[0m")' | cat -v)"
 expect_eq "escape: hex tak valid"   '\xZZ'  "$("$CPLUS" -e 'print("\xZZ")')"
 expect_eq "escape: hex bukan interpolasi" '${1+1}' "$("$CPLUS" -e 'print("\x24{1+1}")')"
 expect_eq "escape: unicode"         'é'     "$("$CPLUS" -e 'print("\u00e9")')"

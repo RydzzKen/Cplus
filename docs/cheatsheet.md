@@ -108,15 +108,17 @@ print('dia "hebat"')              # kutip ganda tanpa escape
 print("it's fine")                # kutip tunggal tanpa escape
 print("\u00e9")                   # é (unicode 4 digit)
 print("\x1b[31mmerah\x1b[0m")    # hex byte: ESC untuk warna ANSI
+print("\033[92mgreen\033[0m")     # oktal byte: ESC untuk warna ANSI
 
 let paragraf = "baris satu
 baris dua"                        # string boleh multi-baris
 ```
 
-Escape yang didukung: `\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\$`, `\xNN` (satu byte hex), dan
-`\uXXXX` (satu karakter Unicode, ditulis UTF-8; pasangan surrogate seperti `\uD83D\uDE00` juga jalan).
+Escape yang didukung: `\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\$`, `\xNN` (satu byte hex), `\ooo`
+(1–3 digit oktal, maksimum `\377`), dan `\uXXXX` (satu karakter Unicode, ditulis UTF-8; pasangan
+surrogate seperti `\uD83D\uDE00` juga jalan).
 Escape lain dibiarkan apa adanya, termasuk `\x`/`\u` yang tidak diikuti digit hex cukup.
-`\x00` dan `\u0000` ditolak karena string C+ tidak boleh berisi NUL.
+`\x00`, `\000`, dan `\u0000` ditolak karena string C+ tidak boleh berisi NUL.
 String multi-baris menyimpan baris baru apa adanya; indentasi tidak dibuang.
 
 Di dalam `${...}`, string bersarang harus memakai jenis kutip yang berbeda dari kutip luar, mis.
@@ -199,11 +201,17 @@ for n in range(2, 6) {           # 2, 3, 4, 5
 for n in range(10, 0, -3) {       # 10, 7, 4, 1
   print(n)
 }
+
+let lagu = ["intro", "reff", "outro"]
+for bagian in lagu {
+  print(bagian)
+}
 ```
 
 `range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` hanya digunakan di dalam `for`;
 `stop` tidak ikut. `step` tidak boleh nol. Gunakan `break` untuk keluar dari loop dan `continue`
-untuk lanjut ke iterasi berikutnya. Loop `for` saat ini tidak mengiterasi isi array/dictionary.
+untuk lanjut ke iterasi berikutnya. `for nama in array` mengiterasi setiap nilai array; dictionary
+dan string belum bisa diiterasi langsung.
 
 ## Fungsi dan closure
 
@@ -282,9 +290,11 @@ Modul registry dipasang berdasarkan nama:
 
 ```sh
 cplus install float_utils
+cplus install modul1 modul2 modul3
 ```
 
-Setelah dipasang, pakai seperti modul lain: `import "float_utils"`.
+Satu perintah dapat menerima beberapa nama modul. Setelah dipasang, pakai seperti modul lain:
+`import "float_utils"`.
 
 ## Library standar
 

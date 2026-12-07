@@ -121,7 +121,8 @@ static void append_utf8(char *buf, int *o, unsigned cp) {
     }
 }
 
-/* Escape di literal string: \" \\ \n \t \r \$ \xNN \uXXXX ; escape lain
+/* Escape di literal string: \" \\ \n \t \r \$ \xNN \uXXXX dan \ooo;
+ * escape lain
  * dibiarkan apa adanya (backslash tetap ada), supaya path seperti "C:\\dir"
  * tidak rusak. */
 static Node *make_str_part(const char *start, int len, int line) {
@@ -139,6 +140,27 @@ static Node *make_str_part(const char *start, int len, int line) {
         if (start[i] == '\\' && i + 1 < len) {
             char c = start[i + 1];
             char r = 0;
+            if (c >= '0' && c <= '7') {
+                int byte = c - '0';
+                int digits = 1;
+                while (digits < 3 && i + digits + 1 < len &&
+                       start[i + digits + 1] >= '0' && start[i + digits + 1] <= '7') {
+                    byte = byte * 8 + (start[i + digits + 1] - '0');
+                    digits++;
+                }
+                if (byte == 0) {
+                    cp_report("Parse error line %d: octal \\%03o is not allowed in a string "
+                              "(C+ strings cannot contain NUL)\n", line, byte);
+                    cp_abort();
+                }
+                if (byte > 255) {
+                    cp_report("Parse error line %d: octal escape must be at most \\377\n", line);
+                    cp_abort();
+                }
+                buf[o++] = (char)byte;
+                i += digits;
+                continue;
+            }
             switch (c) {
                 case '"':  r = '"';  break;
                 case '\'': r = '\''; break;
@@ -599,23 +621,27 @@ static Node *parse_statement(Parser *p) {
         n->name_len = var->length;
         expect(p, TOK_IN, "'in' after the loop variable");
         Token *r = peek(p);
-        if (r->type != TOK_IDENT || r->length != 5 || strncmp(r->start, "range", 5) != 0) {
-            cp_report("Parse error line %d: for requires range(...), e.g. for i in range(10) { ... }\n", t->line);
-            cp_abort();
-        }
-        advance(p);
-        expect(p, TOK_LPAREN, "'(' after range");
-        n->args = malloc(sizeof(Node*) * 3);
-        n->arg_count = 0;
-        while (1) {
-            if (n->arg_count >= 3) {
-                cp_report("Parse error line %d: range() takes 1 to 3 arguments (stop | start, stop | start, stop, step)\n", t->line);
-                cp_abort();
+        int range_call = r->type == TOK_IDENT && r->length == 5 &&
+                         strncmp(r->start, "range", 5) == 0 &&
+                         p->pos + 1 < p->count &&
+                         p->tokens[p->pos + 1].type == TOK_LPAREN;
+        if (range_call) {
+            advance(p);
+            advance(p); /* '(' */
+            n->args = malloc(sizeof(Node*) * 3);
+            n->arg_count = 0;
+            while (1) {
+                if (n->arg_count >= 3) {
+                    cp_report("Parse error line %d: range() takes 1 to 3 arguments (stop | start, stop | start, stop, step)\n", t->line);
+                    cp_abort();
+                }
+                n->args[n->arg_count++] = parse_expr(p);
+                if (!match(p, TOK_COMMA)) break;
             }
-            n->args[n->arg_count++] = parse_expr(p);
-            if (!match(p, TOK_COMMA)) break;
+            expect(p, TOK_RPAREN, "')' to close range");
+        } else {
+            n->value = parse_expr(p);
         }
-        expect(p, TOK_RPAREN, "')' to close range");
         skip_newlines(p);
         if (check(p, TOK_LBRACE)) n->then_branch = parse_block(p);
         else {
