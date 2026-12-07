@@ -291,6 +291,7 @@ static Node *parse_function(Parser *p, int line, int named) {
     int cap = 4;
     n->args = malloc(sizeof(Node*) * cap);
     n->arg_count = 0;
+    int saw_default = 0;
     if (!check(p, TOK_RPAREN)) {
         do {
             Token *pt = peek(p);
@@ -303,6 +304,14 @@ static Node *parse_function(Parser *p, int line, int named) {
             Node *id = new_node(NODE_IDENT, pt->line);
             id->name = pt->start;
             id->name_len = pt->length;
+            if (match(p, TOK_ASSIGN)) {
+                saw_default = 1;
+                id->value = parse_expr(p);
+            } else if (saw_default) {
+                cp_report("Parse error line %d: required parameters must come before parameters with defaults\n",
+                          pt->line);
+                cp_abort();
+            }
             if (n->arg_count >= cap) { cap *= 2; n->args = realloc(n->args, sizeof(Node*) * cap); }
             n->args[n->arg_count++] = id;
         } while (match(p, TOK_COMMA));

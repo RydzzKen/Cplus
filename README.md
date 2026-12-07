@@ -233,6 +233,10 @@ c()
 print(c())                  # 2
 ```
 
+Parameter terakhir dan seterusnya boleh memiliki nilai default, misalnya
+`fn sapa(nama, awalan = "Halo") { ... }`. Nilai default dihitung saat fungsi
+dipanggil; ekspresinya boleh memakai parameter sebelumnya.
+
 ### try / catch
 
 ```
@@ -325,8 +329,31 @@ let app = harbor.new()
 app.get("/", fn(req) { return "Hello from C+" })
 app.get("/hello/:name", fn(req) { return "Hello, " + req.params.name })
 app.static("/public", "public")   # static files stay inside ./public
-app.listen(8080)
+app.listen(8080)                  # lokal saja
 ```
+
+Untuk listen di LAN, ganti baris terakhir dengan `app.listen(8080, "0.0.0.0")`. Host default
+`127.0.0.1` hanya menerima koneksi lokal. `"0.0.0.0"` menerima di semua interface;
+perangkat lain harus membuka IP LAN komputer server, bukan alamat `0.0.0.0`. Lihat dokumentasi Harbor
+untuk detail static file dan keamanan.
+
+Paket external **`sqlite`** menyediakan database SQLite lewat driver `sqlite_native` di interpreter.
+Source paket ada di
+[`cplus-registry/packages/sqlite`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/sqlite).
+Pasang dengan `cplus install sqlite`. Paket memerlukan runtime `libsqlite3`:
+
+```cplus
+import "sqlite"
+
+let db = sqlite.open("app.db")
+db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)")
+db.exec("INSERT INTO notes (body) VALUES (?)", ["halo"])
+let notes = db.query("SELECT id, body FROM notes WHERE id = ?", [1])
+db.close()
+```
+
+Gunakan parameter `?` untuk nilai dari pengguna, bukan menyambungkannya ke teks SQL. Nilai BLOB belum
+didukung karena string C+ tidak dapat menyimpan byte NUL.
 
 ### Argumen baris perintah
 
@@ -428,12 +455,15 @@ print(json.get(res.text, "items.0.title"))    # elemen array
 
 let data = {"nama": "Budi", "nilai": [9.5, 10.0]}
 json.write("data.json", data)
+let saved = json.read("data.json")
 print(json.stringify(data))    # {"nama":"Budi","nilai":[9.5,10]}
 ```
 
 | Fungsi | Keterangan |
 |---|---|
 | `json.get(teks, path)` | nilai di `path` dalam string JSON `teks` |
+| `json.parse(teks)` | seluruh dokumen sebagai dictionary/array/nilai C+ |
+| `json.read(path)` | baca file dan parse seluruh dokumen JSON |
 | `json.quote(teks)` | `teks` sebagai literal string JSON lengkap dengan tanda kutip (`"` `\` dan karakter kontrol di-escape) |
 | `json.stringify(nilai)` | nilai C+ (string, number, float, boolean, nil, array, dictionary) sebagai teks JSON |
 | `json.write(path, nilai)` | serialisasi nilai C+ ke file JSON; mengembalikan `true` jika berhasil |
@@ -447,12 +477,14 @@ Path kosong (`""`) menunjuk ke seluruh dokumen. Modul ini jalan untuk string JSO
 | angka bulat 32-bit | angka |
 | `true` / `false` | boolean |
 | `null` | `nil` |
-| objek atau array | teks JSON mentah, jadi bisa dipanggil `json.get` lagi |
+| objek atau array lewat `json.get` | teks JSON mentah, jadi bisa dipanggil `json.get` lagi |
+| objek atau array lewat `json.parse` / `json.read` | dictionary atau array C+ yang bisa diedit |
 | angka desimal (`3.14`, `1e5`) | float |
 | angka bulat di luar 32-bit | string berisi teks aslinya |
 | path tidak ada, atau `teks` bukan JSON valid | `nil` |
 
 Path bisa disusun dengan interpolasi, mis. `json.get(teks, "items.${i}.title")` di dalam `for`.
+`json.parse` dan `json.read` menimbulkan error jika JSON tidak valid; file JSON dibatasi 64 MiB.
 
 `json.quote` dipakai untuk menyusun body JSON dari teks bebas, supaya tanda kutip dan baris baru di dalamnya tidak
 merusak JSON. Simpan hasilnya ke variabel dulu (string di dalam `${...}` belum bisa):
@@ -484,6 +516,34 @@ Baris kosong dan komentar `#` dilewati; `export KEY=...`, spasi di sekitar `=`, 
 tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nilai `.env` tidak otomatis
 dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
 `env.load()` menimbulkan error jika file tidak dapat dibuka; `env.try_load()` mengembalikan `nil`.
+
+**`fs`** (bawaan, ditulis dalam C; operasi file teks dan direktori):
+
+```cplus
+import "fs"
+
+fs.write("notes.txt", "halo")
+fs.append("notes.txt", "\ndunia")
+print(fs.read("notes.txt"))
+print(fs.exists("notes.txt"), fs.is_file("notes.txt"))
+print(fs.list("."))
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `fs.read(path)` | baca file teks (maksimum 64 MiB) |
+| `fs.write(path, text)` | buat/timpa file teks |
+| `fs.append(path, text)` | tambahkan teks ke file |
+| `fs.exists(path)` | apakah path ada |
+| `fs.is_file(path)` / `fs.is_dir(path)` | cek jenis path |
+| `fs.mkdir(path)` | buat satu direktori; `true` jika sudah ada sebagai direktori |
+| `fs.list(path)` | array nama isi direktori; urutannya tidak dijamin |
+| `fs.rename(from, to)` | ganti nama atau pindahkan file/path |
+| `fs.remove(path)` | hapus file atau direktori kosong; tidak rekursif |
+
+Path relatif dihitung dari direktori kerja proses. `fs.read` hanya untuk teks dan menolak byte NUL.
+Fungsi tulis/baca yang gagal menghasilkan error. Modul ini tidak membatasi akses berdasarkan folder,
+jadi jangan teruskan path dari request pengguna tanpa validasi.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
@@ -631,7 +691,9 @@ src/
   eval.[ch]     evaluator AST + fungsi bawaan
   http.[ch]     modul bawaan `http` (libcurl)
   datetime.[ch] modul bawaan `time` dan `datetime`
-  json.[ch]     modul bawaan `json`
+  json.[ch]     modul bawaan `json` (parse, baca, dan tulis JSON)
+  fs.[ch]       modul bawaan `fs` (file teks dan direktori)
+  sqlite.[ch]   driver native internal untuk paket external `sqlite`
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
@@ -655,6 +717,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
   Escape NUL (`\0`, `\x00`, `\u0000`) tidak didukung karena string C+ tidak boleh berisi NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
+- String C+ tidak dapat menyimpan byte NUL; `fs` dan SQLite tidak mendukung data biner/BLOB.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis atau perintah update.
 - Baru diuji di Linux.
 

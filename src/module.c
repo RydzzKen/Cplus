@@ -78,7 +78,10 @@ void module_init(const char *argv0, const char *script_path) {
 }
 
 /* ---------- modul bawaan (ditulis dalam C) ---------- */
-static const char *NATIVE_NAMES[] = { "http", "time", "datetime", "json", "env", "shell", "net" };
+static const char *NATIVE_NAMES[] = {
+    "http", "time", "datetime", "json", "env", "shell", "net", "fs",
+    "sqlite_native"
+};
 #define NATIVE_COUNT ((int)(sizeof NATIVE_NAMES / sizeof NATIVE_NAMES[0]))
 static Env *g_native_envs[NATIVE_COUNT];
 

@@ -1,5 +1,6 @@
 #include "json.h"
 #include "error.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -298,6 +299,156 @@ static Value json_get(const char *text, const char *path) {
     return to_value(p);
 }
 
+/* ------------------------------------------------------------ full parsing */
+
+static int parse_json_value(const char **cursor, int depth, Value *out) {
+    const char *p = ws(*cursor);
+    if (depth > JSON_MAX_DEPTH) return 0;
+
+    if (*p == '{') {
+        Value dict = value_collection(VAL_DICT);
+        p = ws(p + 1);
+        if (*p == '}') {
+            *cursor = p + 1;
+            *out = dict;
+            return 1;
+        }
+        for (;;) {
+            if (*p != '"') { value_free(dict); return 0; }
+            const char *key_end = skip_string(p);
+            if (!key_end) { value_free(dict); return 0; }
+            int key_len = 0;
+            char *key = decode_string(p, &key_len);
+            p = ws(key_end);
+            if (*p != ':') { free(key); value_free(dict); return 0; }
+
+            Value child = value_nil();
+            *cursor = p + 1;
+            if (!parse_json_value(cursor, depth + 1, &child)) {
+                free(key);
+                value_free(dict);
+                return 0;
+            }
+            value_dict_set(&dict, key, key_len, child);
+            free(key);
+
+            p = ws(*cursor);
+            if (*p == ',') {
+                p = ws(p + 1);
+                continue;
+            }
+            if (*p == '}') {
+                *cursor = p + 1;
+                *out = dict;
+                return 1;
+            }
+            value_free(dict);
+            return 0;
+        }
+    }
+
+    if (*p == '[') {
+        Value array = value_collection(VAL_ARRAY);
+        p = ws(p + 1);
+        if (*p == ']') {
+            *cursor = p + 1;
+            *out = array;
+            return 1;
+        }
+        for (;;) {
+            Value child = value_nil();
+            *cursor = p;
+            if (!parse_json_value(cursor, depth + 1, &child)) {
+                value_free(array);
+                return 0;
+            }
+            value_array_push(&array, child);
+            p = ws(*cursor);
+            if (*p == ',') {
+                p = ws(p + 1);
+                continue;
+            }
+            if (*p == ']') {
+                *cursor = p + 1;
+                *out = array;
+                return 1;
+            }
+            value_free(array);
+            return 0;
+        }
+    }
+
+    const char *end = skip_value(p, depth);
+    if (!end) return 0;
+    *out = to_value(p);
+    *cursor = end;
+    return 1;
+}
+
+static int parse_json(const char *text, Value *out) {
+    const char *p = ws(text);
+    Value parsed = value_nil();
+    if (!parse_json_value(&p, 0, &parsed) || *ws(p) != '\0') {
+        value_free(parsed);
+        return 0;
+    }
+    *out = parsed;
+    return 1;
+}
+
+static char *read_json_file(int line, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        cp_report("Error line %d: json.read() cannot open '%s': %s\n",
+                  line, path, strerror(errno));
+        cp_abort();
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        int saved = errno;
+        fclose(f);
+        cp_report("Error line %d: json.read() cannot seek '%s': %s\n",
+                  line, path, strerror(saved));
+        cp_abort();
+    }
+    long size = ftell(f);
+    if (size < 0 || size > 64L * 1024L * 1024L) {
+        fclose(f);
+        cp_report("Error line %d: json.read() file is too large (maximum 64 MiB)\n", line);
+        cp_abort();
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        int saved = errno;
+        fclose(f);
+        cp_report("Error line %d: json.read() cannot seek '%s': %s\n",
+                  line, path, strerror(saved));
+        cp_abort();
+    }
+    size_t cap = (size_t)size;
+    char *buf = malloc(cap + 1);
+    if (!buf) {
+        fclose(f);
+        cp_report("Error line %d: json.read() out of memory\n", line);
+        cp_abort();
+    }
+    size_t got = fread(buf, 1, cap, f);
+    int failed = ferror(f) || got != cap;
+    int saved = errno;
+    fclose(f);
+    if (failed) {
+        free(buf);
+        cp_report("Error line %d: json.read() failed reading '%s': %s\n",
+                  line, path, strerror(saved ? saved : EIO));
+        cp_abort();
+    }
+    if (memchr(buf, '\0', got)) {
+        free(buf);
+        cp_report("Error line %d: json.read() file contains a NUL byte\n", line);
+        cp_abort();
+    }
+    buf[got] = '\0';
+    return buf;
+}
+
 /* ---------------------------------------------------------------- quote */
 
 /* teks -> literal string JSON lengkap dengan tanda kutip. Byte >= 0x80 (UTF-8)
@@ -426,6 +577,42 @@ static Value json_write(int line, Value *args, int argc) {
 /* ---------------------------------------------------------------- entry */
 
 Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    if (fn_is(fn, fnlen, "parse")) {
+        if (argc != 1) {
+            cp_report("Error line %d: json.parse() requires 1 argument\n", line);
+            cp_abort();
+        }
+        if (args[0].type != VAL_STRING) {
+            cp_report("Error line %d: json.parse() requires text to be a string\n", line);
+            cp_abort();
+        }
+        Value parsed = value_nil();
+        if (!parse_json(args[0].sval, &parsed)) {
+            cp_report("Error line %d: json.parse() received invalid JSON\n", line);
+            cp_abort();
+        }
+        return parsed;
+    }
+    if (fn_is(fn, fnlen, "read")) {
+        if (argc != 1) {
+            cp_report("Error line %d: json.read() requires 1 argument\n", line);
+            cp_abort();
+        }
+        if (args[0].type != VAL_STRING) {
+            cp_report("Error line %d: json.read() requires path to be a string\n", line);
+            cp_abort();
+        }
+        char *text = read_json_file(line, args[0].sval);
+        Value parsed = value_nil();
+        int ok = parse_json(text, &parsed);
+        free(text);
+        if (!ok) {
+            cp_report("Error line %d: json.read() file '%s' contains invalid JSON\n",
+                      line, args[0].sval);
+            cp_abort();
+        }
+        return parsed;
+    }
     if (fn_is(fn, fnlen, "stringify")) {
         if (argc != 1) {
             cp_report("Error line %d: json.stringify() requires 1 argument(s)\n", line);

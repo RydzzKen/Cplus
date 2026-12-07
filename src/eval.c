@@ -6,6 +6,8 @@
 #include "dotenv.h"
 #include "shell.h"
 #include "net.h"
+#include "fs.h"
+#include "sqlite.h"
 #include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -207,9 +209,16 @@ static Value eval_interp(Node *n, Env *env) {
 /* panggil fungsi buatan user */
 static Value call_function(Node *call, Value f, Env *env) {
     Node *fn = f.fn;
-    if (call->arg_count != fn->arg_count) {
-        cp_report("Error line %d: function expects %d argument(s), got %d\n",
-                call->line, fn->arg_count, call->arg_count);
+    int required = fn->arg_count;
+    while (required > 0 && fn->args[required - 1]->value) required--;
+    if (call->arg_count < required || call->arg_count > fn->arg_count) {
+        if (required == fn->arg_count) {
+            cp_report("Error line %d: function expects %d argument(s), got %d\n",
+                    call->line, fn->arg_count, call->arg_count);
+        } else {
+            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
+                    call->line, required, fn->arg_count, call->arg_count);
+        }
         cp_abort();
     }
     if (g_depth >= MAX_DEPTH) {
@@ -219,7 +228,11 @@ static Value call_function(Node *call, Value f, Env *env) {
 
     Env *scope = env_new(f.env);   /* scope fungsi, induknya = tempat fungsi dibuat */
     for (int i = 0; i < fn->arg_count; i++) {
-        Value a = eval_expr(call->args[i], env);   /* argumen dihitung di scope pemanggil */
+        /* Argumen eksplisit dihitung di scope pemanggil. Default dihitung di
+         * scope fungsi, sehingga bisa memakai parameter sebelumnya. */
+        Value a = i < call->arg_count
+            ? eval_expr(call->args[i], env)
+            : eval_expr(fn->args[i]->value, scope);
         env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
     }
 
@@ -531,6 +544,9 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "env") == 0) r = dotenv_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "shell") == 0) r = shell_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "net") == 0)   r = net_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "fs") == 0)    r = fs_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "sqlite_native") == 0)
+        r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     for (int i = 0; i < argc; i++) value_free(args[i]);
     free(args);

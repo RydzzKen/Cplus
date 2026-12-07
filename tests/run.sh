@@ -133,6 +133,16 @@ expect_eq "for array break/continue" "1 3" "$("$CPLUS" -e 'for item in [1, 2, 3,
 expect_eq "let ganda menimpa" "2" "$("$CPLUS" -e 'let x = 1
 let x = 2
 print(x)')"
+expect_eq "parameter default" "Halo, Ayu Halo, Budi" "$("$CPLUS" -e 'fn greet(name, prefix = "Halo") {
+  return prefix + ", " + name
+}
+print(greet("Ayu"), greet("Budi", "Halo"))')"
+expect_eq "default memakai argumen sebelumnya" "5 9" "$("$CPLUS" -e 'fn next(n, result = n + 1) { return result }
+print(next(4), next(4, 9))')"
+expect_err "argumen default terlalu sedikit" "expects 1 to 2 argument(s)" 1 "$CPLUS" -e 'fn f(a, b = 2) { return a + b }
+f()'
+expect_err "argumen default terlalu banyak" "expects 1 to 2 argument(s)" 1 "$CPLUS" -e 'fn f(a, b = 2) { return a + b }
+f(1, 2, 3)'
 expect_eq "substr"      "dunia" "$("$CPLUS" -e 'print(substr("halo dunia", 5, 5))')"
 expect_eq "import math" "9"     "$("$CPLUS" -e 'import "math"
 print(math.max(3, 9))')"
@@ -323,6 +333,7 @@ expect_err "karakter tak dikenal" "unexpected character '@'"  1 "$CPLUS" -e 'pri
 expect_err "nama setelah titik"   "found ')'"                 1 "$CPLUS" -e 'let d = {}
 print(d.)'
 expect_err "parameter fungsi"     "found number 1"            1 "$CPLUS" -e 'fn f(1) { }'
+expect_err "parameter wajib sesudah default" "required parameters must come before" 1 "$CPLUS" -e 'fn f(a = 1, b) { }'
 expect_err "import bukan string"  "found number 42"           1 "$CPLUS" -e 'import 42'
 expect_err "interpolasi: sisa"    "invalid expression"        1 "$CPLUS" -e 'print("${1 2}")'
 expect_err "blok belum ditutup"   "opened at line 1"          1 "$CPLUS" -e 'if true {'
@@ -396,6 +407,16 @@ expect_eq "json.quote: jadi body valid" "dia: \"hi\"" "$("$CPLUS" -e 'import "js
 let q = json.quote("dia: \"hi\"")
 let body = "{\"text\": ${q}}"
 print(json.get(body, "text"))')"
+expect_eq "json.parse: nested collections" "dictionary Budi array 3.14 nil" "$("$CPLUS" -e 'import "json"
+let d = json.parse("{\"user\":{\"name\":\"Budi\"},\"items\":[1,3.14,null]}")
+print(type(d), d.user.name, type(d.items), d.items[1], d.items[2])')"
+expect_eq "json.parse: roundtrip" '{"a":[1,true,null]}' "$("$CPLUS" -e 'import "json"
+let d = json.parse("{\"a\":[1,true,null]}")
+print(json.stringify(d))')"
+expect_eq "json.parse: root scalar" "true" "$("$CPLUS" -e 'import "json"
+print(json.parse("true"))')"
+expect_err "json.parse: invalid JSON" "invalid JSON" 1 "$CPLUS" -e 'import "json"
+json.parse("{bad}")'
 expect_err "json.quote: bukan string" "requires text to be a string" 1 "$CPLUS" -e 'import "json"
 json.quote(1)'
 expect_err "json.quote: argumen"      "requires 1 argument(s)"       1 "$CPLUS" -e 'import "json"
@@ -412,7 +433,87 @@ out=$(mktemp)
 expect_eq "json.write()" "true" "$("$CPLUS" -e "import \"json\"
 print(json.write(\"$out\", {\"items\": [1, 2.5], \"ok\": true}))")"
 expect_eq "json.write() output" '{"items":[1,2.5],"ok":true}' "$(tr -d '\n' < "$out")"
+expect_eq "json.read()" "2.5 true" "$("$CPLUS" -e "import \"json\"
+let d = json.read(\"$out\")
+print(d.items[1], d.ok)")"
 rm -f "$out"
+json_file=$(mktemp)
+printf '{broken\n' > "$json_file"
+expect_err "json.read: invalid JSON" "contains invalid JSON" 1 "$CPLUS" -e "import \"json\"
+json.read(\"$json_file\")"
+rm -f "$json_file"
+
+echo "== modul fs"
+fsdir=$(mktemp -d)
+expect_eq "fs write/read/append" "halo dunia true true" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/note.txt\", \"halo\")
+fs.append(\"$fsdir/note.txt\", \" dunia\")
+print(fs.read(\"$fsdir/note.txt\"), fs.exists(\"$fsdir/note.txt\"), fs.is_file(\"$fsdir/note.txt\"))")"
+expect_eq "fs mkdir/list/is_dir" "true 1" "$("$CPLUS" -e "import \"fs\"
+fs.mkdir(\"$fsdir/sub\")
+fs.write(\"$fsdir/sub/item\", \"x\")
+print(fs.is_dir(\"$fsdir/sub\"), len(fs.list(\"$fsdir/sub\")))")"
+expect_eq "fs rename/remove" "true false" "$("$CPLUS" -e "import \"fs\"
+fs.rename(\"$fsdir/note.txt\", \"$fsdir/moved.txt\")
+let moved = fs.exists(\"$fsdir/moved.txt\")
+fs.remove(\"$fsdir/moved.txt\")
+print(moved, fs.exists(\"$fsdir/moved.txt\"))")"
+expect_err "fs.read: file hilang" "fs.read('tests/fixtures/missing.txt') failed" 1 "$CPLUS" -e 'import "fs"
+fs.read("tests/fixtures/missing.txt")'
+rm -rf "$fsdir"
+
+echo "== modul sqlite_native (driver untuk paket external sqlite)"
+if "$CPLUS" -e 'import "sqlite_native"
+sqlite_native.version()' >/dev/null 2>&1; then
+    expect_eq "sqlite query + parameter binding" "Ayu 3.5 1" "$("$CPLUS" -e 'import "sqlite_native"
+let db = sqlite_native.open(":memory:")
+sqlite_native.exec(db, "CREATE TABLE users (name TEXT, score REAL, active INTEGER)")
+sqlite_native.exec(db, "INSERT INTO users VALUES (?, ?, ?)", ["Ayu", 3.5, true])
+let rows = sqlite_native.query(db, "SELECT name, score, active FROM users WHERE name = ?", ["Ayu"])
+print(rows[0].name, rows[0].score, rows[0].active)
+sqlite_native.close(db)')"
+    expect_eq "sqlite transaction rollback" "0" "$("$CPLUS" -e 'import "sqlite_native"
+let db = sqlite_native.open(":memory:")
+sqlite_native.exec(db, "CREATE TABLE t (n INTEGER)")
+sqlite_native.begin(db)
+sqlite_native.exec(db, "INSERT INTO t VALUES (?)", [7])
+sqlite_native.rollback(db)
+print(len(sqlite_native.query(db, "SELECT * FROM t")))
+sqlite_native.close(db)')"
+    expect_eq "sqlite parameter remains data" "1 '; DROP TABLE users; --" "$("$CPLUS" -e 'import "sqlite_native"
+let db = sqlite_native.open(":memory:")
+sqlite_native.exec(db, "CREATE TABLE users (name TEXT)")
+let input = "'\''; DROP TABLE users; --"
+sqlite_native.exec(db, "INSERT INTO users VALUES (?)", [input])
+let rows = sqlite_native.query(db, "SELECT name FROM users")
+print(len(sqlite_native.query(db, "SELECT * FROM users")), rows[0].name)
+sqlite_native.close(db)')"
+
+    sqlite_src=${CPLUS_SQLITE:-}
+    if [ -z "$sqlite_src" ]; then
+        for candidate in ../cplus-registry/packages/sqlite/sqlite.cp \
+                         "$HOME/Project/cplus-registry/packages/sqlite/sqlite.cp"; do
+            if [ -f "$candidate" ]; then sqlite_src=$candidate; break; fi
+        done
+    fi
+    if [ -f "$sqlite_src" ]; then
+        sqlite_home=$(mktemp -d)
+        mkdir -p "$sqlite_home/.local/share/cplus/modules"
+        cp "$sqlite_src" "$sqlite_home/.local/share/cplus/modules/sqlite.cp"
+        expect_eq "sqlite external wrapper" "Budi" "$(HOME="$sqlite_home" "$CPLUS" -e 'import "sqlite"
+let db = sqlite.open(":memory:")
+db.exec("CREATE TABLE people (name TEXT)")
+db.exec("INSERT INTO people VALUES (?)", ["Budi"])
+let rows = db.query("SELECT name FROM people")
+db.close()
+print(rows[0].name)')"
+        rm -rf "$sqlite_home"
+    else
+        echo "  skip  sqlite external wrapper (registry source tidak ditemukan)"
+    fi
+else
+    echo "  skip  SQLite runtime library not installed"
+fi
 
 echo "== modul env"
 expect_eq "env.load()" "C+ Test 8080 true nilai" "$("$CPLUS" -e 'import "env"
@@ -675,6 +776,39 @@ print(http.get(\"$H/go\").text)")"
         expect_eq "harbor: custom header" "201 ok yes text/custom" "$("$CPLUS" -e "import \"http\"
 let r = http.get(\"$H/custom\")
 print(r.status_code, r.text, r.headers[\"x-test\"], r.headers[\"content-type\"])")"
+
+        listen_port=$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()')
+        cat > "$tmp_h/listen.cp" <<'CP'
+import "harbor"
+let app = harbor.new()
+app.get("/", fn(req) { return "lan" })
+app.listen(int(arg(0)), "0.0.0.0")
+CP
+        "$CPLUS" "$tmp_h/listen.cp" "$listen_port" > "$tmp_h/listen.log" 2>&1 &
+        listen_srv=$!
+        listen_body=""
+        i=0
+        while [ "$i" -lt 50 ]; do
+            listen_body=$(python3 -c 'import socket,sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1)
+s.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+parts = []
+while True:
+    chunk = s.recv(4096)
+    if not chunk: break
+    parts.append(chunk)
+s.close()
+print(b"".join(parts).split(b"\r\n\r\n", 1)[1].decode())' "$listen_port" 2>/dev/null) && break
+            sleep 0.1
+            i=$((i + 1))
+        done
+        expect_eq "harbor listen host LAN" "lan" "$listen_body"
+        kill "$listen_srv" 2>/dev/null
+        wait "$listen_srv" 2>/dev/null
     fi
     kill "$h_srv" 2>/dev/null
     wait "$h_srv" 2>/dev/null

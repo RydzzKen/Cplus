@@ -5,6 +5,8 @@
 
 /* Modul bawaan `json` (ditulis dalam C, bukan file .cp).
  *   json.get(teks, path)  -> nilai di `path` dalam string JSON `teks`
+ *   json.parse(teks)      -> seluruh dokumen sebagai nilai C+
+ *   json.read(path)       -> parse isi file JSON sebagai nilai C+
  *
  * path memakai titik sebagai pemisah: "user.name", "items.0.title"
  * (angka dipakai sebagai indeks kalau yang dilewati adalah array).
@@ -17,7 +19,8 @@
  *   null                   -> nil
  *   angka desimal/eksponen/di luar 32-bit -> string berisi teks aslinya
  *                            (C+ belum punya float)
- *   objek atau array       -> teks JSON mentah, bisa dipanggil json.get lagi
+ *   json.get: objek/array -> teks JSON mentah, bisa dipanggil json.get lagi
+ *   json.parse/read       -> objek/array menjadi dictionary/array C+
  *   path tidak ada, atau `teks` bukan JSON yang valid -> nil
  *
  *   json.quote(teks)      -> teks sebagai literal string JSON, lengkap dengan

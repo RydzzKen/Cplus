@@ -1,7 +1,7 @@
 CC      = gcc
 PREFIX ?= /usr/local
 CFLAGS  = -Wall -Wextra -std=c99 -g -DCPLUS_PREFIX=\"$(PREFIX)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/error.c src/main.c
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/sqlite.c src/error.c src/main.c
 TARGET  = cplus
 
 # Modul `http` butuh libcurl (paket libcurl-dev). Kalau tidak ada, C+ tetap
@@ -10,7 +10,12 @@ CURL_CFLAGS ?= $(shell pkg-config --cflags libcurl 2>/dev/null)
 CURL_LIBS   ?= $(shell pkg-config --libs libcurl 2>/dev/null)
 ifneq ($(strip $(CURL_LIBS)),)
 CFLAGS += -DHAVE_CURL $(CURL_CFLAGS)
-LDLIBS  = $(CURL_LIBS)
+LDLIBS += $(CURL_LIBS)
+endif
+
+# SQLite is loaded dynamically; Linux needs libdl, but not SQLite headers.
+ifeq ($(shell uname -s 2>/dev/null),Linux)
+LDLIBS += -ldl
 endif
 
 BINDIR  = $(DESTDIR)$(PREFIX)/bin

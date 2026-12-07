@@ -226,14 +226,21 @@ fn buat_pengali(faktor) {
   }
 }
 
+fn sapa(nama, awalan = "Halo") {
+  return awalan + ", " + nama
+}
+
 let kali3 = buat_pengali(3)
 print(tambah(2, 4))               # 6
 print(kali3(5))                   # 15
+print(sapa("Ayu"), sapa("Budi", "Hai"))
 ```
 
 - Fungsi dibuat dengan `fn nama(parameter, ...) { ... }`; fungsi anonim juga dapat ditulis sebagai
   `fn(parameter, ...) { ... }`.
-- Jumlah argumen fungsi harus sesuai dengan jumlah parameter.
+- Parameter terakhir dan seterusnya boleh punya nilai default, misalnya `fn f(a, b = 2)`.
+  Ekspresi default dihitung saat fungsi dipanggil dan dapat memakai parameter sebelumnya.
+- Jumlah argumen harus berada di antara jumlah parameter wajib dan jumlah seluruh parameter.
 - `return` tanpa nilai menghasilkan `nil`.
 - Closure mengingat variabel dari scope tempat fungsi dibuat.
 
@@ -410,7 +417,7 @@ app.get("/", fn(req) { return "Hello from C+" })
 app.get("/hello/:name", fn(req) { return "Hello, " + req.params.name })
 app.get("/api", fn(req) { return harbor.json({"q": req.query["q"]}) })
 app.static("/public", "public")   # file hanya disajikan dari folder ini
-app.listen(8080)
+app.listen(8080)                  # lokal saja
 ```
 
 Handler menerima dictionary `req` berisi `method`, `path`, `target`, `query`, `headers`, `body`,
@@ -422,9 +429,31 @@ dan menjadi `500`.
 `app.static("/public", "public")` menyajikan file GET bertingkat (contoh:
 `public/css/site.css` pada `/public/css/site.css`); `/public` memakai `index.html`.
 Path dan symlink yang keluar dari folder mount ditolak. Jangan simpan rahasia di folder publik.
+`app.listen(port[, host])` dan `app.bind(port[, host])` memakai `127.0.0.1` secara default.
+Untuk listen di LAN, gunakan `app.listen(8080, "0.0.0.0")`. Itu menerima koneksi lewat semua interface;
+klien LAN harus memakai IP LAN server.
 
 Pasang lewat registry (`cplus install harbor`), lalu lihat
 [`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
+
+### SQLite (paket external)
+
+```cplus
+import "sqlite"
+
+let db = sqlite.open("app.db")
+db.exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT)")
+db.exec("INSERT INTO users (name) VALUES (?)", ["Ayu"])
+let users = db.query("SELECT id, name FROM users WHERE name = ?", ["Ayu"])
+db.close()
+```
+
+`db.query(sql[, params])` menghasilkan array dictionary; `db.exec(sql[, params])` menghasilkan
+dictionary `changes` dan `last_id`. Parameter diikat ke placeholder `?`; dukungan transaksi tersedia
+melalui `db.begin()`, `db.commit()`, dan `db.rollback()`. Paket memerlukan runtime `libsqlite3` dan
+driver `sqlite_native` dari interpreter. Source-nya ada di
+[`cplus-registry/packages/sqlite`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/sqlite).
+Pasang dengan `cplus install sqlite`.
 
 ## HTTP dan JSON
 
@@ -462,19 +491,43 @@ print(json.get(teks, "items.1"))         # 20
 let nama_json = json.quote("Ayu berkata \"halo\"")
 let data = {"nama": "Ayu", "aktif": true}
 json.write("data.json", data)
+let dibaca = json.read("data.json")
+let dari_teks = json.parse("{\"nilai\": [1, 2]}")
 print(json.stringify(data))               # {"nama":"Ayu","aktif":true}
 ```
 
 - `json.get(teks, path)` mengambil nilai dengan path bertitik; segmen angka mengakses array. Path
   kosong menunjuk seluruh dokumen. Key objek yang berisi titik tidak dapat diakses lewat path.
+- `json.parse(teks)` mengurai seluruh JSON menjadi nilai C+; `json.read(path)` membaca file lalu
+  mengurainya. Keduanya error jika JSON tidak valid.
 - String, integer 32-bit, float, boolean, dan `null` menjadi tipe C+ yang sesuai (`null` menjadi
-  `nil`). Objek/array menjadi teks JSON mentah; angka bulat di luar rentang 32-bit juga menjadi string.
+  `nil`). Untuk `json.get`, objek/array tetap berupa teks JSON mentah; `parse`/`read` mengembalikan
+  dictionary/array. Angka bulat di luar rentang 32-bit menjadi string.
 - Path tidak ada atau JSON tidak valid menghasilkan `nil`.
 - `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
 - `json.stringify(nilai)` mengubah nilai C+ (string, number, float, boolean, `nil`, array, dictionary)
   menjadi teks JSON.
 - `json.write(path, nilai)` menulis nilai C+ yang dapat diserialisasi ke file dan menghasilkan `true`
   bila berhasil.
+
+### `fs`
+
+```cplus
+import "fs"
+
+fs.write("data.txt", "halo")
+fs.append("data.txt", " dunia")
+print(fs.read("data.txt"))
+print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
+```
+
+- `fs.read`, `fs.write`, dan `fs.append` mengelola file teks; batas baca 64 MiB dan byte NUL tidak
+  didukung. Operasi gagal menghasilkan error.
+- `fs.mkdir(path)` membuat satu direktori. `fs.list(path)` menghasilkan array nama isi direktori.
+- `fs.rename(from, to)` memindahkan/mengganti nama path; `fs.remove(path)` menghapus file atau
+  direktori kosong (tidak rekursif).
+- Path relatif dihitung dari direktori kerja. Validasi path yang berasal dari request sebelum
+  menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
 
 ## Waktu dan tanggal
 

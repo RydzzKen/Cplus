@@ -7,6 +7,11 @@
 - Built-in `shell` module for running commands and locating executables.
 - `shell.exec(cmd)` to run commands with stdout/stderr sent directly to the caller.
 - Built-in `net` module with IPv4 TCP socket operations.
+- Built-in `fs` module for text files and directories.
+- Full `json.parse(text)` and `json.read(path)` support.
+- Optional function parameters with default values.
+- Native SQLite driver for the external `sqlite` registry module.
+- Harbor accepts an optional bind host in `app.listen` and `app.bind` for LAN access.
 - `json.stringify(value)` for serializing C+ values to JSON.
 - `push(array, value)`, `keys(dictionary)`, and `chr(byte)` built-ins.
 - External `harbor` HTTP server framework, including confined static directory mounts.
