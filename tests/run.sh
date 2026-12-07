@@ -422,16 +422,26 @@ print(r.out)')"
 expect_eq "shell.run() perintah hilang" "127 true" "$("$CPLUS" -e 'import "shell"
 let r = shell.run("perintah_tidak_ada_xyz")
 print(r.status, len(r.err) > 0)')"
+expect_eq "shell.exec() output langsung + exit code" "direct7" "$("$CPLUS" -e 'import "shell"
+let code = shell.exec("printf direct; exit 7")
+print(code)')"
+expect_eq "shell.exec() stderr langsung" "oops3" "$("$CPLUS" -e 'import "shell"
+let code = shell.exec("printf oops >&2; exit 3")
+print(code)' 2>&1)"
 expect_eq "shell.which() ketemu" "/" "$("$CPLUS" -e 'import "shell"
 print(substr(shell.which("sh"), 0, 1))')"
 expect_eq "shell.which() tidak ada" "nil" "$("$CPLUS" -e 'import "shell"
 print(shell.which("perintah_tidak_ada_xyz"))')"
 expect_err "shell.run: cmd bukan string" "requires cmd to be a string" 1 "$CPLUS" -e 'import "shell"
 shell.run(1)'
+expect_err "shell.exec: cmd bukan string" "requires cmd to be a string" 1 "$CPLUS" -e 'import "shell"
+shell.exec(1)'
 expect_err "shell.which: name bukan string" "requires name to be a string" 1 "$CPLUS" -e 'import "shell"
 shell.which(1)'
 expect_err "shell.run: jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "shell"
 shell.run()'
+expect_err "shell.exec: jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "shell"
+shell.exec()'
 expect_err "shell: fungsi tidak ada" "has no function 'nope'" 1 "$CPLUS" -e 'import "shell"
 shell.nope("x")'
 

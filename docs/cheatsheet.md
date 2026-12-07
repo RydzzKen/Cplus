@@ -347,15 +347,21 @@ if not gagal.ok {
   print(gagal.err)           # pesan dari perintah
 }
 
+let status = shell.exec("echo output langsung")
+print(status)                 # exit code (0)
+
 print(shell.which("git"))    # path absolut, atau nil
 ```
 
 - `shell.run(cmd)` menjalankan `cmd` lewat `/bin/sh -c`, jadi pipe (`|`), redirect (`>`), `&&`, dan
   ekspansi variabel shell bisa dipakai.
+- `shell.exec(cmd)` menjalankan perintah yang sama tetapi meneruskan stdout/stderr langsung ke proses C+;
+  hasilnya hanya exit code.
 - Hasilnya dictionary: `out` (stdout), `err` (stderr), `status` (exit code; `128 + N` kalau dihentikan
   sinyal `N`), dan `ok` (`true` kalau status 0).
-- Exit code selain 0 **bukan** error; periksa `status` atau `ok`. Error yang bisa ditangkap `try/catch`
-  hanya terjadi kalau proses gagal dijalankan (mis. `fork` gagal) atau output melebihi 16 MB per stream.
+- Exit code selain 0 **bukan** error; periksa hasil `shell.exec` atau `status`/`ok` dari `shell.run`.
+  `shell.run` bisa melempar error jika proses gagal dibuat atau output melebihi 16 MB per stream;
+  `shell.exec` bisa melempar error jika proses gagal dibuat atau ditunggu.
 - `shell.which(name)` mencari `name` di `PATH` dan mengembalikan path absolut, atau `nil` kalau tidak ada.
 - Perintah mewarisi environment dan stdin proses C+; stdout/stderr ditangkap ke hasil, tidak dicetak.
 - **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan masukkan input tak tepercaya ke

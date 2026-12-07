@@ -181,6 +181,41 @@ static Value run_command(const char *cmd) {
     return result;
 }
 
+/* jalankan command tanpa pipe; stdout/stderr mewarisi terminal pemanggil */
+static Value exec_command(const char *cmd) {
+    g_error[0] = '\0';
+    pid_t pid = fork();
+    if (pid < 0) {
+        snprintf(g_error, sizeof g_error, "cannot fork: %s", strerror(errno));
+        return value_nil();
+    }
+
+    if (pid == 0) {
+        setpgid(0, 0);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        int saved = errno;
+        fprintf(stderr, "shell.exec: cannot execute /bin/sh: %s\n", strerror(saved));
+        fflush(stderr);
+        _exit(127);
+    }
+
+    setpgid(pid, pid);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) {
+        snprintf(g_error, sizeof g_error, "cannot wait for command: %s", strerror(errno));
+        return value_nil();
+    }
+
+    int code = 0;
+    if (WIFEXITED(status))        code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) code = 128 + WTERMSIG(status);
+    return value_number(code);
+}
+
 /* cari `name` di PATH; return path (string) atau nil */
 static Value which_command(const char *name) {
     if (!*name) return value_nil();
@@ -224,6 +259,16 @@ static Value which_command(const char *name) {
 }
 
 Value shell_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    if (fn_is(fn, fnlen, "exec")) {
+        need(line, "exec", argc, 1);
+        need_string(line, "exec", args[0], "cmd");
+        Value r = exec_command(args[0].sval);
+        if (r.type == VAL_NIL) {
+            cp_report("Error line %d: shell.exec() failed: %s\n", line, g_error);
+            cp_abort();
+        }
+        return r;
+    }
     if (fn_is(fn, fnlen, "run")) {
         need(line, "run", argc, 1);
         need_string(line, "run", args[0], "cmd");

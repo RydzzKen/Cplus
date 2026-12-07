@@ -7,6 +7,7 @@
  *   shell.run(cmd)     -> dictionary {status, out, err, ok} setelah menjalankan
  *                         `cmd` lewat "/bin/sh -c"; exit code bukan 0 bukan error,
  *                         cek status/ok. Error hanya kalau proses gagal dijalankan.
+ *   shell.exec(cmd)    -> number exit code; stdout/stderr langsung ke proses pemanggil.
  *   shell.which(name)  -> path absolut perintah di PATH, atau nil kalau tidak ada.
  *
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args

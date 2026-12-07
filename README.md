@@ -476,7 +476,7 @@ tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nil
 dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
 `env.load()` menimbulkan error jika file tidak dapat dibuka; `env.try_load()` mengembalikan `nil`.
 
-**`shell`** (bawaan, ditulis dalam C; POSIX). Menjalankan perintah shell dan menangkap hasilnya:
+**`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
 ```
 import "shell"
@@ -489,18 +489,24 @@ if not r.ok {
   print(r.err)             # stderr
 }
 
+let status = shell.exec("echo langsung ke terminal")
+print(status)               # exit code (0)
+
 print(shell.which("git"))  # /usr/bin/git, atau nil
 ```
 
 | Fungsi | Keterangan |
 |---|---|
 | `shell.run(cmd)` | jalankan `cmd` lewat `/bin/sh -c`; hasil `{status, out, err, ok}` |
+| `shell.exec(cmd)` | jalankan `cmd` dengan stdout/stderr langsung; mengembalikan exit code |
 | `shell.which(name)` | path absolut `name` di `PATH`, atau `nil` kalau tidak ditemukan |
 
 `status` adalah exit code (`128 + N` kalau dihentikan sinyal `N`). Exit code selain 0 **bukan** error:
 `shell.run` tetap mengembalikan hasil, jadi cek `status` atau `ok`. Error yang bisa ditangkap `try/catch`
-hanya terjadi kalau proses gagal dijalankan atau output melebihi 16 MB per stream (stdout/stderr).
-Perintah mewarisi environment dan stdin proses C+; stdout dan stderr ditangkap, tidak dicetak.
+hanya terjadi kalau proses gagal dijalankan atau output `run` melebihi 16 MB per stream (stdout/stderr).
+`shell.exec` juga mengembalikan exit code selain 0 tanpa menganggapnya sebagai error; error yang bisa
+ditangkap hanya terjadi jika proses gagal dibuat atau ditunggu. Perintah mewarisi environment dan stdin
+proses C+; `run` menangkap stdout/stderr, sedangkan `exec` meneruskannya langsung.
 
 **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan menyusun `cmd` dari input tak
 tepercaya tanpa escape; lebih aman memanggil perintah tetap dengan argumen yang sudah divalidasi.

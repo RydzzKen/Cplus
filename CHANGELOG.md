@@ -5,6 +5,7 @@
 ### Added
 
 - Built-in `shell` module for running commands and locating executables.
+- `shell.exec(cmd)` to run commands with stdout/stderr sent directly to the caller.
 - Built-in `net` module with IPv4 TCP socket operations.
 - `json.stringify(value)` for serializing C+ values to JSON.
 - `push(array, value)`, `keys(dictionary)`, and `chr(byte)` built-ins.
