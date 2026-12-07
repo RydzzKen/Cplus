@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v0.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v0.3. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi

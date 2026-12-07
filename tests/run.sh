@@ -45,10 +45,10 @@ done
 echo "== flag interpreter"
 if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
 expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
-expect_eq "--version"  "C+ v0.2" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.2" "$("$CPLUS" -v)"
+expect_eq "--version"  "C+ v0.3" "$("$CPLUS" --version)"
+expect_eq "-v"         "C+ v0.3" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.2" "$("$CPLUS" --help | head -1)"
+expect_eq "--help"     "C+ v0.3" "$("$CPLUS" --help | head -1)"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
 expect_err "install tanpa nama" "usage: cplus install MODULE" 2 "$CPLUS" install

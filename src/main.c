@@ -9,7 +9,7 @@
 #include "error.h"
 #include <errno.h>
 
-#define CPLUS_VERSION "0.2"
+#define CPLUS_VERSION "0.3"
 
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)

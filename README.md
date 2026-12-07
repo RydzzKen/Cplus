@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
 ![Language: C99](https://img.shields.io/badge/language-C99-blue.svg)
-![Version: 0.2](https://img.shields.io/badge/version-0.2-orange.svg)
+![Version: 0.3](https://img.shields.io/badge/version-0.3-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
