@@ -453,13 +453,14 @@ static char *read_json_file(int line, const char *path) {
 
 /* teks -> literal string JSON lengkap dengan tanda kutip. Byte >= 0x80 (UTF-8)
  * dibiarkan apa adanya; karakter kontrol ditulis sebagai escape. */
-static Value json_quote(const char *s) {
-    size_t n = strlen(s);
+static Value json_quote(const char *s, int len) {
+    size_t n = (size_t)len;
     char *out = malloc(n * 6 + 3);
     char *o = out;
     *o++ = '"';
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
+    for (int i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        switch (ch) {
             case '"':  *o++ = '\\'; *o++ = '"';  break;
             case '\\': *o++ = '\\'; *o++ = '\\'; break;
             case '\n': *o++ = '\\'; *o++ = 'n';  break;
@@ -468,8 +469,8 @@ static Value json_quote(const char *s) {
             case '\b': *o++ = '\\'; *o++ = 'b';  break;
             case '\f': *o++ = '\\'; *o++ = 'f';  break;
             default:
-                if (*p < 0x20) o += sprintf(o, "\\u%04x", *p);
-                else           *o++ = (char)*p;
+                if (ch < 0x20) o += sprintf(o, "\\u%04x", ch);
+                else           *o++ = (char)ch;
         }
     }
     *o++ = '"';
@@ -510,7 +511,7 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
             snprintf(num, sizeof num, "%.17g", v.fval);
             jb_add(b, num, strlen(num)); return 1;
         case VAL_STRING: {
-            Value q = json_quote(v.sval ? v.sval : "");
+            Value q = json_quote(v.sval ? v.sval : "", v.slen);
             jb_add(b, q.sval, strlen(q.sval));
             value_free(q);
             return 1;
@@ -525,8 +526,8 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
                 if (i) jb_add(b, ",", 1);
                 if (v.type == VAL_DICT) {
                     Value key = value_string(value_collection_key(v, i),
-                                             (int)strlen(value_collection_key(v, i)));
-                    Value q = json_quote(key.sval);
+                                             value_collection_key_length(v, i));
+                    Value q = json_quote(key.sval, key.slen);
                     jb_add(b, q.sval, strlen(q.sval));
                     value_free(key); value_free(q);
                     jb_add(b, ":", 1);
@@ -639,7 +640,7 @@ Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
             cp_report("Error line %d: json.quote() requires text to be a string\n", line);
             cp_abort();
         }
-        return json_quote(args[0].sval);
+        return json_quote(args[0].sval, args[0].slen);
     }
     if (!fn_is(fn, fnlen, "get")) {
         cp_report("Error line %d: module 'json' has no function '%.*s'\n", line, fnlen, fn);

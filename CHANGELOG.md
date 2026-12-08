@@ -15,14 +15,18 @@
 - `datetime.format_utc(ts, fmt)` for formatting timestamps in UTC.
 - `net.select(read_fds, write_fds, timeout_ms)` for event-loop servers that serve
   multiple sockets without threads.
+- Modul bawaan `crypto` fase 1: encoding/decoding Base64, Base64URL, hex, URL,
+  data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
+- String runtime sekarang menyimpan panjang byte eksplisit, sehingga data biner
+  (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `net.write`, dan JSON.
 
 ### Improved
 
 - HTTP header names and values are checked for CR/LF injection.
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
-- Regression tests cover the new file metadata, partial reads, UTC formatting, and
-  `net.select`.
+- Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.
+- Tes regresi mencakup string biner, encoding, random, dan validasi bentuk hash.
 
 ## [0.3] - 2026-12-07
 

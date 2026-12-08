@@ -7,6 +7,7 @@
 #include "shell.h"
 #include "net.h"
 #include "fs.h"
+#include "crypto.h"
 #include "sqlite.h"
 #include "error.h"
 #include <stdio.h>
@@ -43,24 +44,33 @@ static char **g_argv = NULL;
 void eval_set_args(int argc, char **argv) { g_argc = argc; g_argv = argv; }
 static int   is_truthy(Value c);   /* consumes (frees) its argument */
 
-/* teks dari sebuah nilai (hasil malloc, caller free) */
-static char *to_text(Value v) {
+/* teks dari sebuah nilai (hasil malloc, caller free); panjang di *out_len */
+static char *to_text(Value v, int *out_len) {
     char tmp[32];
     const char *t = "";
+    int len = 0;
     switch (v.type) {
         case VAL_NIL:    t = "nil"; break;
         case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%d", v.ival); t = tmp; break;
-        case VAL_FLOAT: snprintf(tmp, sizeof tmp, "%.15g", v.fval); t = tmp; break;
+        case VAL_FLOAT:  snprintf(tmp, sizeof tmp, "%.15g", v.fval); t = tmp; break;
         case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
-        case VAL_STRING: t = v.sval ? v.sval : ""; break;
+        case VAL_STRING: t = v.sval ? v.sval : ""; len = v.slen; break;
         case VAL_FUNC:   t = "<fn>"; break;
-        case VAL_MODULE: { const char *rt = value_response_text(v); t = rt ? rt : "<module>"; break; }
+        case VAL_MODULE: {
+            const char *rt = value_response_text(v);
+            t = rt ? rt : "<module>";
+            if (rt) len = value_response_text_length(v);
+            break;
+        }
         case VAL_ARRAY: t = "<array>"; break;
         case VAL_DICT: t = "<dictionary>"; break;
     }
-    size_t len = strlen(t);
-    char *r = malloc(len + 1);
-    memcpy(r, t, len + 1);
+    if (v.type != VAL_STRING && !(v.type == VAL_MODULE && value_response_text(v)))
+        len = (int)strlen(t);
+    char *r = malloc((size_t)len + 1);
+    memcpy(r, t, (size_t)len);
+    r[len] = '\0';
+    if (out_len) *out_len = len;
     return r;
 }
 
@@ -77,7 +87,7 @@ static int values_equal(Value a, Value b) {
         case VAL_NUMBER:
         case VAL_BOOL:   return a.ival == b.ival;
         case VAL_FLOAT:  return a.fval == b.fval;
-        case VAL_STRING: return strcmp(a.sval, b.sval) == 0;
+        case VAL_STRING: return a.slen == b.slen && memcmp(a.sval, b.sval, (size_t)a.slen) == 0;
         case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
         case VAL_MODULE: return a.env == b.env;
         case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
@@ -140,12 +150,13 @@ static Value eval_binary(Node *n, Env *env) {
         int eq = values_equal(l, r);
         out = value_bool(n->op == TOK_EQEQ ? eq : !eq);
     } else if (n->op == TOK_PLUS && (l.type == VAL_STRING || r.type == VAL_STRING)) {
-        char *x = to_text(l), *y = to_text(r);              /* string + apa saja = gabung */
-        size_t lx = strlen(x), ly = strlen(y);
-        char *buf = malloc(lx + ly + 1);
-        memcpy(buf, x, lx);
-        memcpy(buf + lx, y, ly + 1);
-        out = value_string(buf, (int)(lx + ly));
+        int lx = 0, ly = 0;
+        char *x = to_text(l, &lx), *y = to_text(r, &ly);     /* string + apa saja = gabung */
+        char *buf = malloc((size_t)lx + (size_t)ly + 1);
+        memcpy(buf, x, (size_t)lx);
+        memcpy(buf + lx, y, (size_t)ly);
+        buf[lx + ly] = '\0';
+        out = value_string(buf, lx + ly);
         free(x); free(y); free(buf);
     } else {
         int ln = l.type == VAL_NUMBER || l.type == VAL_FLOAT;
@@ -192,10 +203,10 @@ static Value eval_interp(Node *n, Env *env) {
     char *buf = malloc(cap);
     for (int i = 0; i < n->arg_count; i++) {
         Value v = eval_expr(n->args[i], env);
-        char *txt = to_text(v);
-        int tlen = (int)strlen(txt);
+        int tlen = 0;
+        char *txt = to_text(v, &tlen);
         while (len + tlen + 1 > cap) { cap *= 2; buf = realloc(buf, cap); }
-        memcpy(buf + len, txt, tlen);
+        memcpy(buf + len, txt, (size_t)tlen);
         len += tlen;
         free(txt);
         value_free(v);
@@ -303,18 +314,19 @@ static Value builtin_int(Node *call, Env *env) {
             out = value_number((int)v.fval);
     } else if (v.type == VAL_STRING) {
         const char *s = v.sval;
-        while (*s == ' ' || *s == '\t') s++;
+        const char *end = v.sval + v.slen;
+        while (s < end && (*s == ' ' || *s == '\t')) s++;
         int neg = 0;
-        if (*s == '-' || *s == '+') { neg = (*s == '-'); s++; }
+        if (s < end && (*s == '-' || *s == '+')) { neg = (*s == '-'); s++; }
         long acc = 0;
         int digits = 0, ok = 1;
-        while (*s >= '0' && *s <= '9') {
+        while (s < end && *s >= '0' && *s <= '9') {
             acc = acc * 10 + (*s - '0');
             digits++; s++;
             if (acc > 2147483647L) { ok = 0; break; }
         }
-        while (*s == ' ' || *s == '\t') s++;
-        if (ok && digits > 0 && *s == '\0') out = value_number((int)(neg ? -acc : acc));
+        while (s < end && (*s == ' ' || *s == '\t')) s++;
+        if (ok && digits > 0 && s == end) out = value_number((int)(neg ? -acc : acc));
     }
     value_free(v);
     return out;
@@ -323,8 +335,9 @@ static Value builtin_int(Node *call, Env *env) {
 static Value builtin_str(Node *call, Env *env) {
     need_args(call, "str", 1);
     Value v = eval_expr(call->args[0], env);
-    char *t = to_text(v);
-    Value out = value_string(t, (int)strlen(t));
+    int len = 0;
+    char *t = to_text(v, &len);
+    Value out = value_string(t, len);
     free(t);
     value_free(v);
     return out;
@@ -349,7 +362,7 @@ static Value builtin_len(Node *call, Env *env) {
                   call->line, got);
         cp_abort();
     }
-    Value out = value_number(v.type == VAL_STRING ? (int)strlen(v.sval) : value_collection_length(v));
+    Value out = value_number(v.type == VAL_STRING ? v.slen : value_collection_length(v));
     value_free(v);
     return out;
 }
@@ -390,7 +403,7 @@ static Value builtin_substr(Node *call, Env *env) {
                   call->line, st, at, ct);
         cp_abort();
     }
-    int len = (int)strlen(s.sval);
+    int len = s.slen;
     int start = a.ival < 0 ? 0 : (a.ival > len ? len : a.ival);
     int count = c.ival < 0 ? 0 : c.ival;
     if (count > len - start) count = len - start;
@@ -430,7 +443,7 @@ static Value builtin_keys(Node *call, Env *env) {
     Value out = value_collection(VAL_ARRAY);
     for (int i = 0; i < n; i++) {
         const char *k = value_collection_key(d, i);
-        value_array_push(&out, value_string(k, (int)strlen(k)));
+        value_array_push(&out, value_string(k, value_collection_key_length(d, i)));
     }
     value_free(d);
     return out;
@@ -487,7 +500,7 @@ static Value index_of(Node *n, Env *env) {
         Value *v = value_collection_at(obj, i);
         if (i >= 0 && v) out = value_copy(*v);
     } else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
-        Value *v = value_dict_get(obj, key.sval, (int)strlen(key.sval));
+        Value *v = value_dict_get(obj, key.sval, key.slen);
         if (v) out = value_copy(*v);
     } else {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
@@ -512,7 +525,7 @@ static int assign_index(Node *n, Env *env) {
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER)
         ok = value_array_set(obj, key.ival, rhs);
     else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
-        value_dict_set(&obj, key.sval, (int)strlen(key.sval), rhs);
+        value_dict_set(&obj, key.sval, key.slen, rhs);
         ok = 1;
     } else {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
@@ -545,6 +558,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "shell") == 0) r = shell_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "net") == 0)   r = net_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "fs") == 0)    r = fs_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "crypto") == 0) r = crypto_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
@@ -627,7 +641,7 @@ static Value eval_expr(Node *n, Env *env) {
                     cp_abort();
                 }
                 Value v = eval_expr(n->args[i + 1], env);
-                value_dict_set(&d, k.sval, (int)strlen(k.sval), v);
+                value_dict_set(&d, k.sval, k.slen, v);
                 value_free(k);
             }
             return d;
@@ -673,7 +687,7 @@ static int is_truthy(Value c) {
         case VAL_BOOL:
         case VAL_NUMBER: t = c.ival != 0; break;
         case VAL_FLOAT: t = c.fval != 0; break;
-        case VAL_STRING: t = c.sval && c.sval[0] != '\0'; break;
+        case VAL_STRING: t = c.slen > 0; break;
         case VAL_ARRAY: case VAL_DICT: t = value_collection_length(c) != 0; break;
         default: break;
     }
@@ -849,7 +863,11 @@ static void exec_top(Node *stmt, Env *env, int echo) {
             default: {
                 /* REPL: ekspresi polos -> tampilkan hasilnya (kecuali nil) */
                 Value v = eval_expr(stmt, env);
-                if (v.type == VAL_STRING) printf("\"%s\"\n", v.sval);
+                if (v.type == VAL_STRING) {
+                    printf("\"");
+                    if (v.sval) fwrite(v.sval, 1, (size_t)v.slen, stdout);
+                    printf("\"\n");
+                }
                 else if (v.type != VAL_NIL) { value_print(v); printf("\n"); }
                 value_free(v);
                 return;

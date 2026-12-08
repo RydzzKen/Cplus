@@ -42,6 +42,15 @@ static void need_string(int line, const char *name, Value v, const char *what) {
     }
 }
 
+static void need_c_string(int line, const char *name, Value v, const char *what) {
+    need_string(line, name, v, what);
+    if (memchr(v.sval, '\0', (size_t)v.slen)) {
+        cp_report("Error line %d: http.%s() requires %s not to contain NUL bytes\n",
+                  line, name, what);
+        cp_abort();
+    }
+}
+
 
 
 /* opsi boolean dipakai juga saat build tanpa libcurl (validasi http.request) */
@@ -197,6 +206,11 @@ static const char *opt_string(int line, const char *name, Value *v, const char *
                   line, name, opt);
         cp_abort();
     }
+    if (memchr(v->sval, '\0', (size_t)v->slen)) {
+        cp_report("Error line %d: http.%s() option '%s' must not contain NUL bytes\n",
+                  line, name, opt);
+        cp_abort();
+    }
     return v->sval;
 }
 
@@ -247,14 +261,25 @@ static int build_headers(int line, const char *name, Value options, int as_json,
         int n = value_collection_length(*hv);
         for (int i = 0; i < n; i++) {
             const char *key = value_collection_key(*hv, i);
+            int key_len = value_collection_key_length(*hv, i);
             Value *val = value_collection_at(*hv, i);
             if (!key || !*key) {
                 cp_report("Error line %d: http.%s() header name must not be empty\n",
                           line, name);
                 cp_abort();
             }
+            if (memchr(key, '\0', (size_t)key_len)) {
+                cp_report("Error line %d: http.%s() header name must not contain NUL bytes\n",
+                          line, name);
+                cp_abort();
+            }
             if (key_is(key, "content-type")) has_content_type = 1;
             if (val->type == VAL_STRING) {
+                if (memchr(val->sval, '\0', (size_t)val->slen)) {
+                    cp_report("Error line %d: http.%s() header '%s' must not contain NUL bytes\n",
+                              line, name, key);
+                    cp_abort();
+                }
                 add_header(hdrs, line, name, key, val->sval);
             } else if (val->type == VAL_ARRAY) {
                 int m = value_collection_length(*val);
@@ -263,6 +288,11 @@ static int build_headers(int line, const char *name, Value options, int as_json,
                     if (item->type != VAL_STRING) {
                         cp_report("Error line %d: http.%s() header '%s' must contain "
                                   "strings\n", line, name, key);
+                        cp_abort();
+                    }
+                    if (memchr(item->sval, '\0', (size_t)item->slen)) {
+                        cp_report("Error line %d: http.%s() header '%s' must not contain NUL bytes\n",
+                                  line, name, key);
                         cp_abort();
                     }
                     add_header(hdrs, line, name, key, item->sval);
@@ -284,8 +314,8 @@ static int build_headers(int line, const char *name, Value options, int as_json,
  * "max_redirects", "follow_redirects", "proxy", "user_agent".
  * return: objek respons, atau nil kalau gagal */
 static Value do_request(int line, const char *name, const char *method,
-                        const char *url, const char *body, Value options,
-                        int as_json) {
+                        const char *url, const char *body, int body_len,
+                        Value options, int as_json) {
     static int inited = 0;
     if (!inited) { curl_global_init(CURL_GLOBAL_DEFAULT); inited = 1; }
 
@@ -354,7 +384,7 @@ static Value do_request(int line, const char *name, const char *method,
 #endif
     if (body) {
         curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body_len);
     }
     if (method) {
         if (strcmp(method, "HEAD") == 0)
@@ -385,9 +415,9 @@ static Value do_request(int line, const char *name, const char *method,
 }
 #else  /* tanpa libcurl */
 static Value do_request(int line, const char *name, const char *method,
-                        const char *url, const char *body, Value options,
-                        int as_json) {
-    (void)line; (void)name; (void)method; (void)url; (void)body;
+                        const char *url, const char *body, int body_len,
+                        Value options, int as_json) {
+    (void)line; (void)name; (void)method; (void)url; (void)body; (void)body_len;
     (void)options; (void)as_json;
     return value_nil();
 }
@@ -413,40 +443,43 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     const char *method = NULL;
     const char *url = NULL;
     const char *body = NULL;
+    int body_len = 0;
     Value options = value_nil();
     int as_json = 0;
 
     if (fn_is(fn, fnlen, "get")) {
         name = "get";
         need_range(line, name, argc, 1, 2);
-        need_string(line, name, args[0], "url");
+        need_c_string(line, name, args[0], "url");
         method = "GET";
         url = args[0].sval;
         if (argc == 2) options = args[1];
     } else if (fn_is(fn, fnlen, "post")) {
         name = "post";
         need_range(line, name, argc, 2, 3);
-        need_string(line, name, args[0], "url");
+        need_c_string(line, name, args[0], "url");
         need_string(line, name, args[1], "data");
         method = "POST";
         url = args[0].sval;
         body = args[1].sval;
+        body_len = args[1].slen;
         if (argc == 3) options = args[2];
     } else if (fn_is(fn, fnlen, "post_json")) {
         name = "post_json";
         need_range(line, name, argc, 2, 3);
-        need_string(line, name, args[0], "url");
+        need_c_string(line, name, args[0], "url");
         need_string(line, name, args[1], "body");
         method = "POST";
         url = args[0].sval;
         body = args[1].sval;
+        body_len = args[1].slen;
         as_json = 1;
         if (argc == 3) options = args[2];
     } else if (fn_is(fn, fnlen, "request")) {
         name = "request";
         need_range(line, name, argc, 2, 3);
-        need_string(line, name, args[0], "method");
-        need_string(line, name, args[1], "url");
+        need_c_string(line, name, args[0], "method");
+        need_c_string(line, name, args[1], "url");
         method = args[0].sval;
         url = args[1].sval;
         need_method(line, method);
@@ -460,6 +493,7 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
                     cp_abort();
                 }
                 body = b->sval;
+                body_len = b->slen;
             }
             Value *j = value_dict_get(options, "json", 4);
             if (j) as_json = opt_bool(line, name, j, "json");
@@ -485,7 +519,7 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
                     "cannot send requests (install libcurl-dev and rebuild)\n", line);
     cp_abort();
 #endif
-    Value r = do_request(line, name, method, url, body, options, as_json);
+    Value r = do_request(line, name, method, url, body, body_len, options, as_json);
     if (r.type == VAL_NIL) {   /* gagal terhubung: bukan nilai, tapi error yang bisa di-catch */
         cp_report("Error line %d: http.%s() failed: %s\n", line, name, g_error);
         cp_abort();

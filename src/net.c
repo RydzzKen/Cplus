@@ -39,6 +39,15 @@ static void need_string(int line, const char *name, Value v, const char *what) {
     }
 }
 
+static void need_host(int line, const char *name, Value v, const char *what) {
+    need_string(line, name, v, what);
+    if (memchr(v.sval, '\0', (size_t)v.slen)) {
+        cp_report("Error line %d: net.%s() %s must not contain NUL bytes\n",
+                  line, name, what);
+        cp_abort();
+    }
+}
+
 static int need_int(int line, const char *name, Value v, const char *what) {
     if (v.type != VAL_NUMBER) {
         cp_report("Error line %d: net.%s() requires %s to be a number\n", line, name, what);
@@ -86,7 +95,7 @@ static Value do_listen(int line, Value *args, int argc) {
     int port = need_port(line, "listen", args[0]);
     const char *host = "127.0.0.1";
     if (argc == 2) {
-        need_string(line, "listen", args[1], "host");
+        need_host(line, "listen", args[1], "host");
         host = args[1].sval;
     }
     const char *node = host;
@@ -126,7 +135,7 @@ static Value do_listen(int line, Value *args, int argc) {
 
 static Value do_connect(int line, Value *args, int argc) {
     need(line, "connect", argc, 2);
-    need_string(line, "connect", args[0], "host");
+    need_host(line, "connect", args[0], "host");
     int port = need_port(line, "connect", args[1]);
 
     struct addrinfo *res = NULL;
@@ -224,7 +233,7 @@ static Value do_write(int line, Value *args, int argc) {
     need_string(line, "write", args[1], "data");
 
     const char *data = args[1].sval;
-    int len = (int)strlen(data);
+    int len = args[1].slen;
     int sent = 0;
     while (sent < len) {
         ssize_t n = send(fd, data + sent, (size_t)(len - sent), MSG_NOSIGNAL);

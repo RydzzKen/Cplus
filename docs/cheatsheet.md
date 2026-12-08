@@ -540,15 +540,39 @@ print(fs.read("data.txt"))
 print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
 ```
 
-- `fs.read`, `fs.write`, dan `fs.append` mengelola file teks; batas baca 64 MiB dan byte NUL tidak
-  didukung. Operasi gagal menghasilkan error.
+- `fs.read`, `fs.write`, dan `fs.append` mengelola file (maksimum 64 MiB untuk baca) dan
+  mempertahankan byte NUL. Operasi gagal menghasilkan error.
 - `fs.mkdir(path)` membuat satu direktori. `fs.list(path)` menghasilkan array nama isi direktori.
 - `fs.rename(from, to)` memindahkan/mengganti nama path; `fs.remove(path)` menghapus file atau
   direktori kosong (tidak rekursif).
 - `fs.size(path)` dan `fs.mtime(path)` memberi ukuran (byte) dan waktu modifikasi file biasa.
   `fs.read_range(path, offset, length)` membaca potongan file; `length` dipotong di akhir file.
-- Path relatif dihitung dari direktori kerja. Validasi path yang berasal dari request sebelum
-  menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
+- Path relatif dihitung dari direktori kerja dan tidak boleh berisi NUL. Validasi path yang berasal
+  dari request sebelum menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
+
+## Modul crypto
+
+```cplus
+import "crypto"
+
+let token = crypto.random_hex(16)
+let encoded = crypto.base64_encode("user:pass")
+print(crypto.base64_decode(encoded))
+print(crypto.hex_encode("hi"))                 # 6869
+print(crypto.url_encode("a b+c"))              # a%20b%2Bc
+print(crypto.timing_safe_equal(token, token))  # true
+
+let binary = crypto.base64_decode("AAECAw==")
+print(len(binary))                             # 4, termasuk byte NUL
+```
+
+- `base64_encode/decode`, `base64url_encode/decode`, dan `hex_encode/decode` mengubah byte; fungsi
+  decode mengembalikan `nil` untuk input invalid.
+- `url_encode/decode` memakai percent-encoding; decode juga mengubah `+` menjadi spasi.
+- `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
+  karakter. `random_int(min, max)` memakai batas inklusif.
+- `is_md5`, `is_sha1`, dan `is_sha256` hanya memeriksa bentuk hex, bukan menghitung atau memvalidasi
+  hash. Fungsi hash sebenarnya menyusul di fase 2.
 
 ## Waktu dan tanggal
 

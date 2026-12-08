@@ -134,8 +134,10 @@ membuat isi string tidak perlu di-escape, misalnya `"it's"` atau `'dia "hebat"'`
 melewati banyak baris; baris baru ikut menjadi isi string dan indentasinya tidak dibuang.
 
 Escape lain dibiarkan apa adanya, jadi `"C:\dir"` tetap `C:\dir`. Hal yang sama berlaku untuk `\x`/`\u`
-yang tidak diikuti digit hex yang cukup (`"\xZZ"` tetap `\xZZ`). `\x00`, `\000`, dan `\u0000` ditolak
-karena string C+ tidak boleh berisi NUL; pasangan surrogate (`\uD83D\uDE00` = 😀) didukung.
+yang tidak diikuti digit hex yang cukup (`"\xZZ"` tetap `\xZZ`). `\x00`, `\000`, dan `\u0000` tetap
+ditolak di literal string; namun string yang dihasilkan saat runtime oleh modul seperti `crypto` dan
+`fs` boleh berisi byte NUL, karena panjang string disimpan eksplisit. Pasangan surrogate
+(`\uD83D\uDE00` = 😀) didukung.
 Hati-hati dengan backslash di akhir string:
 `"C:\"` tidak tertutup (kutipnya ikut ter-escape), tulis `"C:\\"`. Sebelum ada escape, `\n` di dalam string tampil
 apa adanya sebagai dua karakter; sekarang berarti baris baru.
@@ -353,7 +355,7 @@ db.close()
 ```
 
 Gunakan parameter `?` untuk nilai dari pengguna, bukan menyambungkannya ke teks SQL. Nilai BLOB belum
-didukung karena string C+ tidak dapat menyimpan byte NUL.
+didukung oleh driver SQLite, meskipun string runtime C+ sendiri sekarang bisa berisi byte NUL.
 
 ### Argumen baris perintah
 
@@ -534,7 +536,7 @@ tunggal/ganda didukung. Nilai dalam tanda kutip tidak diurai sebagai escape; nil
 dikonversi menjadi angka atau boolean. Jangan masukkan `.env` berisi rahasia ke repositori publik.
 `env.load()` menimbulkan error jika file tidak dapat dibuka; `env.try_load()` mengembalikan `nil`.
 
-**`fs`** (bawaan, ditulis dalam C; operasi file teks dan direktori):
+**`fs`** (bawaan, ditulis dalam C; operasi file dan direktori):
 
 ```cplus
 import "fs"
@@ -548,9 +550,9 @@ print(fs.list("."))
 
 | Fungsi | Keterangan |
 |---|---|
-| `fs.read(path)` | baca file teks (maksimum 64 MiB) |
-| `fs.write(path, text)` | buat/timpa file teks |
-| `fs.append(path, text)` | tambahkan teks ke file |
+| `fs.read(path)` | baca isi file (maksimum 64 MiB), termasuk byte NUL |
+| `fs.write(path, text)` | buat/timpa file |
+| `fs.append(path, text)` | tambahkan data ke file |
 | `fs.exists(path)` | apakah path ada |
 | `fs.is_file(path)` / `fs.is_dir(path)` | cek jenis path |
 | `fs.mkdir(path)` | buat satu direktori; `true` jika sudah ada sebagai direktori |
@@ -561,10 +563,40 @@ print(fs.list("."))
 | `fs.mtime(path)` | waktu modifikasi (timestamp detik) |
 | `fs.read_range(path, offset, length)` | baca sebagian file; `length` dipotong di akhir file |
 
-Path relatif dihitung dari direktori kerja proses. `fs.read`/`fs.read_range` hanya untuk teks dan
-menolak byte NUL.
+Path relatif dihitung dari direktori kerja proses dan tidak boleh berisi byte NUL.
+`fs.read`/`fs.read_range`/`fs.write` bersifat biner: byte NUL dan data non-teks tetap dipertahankan,
+dan panjang string dihitung eksplisit.
 Fungsi tulis/baca yang gagal menghasilkan error. Modul ini tidak membatasi akses berdasarkan folder,
 jadi jangan teruskan path dari request pengguna tanpa validasi.
+
+**`crypto`** (bawaan, ditulis dalam C; fase 1: encoding dan data acak):
+
+```cplus
+import "crypto"
+
+let token = crypto.random_hex(16)              # 32 karakter hex
+let auth = crypto.base64_encode("user:pass")
+print(crypto.base64_decode(auth))               # user:pass
+print(crypto.hex_encode("hi"))                  # 6869
+print(crypto.url_encode("a b"))                 # a%20b
+print(crypto.timing_safe_equal(token, token))   # true
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `crypto.base64_encode(s)` / `base64_decode(s)` | base64 standar; decode mengembalikan `nil` kalau invalid |
+| `crypto.base64url_encode(s)` / `base64url_decode(s)` | base64 URL-safe tanpa padding (untuk JWT) |
+| `crypto.hex_encode(s)` / `hex_decode(s)` | konversi byte ↔ hex; decode `nil` kalau invalid |
+| `crypto.url_encode(s)` / `url_decode(s)` | percent-encoding; decode juga mengubah `+` menjadi spasi |
+| `crypto.random_bytes(n)` | `n` byte acak dari `/dev/urandom` (0–1 MiB, boleh berisi NUL) |
+| `crypto.random_hex(n)` | `2n` karakter hex acak |
+| `crypto.random_int(min, max)` | integer acak inklusif antara `min` dan `max` |
+| `crypto.timing_safe_equal(a, b)` | perbandingan constant-time |
+| `crypto.is_md5(s)` / `is_sha1(s)` / `is_sha256(s)` | cek bentuk hash hex (panjang dan karakter) |
+
+Fungsi decode mengembalikan string biner; `len`, `substr`, `==`, penggabungan, `fs`, `net.write`, dan
+`json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash sebenarnya
+(`md5`/`sha1`/`sha256`/`sha512`) adalah fase 2 dan belum tersedia.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
@@ -738,10 +770,11 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Array dan dictionary mendukung pembacaan serta assignment elemen; belum ada loop langsung `for ... in` pada koleksi.
 - String di dalam `${...}` harus memakai jenis kutip yang berbeda dari kutip luar, mis.
   `"${f('x')}"` atau `'${f("x")}'`; ekspresi yang berisi `}` di dalam `${...}` belum didukung.
-  Escape NUL (`\0`, `\x00`, `\u0000`) tidak didukung karena string C+ tidak boleh berisi NUL.
+  Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak didukung di literal string, tetapi string runtime
+  dari `crypto`/`fs` boleh berisi byte NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
-- String C+ tidak dapat menyimpan byte NUL; `fs` dan SQLite tidak mendukung data biner/BLOB.
+- Driver SQLite belum mendukung data biner/BLOB.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis atau perintah update.
 - Baru diuji di Linux.
 
@@ -755,3 +788,4 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `shell` untuk menjalankan perintah
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
+- [x] Modul `crypto` fase 1 (encoding, random, dan utilitas hash)

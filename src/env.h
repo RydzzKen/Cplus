@@ -24,7 +24,8 @@ typedef struct {
     ValueType type;
     int   ival;          /* number / bool */
     double fval;         /* float */
-    char *sval;          /* string (owned) */
+    char *sval;          /* string (owned; NUL-terminated, may contain NUL) */
+    int   slen;          /* panjang string dalam byte */
     struct Node *fn;     /* VAL_FUNC: node fungsi (AST) */
     struct Env  *env;    /* VAL_FUNC: closure, VAL_MODULE: isi modul */
     struct Collection *collection;
@@ -45,12 +46,14 @@ Value *value_dict_get(Value dict, const char *key, int len);
 int value_collection_length(Value v);
 Value *value_collection_at(Value v, int index);
 const char *value_collection_key(Value v, int index);
+int value_collection_key_length(Value v, int index);
 Value value_copy(Value v);
 void  value_free(Value v);
 void  value_print(Value v);
 
 /* Objek respons http (modul bawaan "response"): teks isinya, atau NULL kalau bukan respons */
 const char *value_response_text(Value v);
+int value_response_text_length(Value v);
 
 /* Environment: map nama -> Value, dengan parent (scope) */
 typedef struct Env Env;

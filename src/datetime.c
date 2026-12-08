@@ -131,6 +131,8 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         want_count(line, "datetime", "format", argc, 2, 2);
         want_number(line, "datetime", "format", args[0], "the timestamp");
         if (args[1].type != VAL_STRING) die_args(line, "datetime", "format", "the format to be a string");
+        if (memchr(args[1].sval, '\0', (size_t)args[1].slen))
+            die_args(line, "datetime", "format", "the format not to contain NUL bytes");
         time_t t = (time_t)args[0].ival;
         localtime_r(&t, &tmv);
         return str_of(args[1].sval, &tmv);
@@ -140,6 +142,8 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         want_count(line, "datetime", "format_utc", argc, 2, 2);
         want_number(line, "datetime", "format_utc", args[0], "the timestamp");
         if (args[1].type != VAL_STRING) die_args(line, "datetime", "format_utc", "the format to be a string");
+        if (memchr(args[1].sval, '\0', (size_t)args[1].slen))
+            die_args(line, "datetime", "format_utc", "the format not to contain NUL bytes");
         time_t t = (time_t)args[0].ival;
         gmtime_r(&t, &tmv);
         return str_of(args[1].sval, &tmv);
@@ -158,6 +162,7 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
     if (fn_is(fn, fnlen, "parse")) {
         want_count(line, "datetime", "parse", argc, 1, 1);
         if (args[0].type != VAL_STRING) die_args(line, "datetime", "parse", "a string");
+        if (memchr(args[0].sval, '\0', (size_t)args[0].slen)) return value_nil();
         int y, mo, d, h = 0, mi = 0, s = 0, used = 0;
         const char *str = args[0].sval;
         if (sscanf(str, "%d-%d-%d %d:%d:%d%n", &y, &mo, &d, &h, &mi, &s, &used) == 6 && str[used] == '\0')

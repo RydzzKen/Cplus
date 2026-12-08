@@ -290,6 +290,10 @@ print(res.text)")"
     expect_eq "http.post_json kutip" "terima: {\"a\": \"b\"} (application/json)" "$("$CPLUS" -e "import \"http\"
 let res = http.post_json(\"$U/api\", \"{\\\"a\\\": \\\"b\\\"}\")
 print(res.text)")"
+expect_eq "http binary body" "00010200ff" "$("$CPLUS" -e "import \"crypto\"
+import \"http\"
+let res = http.request(\"POST\", \"$U/binary\", {\"body\": crypto.hex_decode(\"00010200ff\")})
+print(res.text)")"
     expect_eq "http + json"      "Hello, World! 200 Budi dua" "$("$CPLUS" -e "import \"http\"
 import \"json\"
 let res = http.get(\"$U/json\")
@@ -297,6 +301,9 @@ print(json.get(res.text, \"message\"), json.get(res.text, \"status\"), json.get(
     expect_eq "custom header"    "halo" "$("$CPLUS" -e "import \"http\"
 let res = http.get(\"$U/echo\", {\"headers\": {\"X-Custom\": \"halo\"}})
 print(res.text)")"
+    expect_err "http: header berisi NUL" "must not contain NUL bytes" 1 "$CPLUS" -e "import \"crypto\"
+import \"http\"
+http.get(\"$U/echo\", {\"headers\": {\"X-Test\": crypto.hex_decode(\"610062\")}})"
     expect_eq "custom header post" "z" "$("$CPLUS" -e "import \"http\"
 let res = http.post(\"$U/echo\", \"a=1\", {\"headers\": {\"X-Custom\": \"z\"}})
 print(res.text)")"
@@ -473,6 +480,65 @@ expect_err "json.read: invalid JSON" "contains invalid JSON" 1 "$CPLUS" -e "impo
 json.read(\"$json_file\")"
 rm -f "$json_file"
 
+echo "== modul crypto"
+expect_eq "crypto: base64" "aGVsbG8= hello | hello" "$("$CPLUS" -e 'import "crypto"
+print(crypto.base64_encode("hello"), crypto.base64_decode("aGVsbG8="), "|", crypto.base64_decode("aGVsbG8"))')"
+expect_eq "crypto: base64 vectors" "Zg== Zm8= Zm9v Zm9vYg== Zm9vYmE= Zm9vYmFy" "$("$CPLUS" -e 'import "crypto"
+print(crypto.base64_encode("f"), crypto.base64_encode("fo"), crypto.base64_encode("foo"), crypto.base64_encode("foob"), crypto.base64_encode("fooba"), crypto.base64_encode("foobar"))')"
+expect_eq "crypto: base64 invalid" "nil nil nil nil" "$("$CPLUS" -e 'import "crypto"
+print(crypto.base64_decode("a"), crypto.base64_decode("a==="), crypto.base64_decode("a$bc"), crypto.base64_decode("ab="))')"
+expect_eq "crypto: base64 non-canonical bits" "nil nil" "$("$CPLUS" -e 'import "crypto"
+print(crypto.base64_decode("Zh=="), crypto.base64_decode("Zm9="))')"
+expect_eq "crypto: base64url" "aGVsbG8 hello true" "$("$CPLUS" -e 'import "crypto"
+print(crypto.base64url_encode("hello"), crypto.base64url_decode("aGVsbG8"), crypto.base64url_decode("aGVsbG8=") == "hello")')"
+expect_eq "crypto: base64url binary" "+/8= -_8 true true" "$("$CPLUS" -e 'import "crypto"
+let x = crypto.hex_decode("fbff")
+print(crypto.base64_encode(x), crypto.base64url_encode(x), crypto.base64_decode("+/8=") == x, crypto.base64url_decode("-_8") == x)')"
+expect_eq "crypto: hex" "6869 hi 00010200ff 5" "$("$CPLUS" -e 'import "crypto"
+print(crypto.hex_encode("hi"), crypto.hex_decode("6869"), crypto.hex_encode(crypto.hex_decode("00010200FF")), len(crypto.hex_decode("00010200ff")))')"
+expect_eq "crypto: hex invalid" "nil nil" "$("$CPLUS" -e 'import "crypto"
+print(crypto.hex_decode("abc"), crypto.hex_decode("zz"))')"
+expect_eq "crypto: url" "a%20b%2Bc%2F%C3%A9%3F a b+c/é? | a b" "$("$CPLUS" -e 'import "crypto"
+print(crypto.url_encode("a b+c/é?"), crypto.url_decode("a%20b%2Bc%2F%C3%A9%3F"), "|", crypto.url_decode("a+b"))')"
+expect_eq "crypto: url invalid" "nil nil" "$("$CPLUS" -e 'import "crypto"
+print(crypto.url_decode("%2"), crypto.url_decode("%zz"))')"
+expect_eq "crypto: url binary" "%00a true" "$("$CPLUS" -e 'import "crypto"
+let x = crypto.hex_decode("0061")
+print(crypto.url_encode(x), crypto.url_decode("%00a") == x)')"
+expect_eq "crypto: random" "32 true 7 true true" "$("$CPLUS" -e 'import "crypto"
+let r = crypto.random_bytes(32)
+print(len(r), crypto.is_md5(crypto.random_hex(16)), crypto.random_int(7, 7), crypto.random_int(1, 10) >= 1, len(crypto.random_bytes(0)) == 0)')"
+expect_eq "crypto: binary roundtrip" "true true true true" "$("$CPLUS" -e 'import "crypto"
+let r = crypto.random_bytes(257)
+let h = crypto.hex_decode(crypto.hex_encode(r))
+let b = crypto.base64_decode(crypto.base64_encode(r))
+let u = crypto.base64url_decode(crypto.base64url_encode(r))
+print(r == h, r == b, r == u, len(h) == 257)')"
+expect_eq "crypto: binary strings and JSON" "true true 3 3 {\"a\\u0000b\":\"ok\"} \"\\u0000A\"" "$("$CPLUS" -e 'import "crypto"
+import "json"
+let key = crypto.hex_decode("610062")
+let d = {}
+d[key] = "ok"
+let value = crypto.hex_decode("0001ff")
+print(d[key] == "ok", keys(d)[0] == key, len(keys(d)[0]), len(value), json.stringify(d), json.stringify(crypto.hex_decode("0041")))')"
+expect_eq "crypto: timing safe" "true false false" "$("$CPLUS" -e 'import "crypto"
+print(crypto.timing_safe_equal("abc", "abc"), crypto.timing_safe_equal("abc", "abd"), crypto.timing_safe_equal("abc", "ab"))')"
+expect_eq "crypto: timing safe unequal long lengths" "false" "$("$CPLUS" -e 'import "crypto"
+let zeros_hex = ""
+let i = 0
+while i < 256 { zeros_hex = zeros_hex + "00"; i = i + 1 }
+print(crypto.timing_safe_equal("", crypto.hex_decode(zeros_hex)))')"
+expect_eq "crypto: hash shape" "true true true true false" "$("$CPLUS" -e 'import "crypto"
+print(crypto.is_md5("d41d8cd98f00b204e9800998ecf8427e"), crypto.is_md5("D41D8CD98F00B204E9800998ECF8427E"), crypto.is_sha1("da39a3ee5e6b4b0d3255bfef95601890afd80709"), crypto.is_sha256("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), crypto.is_sha256("abc"))')"
+expect_err "crypto: random_bytes negatif" "0 <= n" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_bytes(-1)'
+expect_err "crypto: random_int urutan" "min <= max" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_int(5, 1)'
+expect_err "crypto: tipe argumen" "to be a string" 1 "$CPLUS" -e 'import "crypto"
+crypto.base64_encode(1)'
+expect_err "crypto: fungsi tak ada" "has no function" 1 "$CPLUS" -e 'import "crypto"
+crypto.md5("x")'
+
 echo "== modul fs"
 fsdir=$(mktemp -d)
 expect_eq "fs write/read/append" "halo dunia true true" "$("$CPLUS" -e "import \"fs\"
@@ -495,6 +561,15 @@ fs.write(\"$fsdir/range.txt\", \"abcdefghij\")
 print(fs.size(\"$fsdir/range.txt\"), fs.mtime(\"$fsdir/range.txt\") > 0, fs.read_range(\"$fsdir/range.txt\", 2, 5), fs.read_range(\"$fsdir/range.txt\", 8, 100))")"
 expect_err "fs.read_range: offset negatif" "non-negative" 1 "$CPLUS" -e "import \"fs\"
 fs.read_range(\"$fsdir/range.txt\", -1, 2)"
+expect_err "fs: path NUL ditolak" "path must not contain NUL" 1 "$CPLUS" -e 'import "crypto"
+import "fs"
+fs.exists(crypto.hex_decode("610062"))'
+expect_eq "fs biner (NUL)" "5 true" "$("$CPLUS" -e "import \"crypto\"
+import \"fs\"
+let data = crypto.hex_decode(\"00010200ff\")
+fs.write(\"$fsdir/bin.dat\", data)
+let back = fs.read(\"$fsdir/bin.dat\")
+print(len(back), back == data)")"
 rm -rf "$fsdir"
 
 echo "== modul sqlite_native (driver untuk paket external sqlite)"
@@ -679,10 +754,11 @@ i=0
 while [ ! -s "$tmp_net/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 net_port=$(cat "$tmp_net/port" 2>/dev/null)
 if [ -n "$net_port" ]; then
-    expect_eq "net: echo" "echo:halo" "$("$CPLUS" -e "import \"net\"
+    expect_eq "net: binary echo" "6563686f3a000102" "$("$CPLUS" -e "import \"net\"
+import \"crypto\"
 let c = net.connect(\"127.0.0.1\", $net_port)
-net.write(c, \"halo\")
-print(net.read(c, 64))
+net.write(c, crypto.hex_decode(\"000102\"))
+print(crypto.hex_encode(net.read(c, 64)))
 net.close(c)")"
 else
     bad "net: echo" "server tidak menulis port"
@@ -750,6 +826,7 @@ CP
     mkdir -p "$tmp_h/public/css"
     printf '<h1>static index</h1>\n' > "$tmp_h/public/index.html"
     printf 'body { color: blue; }' > "$tmp_h/public/css/site.css"
+    printf '\000\001\002\000\377' > "$tmp_h/public/binary.dat"
     printf 'secret outside' > "$tmp_h/secret.txt"
     ln -s ../secret.txt "$tmp_h/public/escape.txt"
     "$CPLUS" "$tmp_h/app.cp" "$tmp_h/port" "$tmp_h/page.html" "$tmp_h/site.css" "$tmp_h/public" &
@@ -790,6 +867,10 @@ print(r.status_code, r.text, r.headers[\"content-type\"])")"
         expect_eq "harbor: static nested file" "200 body { color: blue; } text/css; charset=utf-8" "$("$CPLUS" -e "import \"http\"
 let r = http.get(\"$H/assets/css/site.css\")
 print(r.status_code, r.text, r.headers[\"content-type\"])")"
+        expect_eq "harbor: binary static file" "200 00010200ff" "$("$CPLUS" -e "import \"crypto\"
+import \"http\"
+let r = http.get(\"$H/assets/binary.dat\")
+print(r.status_code, crypto.hex_encode(r.text))")"
         expect_eq "harbor: static missing file" "404 Not Found" "$("$CPLUS" -e "import \"http\"
 let r = http.get(\"$H/assets/missing.txt\")
 print(r.status_code, r.text)")"

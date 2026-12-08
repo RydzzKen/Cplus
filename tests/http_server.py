@@ -45,7 +45,11 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(n).decode()
+        body_bytes = self.rfile.read(n)
+        if self.path == "/binary":
+            self._send(200, body_bytes.hex())
+            return
+        body = body_bytes.decode()
         ctype = self.headers.get("Content-Type", "")
         if self.path == "/echo":
             self._send(200, self.headers.get("X-Custom", "none"))
