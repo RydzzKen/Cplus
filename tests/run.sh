@@ -490,6 +490,11 @@ fs.remove(\"$fsdir/moved.txt\")
 print(moved, fs.exists(\"$fsdir/moved.txt\"))")"
 expect_err "fs.read: file hilang" "fs.read('tests/fixtures/missing.txt') failed" 1 "$CPLUS" -e 'import "fs"
 fs.read("tests/fixtures/missing.txt")'
+expect_eq "fs size/mtime/read_range" "10 true cdefg ij" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/range.txt\", \"abcdefghij\")
+print(fs.size(\"$fsdir/range.txt\"), fs.mtime(\"$fsdir/range.txt\") > 0, fs.read_range(\"$fsdir/range.txt\", 2, 5), fs.read_range(\"$fsdir/range.txt\", 8, 100))")"
+expect_err "fs.read_range: offset negatif" "non-negative" 1 "$CPLUS" -e "import \"fs\"
+fs.read_range(\"$fsdir/range.txt\", -1, 2)"
 rm -rf "$fsdir"
 
 echo "== modul sqlite_native (driver untuk paket external sqlite)"
@@ -624,6 +629,8 @@ expect_eq "weekday/yearday"  "7 340" "$("$CPLUS" -e 'import "datetime"
 print(datetime.weekday(1796567405), datetime.yearday(1796567405))')"
 expect_eq "date/time(ts)"    "2026-12-06 14:30:05" "$("$CPLUS" -e 'import "datetime"
 print(datetime.date(1796567405), datetime.time(1796567405))')"
+expect_eq "format_utc"       "Thu, 01 Jan 1970 00:00:00 GMT" "$("$CPLUS" -e 'import "datetime"
+print(datetime.format_utc(0, "%a, %d %b %Y %H:%M:%S GMT"))')"
 expect_eq "now() 19 karakter" "19" "$("$CPLUS" -e 'import "datetime"
 print(len(datetime.now()))')"
 expect_err "sleep negatif"   "non-negative"        1 "$CPLUS" -e 'import "time"
@@ -682,6 +689,19 @@ else
 fi
 wait "$net_srv" 2>/dev/null
 rm -rf "$tmp_net"
+expect_eq "net: select" "1 true 1 hi 0 0 0" "$("$CPLUS" -e 'import "net"
+let s = net.listen(0)
+let port = net.port(s)
+let c = net.connect("127.0.0.1", port)
+net.write(c, "hi")
+let r = net.select([s], [], 1000)
+let a = net.accept(s)
+let r2 = net.select([a], [], 1000)
+let t = net.select([], [], 50)
+print(len(r["read"]), r["read"][0] == s, len(r2["read"]), net.read(a, 10), len(t["read"]), len(t["write"]), len(t["error"]))
+net.close(c)
+net.close(a)
+net.close(s)')"
 
 echo "== modul harbor (external)"
 harbor_src=${CPLUS_HARBOR:-}
@@ -714,6 +734,7 @@ app.get("/html-inline", fn(req) { return harbor.html("<h1>inline</h1>") })
 app.get("/html-file", fn(req) { return harbor.html_file(arg(1)) })
 app.get("/asset", fn(req) { return harbor.file(arg(2)) })
 app.static("/assets/", arg(3))
+app.static("/cached/", arg(3), 60)
 app.get("/boom", fn(req) { return 1 / 0 })
 app.get("/teapot", fn(req) { return harbor.status(418, "teapot") })
 app.get("/go", fn(req) { return harbor.redirect("/hello/dunia") })
@@ -825,6 +846,41 @@ print(http.get(\"$H/go\").text)")"
         expect_eq "harbor: custom header" "201 ok yes text/custom" "$("$CPLUS" -e "import \"http\"
 let r = http.get(\"$H/custom\")
 print(r.status_code, r.text, r.headers[\"x-test\"], r.headers[\"content-type\"])")"
+        expect_eq "harbor: cache headers" "200 public, max-age=3600 bytes true true" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/css/site.css\")
+print(r.status_code, r.headers[\"cache-control\"], r.headers[\"accept-ranges\"], len(r.headers[\"etag\"]) > 0, len(r.headers[\"last-modified\"]) > 0)")"
+        expect_eq "harbor: cache max-age custom" "public, max-age=60" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/cached/css/site.css\").headers[\"cache-control\"])")"
+        expect_eq "harbor: 304 not modified" "304 0" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/css/site.css\")
+let r2 = http.request(\"GET\", \"$H/assets/css/site.css\", {\"headers\": {\"If-None-Match\": r.headers[\"etag\"]}})
+print(r2.status_code, len(r2.text))")"
+        expect_eq "harbor: range 206" "206 { colo bytes 5-10/21" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/css/site.css\", {\"headers\": {\"Range\": \"bytes=5-10\"}})
+print(r.status_code, r.text, r.headers[\"content-range\"])")"
+        expect_eq "harbor: range 416" "416 bytes */21" "$("$CPLUS" -e "import \"http\"
+let r = http.get(\"$H/assets/css/site.css\", {\"headers\": {\"Range\": \"bytes=99-100\"}})
+print(r.status_code, r.headers[\"content-range\"])")"
+        expect_eq "harbor: multi-connection" "true" "$("$CPLUS" -e "import \"net\"
+import \"text\"
+fn read_all(c) {
+  let out = \"\"
+  while true {
+    let chunk = net.read(c, 4096)
+    if chunk == nil { return out }
+    out = out + chunk
+  }
+  return out
+}
+let a = net.connect(\"127.0.0.1\", $h_port)
+net.write(a, \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\")   # header belum lengkap
+let b = net.connect(\"127.0.0.1\", $h_port)
+net.timeout(b, 1500)
+net.write(b, \"GET /hello/dua HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\")
+let got = read_all(b)
+net.close(a)
+net.close(b)
+print(text.contains(got, \"hello dua\"))")"
 
         listen_port=$(python3 -c 'import socket
 s = socket.socket()

@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/select.h>
 #include <netinet/in.h>
 #include <netdb.h>
 #include <sys/time.h>
@@ -264,6 +265,102 @@ static Value do_close(int line, Value *args, int argc) {
     return value_bool(1);
 }
 
+static int collect_fds(int line, const char *name, Value v, int *out,
+                       const char *what) {
+    if (v.type != VAL_ARRAY) {
+        cp_report("Error line %d: net.%s() requires %s to be an array of fds\n",
+                  line, name, what);
+        cp_abort();
+    }
+    int n = value_collection_length(v);
+    if (n > FD_SETSIZE) {
+        cp_report("Error line %d: net.%s() accepts at most %d fds\n",
+                  line, name, FD_SETSIZE);
+        cp_abort();
+    }
+    for (int i = 0; i < n; i++) {
+        Value *item = value_collection_at(v, i);
+        if (!item || item->type != VAL_NUMBER) {
+            cp_report("Error line %d: net.%s() %s must contain numbers\n",
+                      line, name, what);
+            cp_abort();
+        }
+        int fd = item->ival;
+        if (fd < 0 || fd >= FD_SETSIZE) {
+            cp_report("Error line %d: net.%s() fd %d is out of range\n",
+                      line, name, fd);
+            cp_abort();
+        }
+        out[i] = fd;
+    }
+    return n;
+}
+
+static void push_ready(Value *arr, const int *fds, int n, fd_set *set) {
+    for (int i = 0; i < n; i++)
+        if (FD_ISSET(fds[i], set))
+            value_array_push(arr, value_number(fds[i]));
+}
+
+static Value do_select(int line, Value *args, int argc) {
+    need(line, "select", argc, 3);
+    int rfds[FD_SETSIZE], wfds[FD_SETSIZE];
+    int rn = collect_fds(line, "select", args[0], rfds, "read_fds");
+    int wn = collect_fds(line, "select", args[1], wfds, "write_fds");
+    int timeout = need_int(line, "select", args[2], "timeout_ms");
+    if (timeout < 0) {
+        cp_report("Error line %d: net.select() requires timeout_ms >= 0\n", line);
+        cp_abort();
+    }
+
+    fd_set rset, wset, eset;
+    FD_ZERO(&rset);
+    FD_ZERO(&wset);
+    FD_ZERO(&eset);
+    int maxfd = -1;
+    for (int i = 0; i < rn; i++) {
+        FD_SET(rfds[i], &rset);
+        FD_SET(rfds[i], &eset);
+        if (rfds[i] > maxfd) maxfd = rfds[i];
+    }
+    for (int i = 0; i < wn; i++) {
+        FD_SET(wfds[i], &wset);
+        FD_SET(wfds[i], &eset);
+        if (wfds[i] > maxfd) maxfd = wfds[i];
+    }
+
+    struct timeval tv;
+    tv.tv_sec = timeout / 1000;
+    tv.tv_usec = (timeout % 1000) * 1000;
+    int rc;
+    do {
+        rc = select(maxfd + 1, &rset, &wset, &eset, &tv);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        cp_report("Error line %d: net.select() failed: %s\n", line, strerror(errno));
+        cp_abort();
+    }
+
+    Value out = value_collection(VAL_DICT);
+    Value rarr = value_collection(VAL_ARRAY);
+    Value warr = value_collection(VAL_ARRAY);
+    Value earr = value_collection(VAL_ARRAY);
+    if (rc > 0) {
+        push_ready(&rarr, rfds, rn, &rset);
+        push_ready(&warr, wfds, wn, &wset);
+        for (int i = 0; i < rn; i++)
+            if (FD_ISSET(rfds[i], &eset))
+                value_array_push(&earr, value_number(rfds[i]));
+        for (int i = 0; i < wn; i++)
+            if (FD_ISSET(wfds[i], &eset))
+                value_array_push(&earr, value_number(wfds[i]));
+    }
+    value_dict_set(&out, "read", 4, rarr);
+    value_dict_set(&out, "write", 5, warr);
+    value_dict_set(&out, "error", 5, earr);
+    return out;
+}
+
 Value net_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "listen"))  return do_listen(line, args, argc);
     if (fn_is(fn, fnlen, "connect")) return do_connect(line, args, argc);
@@ -273,6 +370,7 @@ Value net_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "write"))   return do_write(line, args, argc);
     if (fn_is(fn, fnlen, "timeout")) return do_timeout(line, args, argc);
     if (fn_is(fn, fnlen, "close"))   return do_close(line, args, argc);
+    if (fn_is(fn, fnlen, "select"))  return do_select(line, args, argc);
 
     cp_report("Error line %d: module 'net' has no function '%.*s'\n", line, fnlen, fn);
     cp_abort();

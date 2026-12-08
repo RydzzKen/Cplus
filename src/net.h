@@ -15,9 +15,13 @@
  *   net.write(fd, data)       -> jumlah byte terkirim, atau nil kalau gagal
  *   net.timeout(fd, ms)       -> true; batas baca/tulis (0 = tanpa batas)
  *   net.close(fd)             -> true
+ *   net.select(read_fds, write_fds, timeout_ms)
+ *       -> {"read": [...], "write": [...], "error": [...]}; timeout_ms 0 =
+ *          langsung kembali. Memungkinkan event loop banyak koneksi tanpa
+ *          thread, mis. di modul harbor.
  *
- * Socket diwakili nomor file descriptor (number). Server single-thread:
- * panggil accept lalu layani satu koneksi sebelum accept berikutnya.
+ * Socket diwakili nomor file descriptor (number). Operasi baca/tulis tetap
+ * blocking; gunakan net.select untuk menunggu fd siap sebelum membaca.
  *
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args
  * tetap milik pemanggil (jangan di-free di sini). */

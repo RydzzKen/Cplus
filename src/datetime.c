@@ -136,6 +136,15 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         return str_of(args[1].sval, &tmv);
     }
 
+    if (fn_is(fn, fnlen, "format_utc")) {
+        want_count(line, "datetime", "format_utc", argc, 2, 2);
+        want_number(line, "datetime", "format_utc", args[0], "the timestamp");
+        if (args[1].type != VAL_STRING) die_args(line, "datetime", "format_utc", "the format to be a string");
+        time_t t = (time_t)args[0].ival;
+        gmtime_r(&t, &tmv);
+        return str_of(args[1].sval, &tmv);
+    }
+
     if (fn_is(fn, fnlen, "make")) {
         if (argc != 3 && argc != 6) die_args(line, "datetime", "make", "3 (y, m, d) or 6 (y, m, d, h, mi, s) arguments");
         int v[6] = {0, 0, 0, 0, 0, 0};

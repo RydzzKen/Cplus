@@ -16,6 +16,7 @@
  * datetime.weekday([ts])   1 = Senin ... 7 = Minggu
  * datetime.yearday([ts])   1..366
  * datetime.format(ts, fmt) format strftime, mis. "%d/%m/%Y"
+ * datetime.format_utc(ts, fmt)  format strftime dalam UTC
  * datetime.make(y, m, d [, h, mi, s])   -> ts, nil kalau tanggal tidak valid
  * datetime.parse("YYYY-MM-DD[ HH:MM:SS]") -> ts, nil kalau salah format */
 Value time_call(int line, const char *fn, int fnlen, Value *args, int argc);

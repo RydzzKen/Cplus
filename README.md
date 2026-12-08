@@ -557,8 +557,12 @@ print(fs.list("."))
 | `fs.list(path)` | array nama isi direktori; urutannya tidak dijamin |
 | `fs.rename(from, to)` | ganti nama atau pindahkan file/path |
 | `fs.remove(path)` | hapus file atau direktori kosong; tidak rekursif |
+| `fs.size(path)` | ukuran file biasa dalam byte |
+| `fs.mtime(path)` | waktu modifikasi (timestamp detik) |
+| `fs.read_range(path, offset, length)` | baca sebagian file; `length` dipotong di akhir file |
 
-Path relatif dihitung dari direktori kerja proses. `fs.read` hanya untuk teks dan menolak byte NUL.
+Path relatif dihitung dari direktori kerja proses. `fs.read`/`fs.read_range` hanya untuk teks dan
+menolak byte NUL.
 Fungsi tulis/baca yang gagal menghasilkan error. Modul ini tidak membatasi akses berdasarkan folder,
 jadi jangan teruskan path dari request pengguna tanpa validasi.
 
@@ -622,9 +626,11 @@ net.close(server)
 | `net.write(fd, data)` | tulis semua data; jumlah byte, atau `nil` kalau gagal |
 | `net.timeout(fd, ms)` | batas baca/tulis dalam milidetik; `0` = tanpa batas |
 | `net.close(fd)` | tutup socket |
+| `net.select(read_fds, write_fds, timeout_ms)` | tunggu fd siap; hasil `{"read": [...], "write": [...], "error": [...]}` |
 
-Socket diwakili nomor file descriptor (number). `accept` memblokir, jadi server berjalan satu koneksi
-pada satu waktu. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread di modul ini.
+Socket diwakili nomor file descriptor (number). `accept` memblokir, tetapi `net.select` memungkinkan
+server event-loop melayani banyak koneksi tanpa thread. Tidak ada TLS, DNS selain IPv4, atau
+`fork`/thread di modul ini.
 
 Untuk web server siap pakai (routing, query, JSON, header), pasang modul external `harbor` dari
 registry (`cplus install harbor`); dokumentasinya ada di
@@ -655,6 +661,7 @@ time.sleep(1)
 | `datetime.weekday([ts])` | 1 = Senin ... 7 = Minggu |
 | `datetime.yearday([ts])` | hari ke-1 sampai 366 dalam tahun |
 | `datetime.format(ts, fmt)` | format `strftime`, mis. `"%d/%m/%Y %H:%M"` |
+| `datetime.format_utc(ts, fmt)` | sama seperti `format`, tetapi dalam UTC |
 | `datetime.make(y, m, d [, h, mi, s])` | timestamp; `nil` kalau tidak valid (30 Februari, bulan 13, ...) |
 | `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` | timestamp; `nil` kalau salah format atau tidak valid |
 

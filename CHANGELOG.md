@@ -10,12 +10,19 @@
   `user_agent` options.
 - `res.headers_all` (all values per header, including duplicates) and `res.cookies`
   (all `Set-Cookie` values) on HTTP responses.
+- `fs.size(path)` and `fs.mtime(path)` for file metadata.
+- `fs.read_range(path, offset, length)` for partial file reads.
+- `datetime.format_utc(ts, fmt)` for formatting timestamps in UTC.
+- `net.select(read_fds, write_fds, timeout_ms)` for event-loop servers that serve
+  multiple sockets without threads.
 
 ### Improved
 
 - HTTP header names and values are checked for CR/LF injection.
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
+- Regression tests cover the new file metadata, partial reads, UTC formatting, and
+  `net.select`.
 
 ## [0.3] - 2026-12-07
 

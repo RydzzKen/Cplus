@@ -404,8 +404,11 @@ net.close(server)
   `"0.0.0.0"` membuka semua interface. Port `0` memilih port bebas; baca dengan `net.port(fd)`.
 - `net.connect(host, port)`, `net.accept(server)`, `net.read(fd [, max])`, `net.write(fd, data)`,
   `net.timeout(fd, ms)`, dan `net.close(fd)` melengkapi API. Socket berupa nomor fd (number).
-- Server berjalan satu koneksi pada satu waktu; tidak ada TLS atau thread. Jangan kirim byte `\x00`
-  karena string C+ berhenti di NUL.
+- `net.select(read_fds, write_fds, timeout_ms)` menunggu fd siap dan mengembalikan dictionary
+  `{"read": [...], "write": [...], "error": [...]}`. Gunakan ini untuk event loop banyak koneksi
+  tanpa thread; `timeout_ms` `0` = langsung kembali, `nil` tidak berlaku.
+- Socket tetap blocking per operasi; tidak ada TLS. Jangan kirim byte `\x00` karena string C+
+  berhenti di NUL.
 
 Untuk routing, query, JSON, dan header, pakai `harbor`:
 
@@ -542,6 +545,8 @@ print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
 - `fs.mkdir(path)` membuat satu direktori. `fs.list(path)` menghasilkan array nama isi direktori.
 - `fs.rename(from, to)` memindahkan/mengganti nama path; `fs.remove(path)` menghapus file atau
   direktori kosong (tidak rekursif).
+- `fs.size(path)` dan `fs.mtime(path)` memberi ukuran (byte) dan waktu modifikasi file biasa.
+  `fs.read_range(path, offset, length)` membaca potongan file; `length` dipotong di akhir file.
 - Path relatif dihitung dari direktori kerja. Validasi path yang berasal dari request sebelum
   menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
 
@@ -565,7 +570,8 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
 - `datetime.now()`, `date([ts])`, dan `time([ts])` menghasilkan teks tanggal/waktu lokal.
 - `year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`, dan `yearday` menerima timestamp
   opsional; tanpa argumen memakai waktu sekarang. `weekday`: Senin = 1, Minggu = 7.
-- `datetime.format(ts, fmt)` memakai format `strftime`.
+- `datetime.format(ts, fmt)` memakai format `strftime`; `datetime.format_utc(ts, fmt)` sama tetapi
+  dalam UTC (berguna untuk header HTTP).
 - `datetime.make(y,m,d)` atau `datetime.make(y,m,d,h,mi,s)` membuat timestamp; `nil` jika tanggal
   tidak valid. `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` mengurai tanggal; format atau tanggal salah
   menghasilkan `nil`.
