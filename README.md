@@ -603,6 +603,7 @@ sementara fungsi `crypto` lainnya tetap bekerja.
 
 MD5 dan SHA-1 sudah lemah untuk keamanan modern; gunakan hanya untuk kompatibilitas atau cek format
 lama. Hash biasa bukan password hash—jangan simpan password sebagai `md5`/`sha*` langsung.
+Contoh pemanggilan keempat fungsi hash ada di `examples/crypto-hash.cp` dan memerlukan OpenSSL.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
@@ -794,4 +795,4 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `shell` untuk menjalankan perintah
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
-- [x] Modul `crypto` fase 1–2 (encoding, random, utilitas, dan hashing)
+- [x] Modul `crypto` fase 1–3 (encoding, random, utilitas, hashing, dan verifikasi)

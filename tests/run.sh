@@ -508,12 +508,17 @@ print(crypto.url_encode(x), crypto.url_decode("%00a") == x)')"
 expect_eq "crypto: random" "32 true 7 true true" "$("$CPLUS" -e 'import "crypto"
 let r = crypto.random_bytes(32)
 print(len(r), crypto.is_md5(crypto.random_hex(16)), crypto.random_int(7, 7), crypto.random_int(1, 10) >= 1, len(crypto.random_bytes(0)) == 0)')"
+expect_eq "crypto: batas random maksimum" "1048576 2097152" "$("$CPLUS" -e 'import "crypto"
+print(len(crypto.random_bytes(1048576)), len(crypto.random_hex(1048576)))')"
 expect_eq "crypto: binary roundtrip" "true true true true" "$("$CPLUS" -e 'import "crypto"
 let r = crypto.random_bytes(257)
 let h = crypto.hex_decode(crypto.hex_encode(r))
 let b = crypto.base64_decode(crypto.base64_encode(r))
 let u = crypto.base64url_decode(crypto.base64url_encode(r))
 print(r == h, r == b, r == u, len(h) == 257)')"
+expect_eq "crypto: random_int rentang penuh" "true true" "$("$CPLUS" -e 'import "crypto"
+let value = crypto.random_int(-2147483648, 2147483647)
+print(value >= -2147483648, value <= 2147483647)')"
 expect_eq "crypto: binary strings and JSON" "true true 3 3 {\"a\\u0000b\":\"ok\"} \"\\u0000A\"" "$("$CPLUS" -e 'import "crypto"
 import "json"
 let key = crypto.hex_decode("610062")
@@ -532,6 +537,12 @@ expect_eq "crypto: hash shape" "true true true true false" "$("$CPLUS" -e 'impor
 print(crypto.is_md5("d41d8cd98f00b204e9800998ecf8427e"), crypto.is_md5("D41D8CD98F00B204E9800998ECF8427E"), crypto.is_sha1("da39a3ee5e6b4b0d3255bfef95601890afd80709"), crypto.is_sha256("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), crypto.is_sha256("abc"))')"
 expect_err "crypto: random_bytes negatif" "0 <= n" 1 "$CPLUS" -e 'import "crypto"
 crypto.random_bytes(-1)'
+expect_err "crypto: random_bytes melebihi batas" "0 <= n <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_bytes(1048577)'
+expect_err "crypto: random_hex melebihi batas" "0 <= n <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_hex(1048577)'
+expect_err "crypto: random_hex negatif" "0 <= n" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_hex(-1)'
 expect_err "crypto: random_int urutan" "min <= max" 1 "$CPLUS" -e 'import "crypto"
 crypto.random_int(5, 1)'
 expect_err "crypto: tipe argumen" "to be a string" 1 "$CPLUS" -e 'import "crypto"
@@ -557,6 +568,23 @@ print(crypto.md5("abc"), crypto.sha1("abc"), crypto.sha256("abc"), crypto.sha512
         "$("$CPLUS" -e 'import "crypto"
 let binary = crypto.hex_decode("0061ff")
 print(crypto.md5(binary), crypto.sha1(binary), crypto.sha256(binary), crypto.sha512(binary))')"
+    expect_eq "crypto: vektor standar sejuta byte" \
+        "1000000 7707d6ae4e027c70eea2a935c2296f21 34aa973cd4c4daa4f61eeb2bdbad27316534016f cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0 e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b" \
+        "$("$CPLUS" -e 'import "crypto"
+let a = "a"
+let i = 0
+while i < 10 { a = a + a; i = i + 1 }
+let text = substr(a, 0, 1000)
+i = 0
+while i < 10 { text = text + text; i = i + 1 }
+text = substr(text, 0, 1000000)
+print(len(text), crypto.md5(text), crypto.sha1(text), crypto.sha256(text), crypto.sha512(text))')"
+    expect_eq "crypto: contoh hashing OpenSSL" \
+        "md5: 900150983cd24fb0d6963f7d28e17f72
+sha1: a9993e364706816aba3e25717850c26c9cd0d89d
+sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+sha512: ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" \
+        "$("$CPLUS" examples/crypto-hash.cp)"
 else
     expect_err "crypto: hash fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
 crypto.sha256("")'

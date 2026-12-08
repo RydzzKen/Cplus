@@ -28,7 +28,8 @@
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
 - Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.
-- Tes regresi mencakup string biner, encoding, random, dan validasi bentuk hash.
+- Tes regresi crypto mencakup batas random, string biner, vektor hash standar (termasuk sejuta byte),
+  serta build dengan dan tanpa OpenSSL.
 
 ## [0.3] - 2026-12-07
 

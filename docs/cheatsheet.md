@@ -579,6 +579,7 @@ print(len(binary))                             # 4, termasuk byte NUL
   memberi error, sementara fitur crypto lainnya tetap tersedia.
 - MD5 dan SHA-1 lemah untuk keamanan modern. Hash biasa bukan password hash; jangan gunakan langsung
   untuk menyimpan password.
+- Contoh empat algoritma hash tersedia di `examples/crypto-hash.cp` (memerlukan build dengan OpenSSL).
 
 ## Waktu dan tanggal
 
