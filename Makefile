@@ -13,6 +13,15 @@ CFLAGS += -DHAVE_CURL $(CURL_CFLAGS)
 LDLIBS += $(CURL_LIBS)
 endif
 
+# Hash `crypto` memakai OpenSSL libcrypto bila tersedia. Tanpanya interpreter
+# tetap dibangun; fungsi hash melaporkan bahwa dukungan hash tidak tersedia.
+OPENSSL_CFLAGS ?= $(shell pkg-config --cflags libcrypto 2>/dev/null)
+OPENSSL_LIBS   ?= $(shell pkg-config --libs libcrypto 2>/dev/null)
+ifneq ($(strip $(OPENSSL_LIBS)),)
+CFLAGS += -DHAVE_OPENSSL $(OPENSSL_CFLAGS)
+LDLIBS += $(OPENSSL_LIBS)
+endif
+
 # SQLite is loaded dynamically; Linux needs libdl, but not SQLite headers.
 ifeq ($(shell uname -s 2>/dev/null),Linux)
 LDLIBS += -ldl

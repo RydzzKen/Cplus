@@ -561,6 +561,7 @@ print(crypto.base64_decode(encoded))
 print(crypto.hex_encode("hi"))                 # 6869
 print(crypto.url_encode("a b+c"))              # a%20b%2Bc
 print(crypto.timing_safe_equal(token, token))  # true
+print(crypto.sha256("abc"))                    # ba7816bf...
 
 let binary = crypto.base64_decode("AAECAw==")
 print(len(binary))                             # 4, termasuk byte NUL
@@ -572,7 +573,12 @@ print(len(binary))                             # 4, termasuk byte NUL
 - `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
   karakter. `random_int(min, max)` memakai batas inklusif.
 - `is_md5`, `is_sha1`, dan `is_sha256` hanya memeriksa bentuk hex, bukan menghitung atau memvalidasi
-  hash. Fungsi hash sebenarnya menyusul di fase 2.
+  hash.
+- `md5`, `sha1`, `sha256`, dan `sha512` menghitung digest byte dan mengembalikan hex huruf kecil.
+  Hash memakai OpenSSL EVP jika `libcrypto` tersedia saat build; tanpanya, pemanggilan fungsi hash
+  memberi error, sementara fitur crypto lainnya tetap tersedia.
+- MD5 dan SHA-1 lemah untuk keamanan modern. Hash biasa bukan password hash; jangan gunakan langsung
+  untuk menyimpan password.
 
 ## Waktu dan tanggal
 

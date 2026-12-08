@@ -536,8 +536,31 @@ expect_err "crypto: random_int urutan" "min <= max" 1 "$CPLUS" -e 'import "crypt
 crypto.random_int(5, 1)'
 expect_err "crypto: tipe argumen" "to be a string" 1 "$CPLUS" -e 'import "crypto"
 crypto.base64_encode(1)'
+expect_err "crypto: hash tipe argumen" "requires s to be a string" 1 "$CPLUS" -e 'import "crypto"
+crypto.sha256(1)'
+expect_err "crypto: hash jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "crypto"
+crypto.sha256()'
 expect_err "crypto: fungsi tak ada" "has no function" 1 "$CPLUS" -e 'import "crypto"
-crypto.md5("x")'
+crypto.not_a_function("x")'
+if "$CPLUS" -e 'import "crypto"
+crypto.sha256("")' >/dev/null 2>&1; then
+    expect_eq "crypto: hash vector kosong" \
+        "d41d8cd98f00b204e9800998ecf8427e da39a3ee5e6b4b0d3255bfef95601890afd80709 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e" \
+        "$("$CPLUS" -e 'import "crypto"
+print(crypto.md5(""), crypto.sha1(""), crypto.sha256(""), crypto.sha512(""))')"
+    expect_eq "crypto: hash vector abc" \
+        "900150983cd24fb0d6963f7d28e17f72 a9993e364706816aba3e25717850c26c9cd0d89d ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" \
+        "$("$CPLUS" -e 'import "crypto"
+print(crypto.md5("abc"), crypto.sha1("abc"), crypto.sha256("abc"), crypto.sha512("abc"))')"
+    expect_eq "crypto: hash binary NUL" \
+        "99ed6fe1d87b79cd93357966c4b7f9ec f19d12be0658c56caba4c15d36e102823e9f3fc6 646648206aa238e631068bd27d0741e4611d01b642de6c92a8feb3b6ffad123a 92220edb0f31e188601dac771e8dd17828f25fd85c35bc649b9b939008d23c72b9f280c5ff0204dab2e0f9376ccce3df9b61a5e65d872a01cf90b4e87bba79c3" \
+        "$("$CPLUS" -e 'import "crypto"
+let binary = crypto.hex_decode("0061ff")
+print(crypto.md5(binary), crypto.sha1(binary), crypto.sha256(binary), crypto.sha512(binary))')"
+else
+    expect_err "crypto: hash fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
+crypto.sha256("")'
+fi
 
 echo "== modul fs"
 fsdir=$(mktemp -d)

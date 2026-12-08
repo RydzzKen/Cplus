@@ -15,8 +15,10 @@
 - `datetime.format_utc(ts, fmt)` for formatting timestamps in UTC.
 - `net.select(read_fds, write_fds, timeout_ms)` for event-loop servers that serve
   multiple sockets without threads.
-- Modul bawaan `crypto` fase 1: encoding/decoding Base64, Base64URL, hex, URL,
+- Modul bawaan `crypto`: encoding/decoding Base64, Base64URL, hex, URL,
   data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
+- `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP
+  jika `libcrypto` tersedia saat build; build tanpa OpenSSL tetap didukung.
 - String runtime sekarang menyimpan panjang byte eksplisit, sehingga data biner
   (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `net.write`, dan JSON.
 

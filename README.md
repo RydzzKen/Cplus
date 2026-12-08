@@ -569,7 +569,7 @@ dan panjang string dihitung eksplisit.
 Fungsi tulis/baca yang gagal menghasilkan error. Modul ini tidak membatasi akses berdasarkan folder,
 jadi jangan teruskan path dari request pengguna tanpa validasi.
 
-**`crypto`** (bawaan, ditulis dalam C; fase 1: encoding dan data acak):
+**`crypto`** (bawaan, ditulis dalam C; encoding, data acak, dan hash):
 
 ```cplus
 import "crypto"
@@ -580,6 +580,7 @@ print(crypto.base64_decode(auth))               # user:pass
 print(crypto.hex_encode("hi"))                  # 6869
 print(crypto.url_encode("a b"))                 # a%20b
 print(crypto.timing_safe_equal(token, token))   # true
+print(crypto.sha256("abc"))                     # ba7816bf...
 ```
 
 | Fungsi | Keterangan |
@@ -593,10 +594,15 @@ print(crypto.timing_safe_equal(token, token))   # true
 | `crypto.random_int(min, max)` | integer acak inklusif antara `min` dan `max` |
 | `crypto.timing_safe_equal(a, b)` | perbandingan constant-time |
 | `crypto.is_md5(s)` / `is_sha1(s)` / `is_sha256(s)` | cek bentuk hash hex (panjang dan karakter) |
+| `crypto.md5(s)` / `crypto.sha1(s)` / `crypto.sha256(s)` / `crypto.sha512(s)` | hash bytes, hasil hex huruf kecil |
 
 Fungsi decode mengembalikan string biner; `len`, `substr`, `==`, penggabungan, `fs`, `net.write`, dan
-`json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash sebenarnya
-(`md5`/`sha1`/`sha256`/`sha512`) adalah fase 2 dan belum tersedia.
+`json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash menggunakan
+OpenSSL EVP jika `libcrypto` tersedia saat build; tanpa OpenSSL, fungsi hash menampilkan error jelas
+sementara fungsi `crypto` lainnya tetap bekerja.
+
+MD5 dan SHA-1 sudah lemah untuk keamanan modern; gunakan hanya untuk kompatibilitas atau cek format
+lama. Hash biasa bukan password hash—jangan simpan password sebagai `md5`/`sha*` langsung.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
@@ -788,4 +794,4 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `shell` untuk menjalankan perintah
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
-- [x] Modul `crypto` fase 1 (encoding, random, dan utilitas hash)
+- [x] Modul `crypto` fase 1–2 (encoding, random, utilitas, dan hashing)

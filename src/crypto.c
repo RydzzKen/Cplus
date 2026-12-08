@@ -10,6 +10,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef HAVE_OPENSSL
+#include <openssl/evp.h>
+#endif
+
 #define CRYPTO_MAX_RANDOM (1024 * 1024)   /* 1 MiB per permintaan */
 
 static int fn_is(const char *fn, int fnlen, const char *s) {
@@ -409,6 +413,45 @@ static Value timing_safe_equal(const char *a, int alen, const char *b, int blen)
     return value_bool(diff == 0);
 }
 
+static Value crypto_hash(int line, const char *name, Value *args, int argc,
+                         int algorithm) {
+    need_count(line, name, argc, 1);
+    int len = 0;
+    const char *data = need_string(line, name, args[0], &len, "s");
+
+#ifdef HAVE_OPENSSL
+    const EVP_MD *md = algorithm == 0 ? EVP_md5() :
+                       algorithm == 1 ? EVP_sha1() :
+                       algorithm == 2 ? EVP_sha256() : EVP_sha512();
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (!ctx) {
+        cp_report("Error line %d: crypto.%s() could not allocate an OpenSSL digest context\n",
+                  line, name);
+        cp_abort();
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_len = 0;
+    int ok = EVP_DigestInit_ex(ctx, md, NULL) == 1 &&
+             EVP_DigestUpdate(ctx, data, (size_t)len) == 1 &&
+             EVP_DigestFinal_ex(ctx, digest, &digest_len) == 1;
+    EVP_MD_CTX_free(ctx);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    return hex_encode((const char *)digest, (int)digest_len);
+#else
+    (void)data;
+    (void)len;
+    (void)algorithm;
+    cp_report("Error line %d: crypto.%s() is unavailable: this C+ was built "
+              "without OpenSSL support\n", line, name);
+    cp_abort();
+    return value_nil();
+#endif
+}
+
 Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "base64_encode") || fn_is(fn, fnlen, "base64_decode") ||
         fn_is(fn, fnlen, "base64url_encode") || fn_is(fn, fnlen, "base64url_decode")) {
@@ -449,6 +492,10 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "random_bytes")) return crypto_random_bytes(line, args, argc);
     if (fn_is(fn, fnlen, "random_hex"))   return crypto_random_hex(line, args, argc);
     if (fn_is(fn, fnlen, "random_int"))   return crypto_random_int(line, args, argc);
+    if (fn_is(fn, fnlen, "md5"))    return crypto_hash(line, "md5", args, argc, 0);
+    if (fn_is(fn, fnlen, "sha1"))   return crypto_hash(line, "sha1", args, argc, 1);
+    if (fn_is(fn, fnlen, "sha256")) return crypto_hash(line, "sha256", args, argc, 2);
+    if (fn_is(fn, fnlen, "sha512")) return crypto_hash(line, "sha512", args, argc, 3);
     if (fn_is(fn, fnlen, "timing_safe_equal")) {
         need_count(line, "timing_safe_equal", argc, 2);
         int alen = 0, blen = 0;
