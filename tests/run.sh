@@ -792,6 +792,25 @@ fn leaks(path) {
   return found
 }
 print(leaks(\"/assets/%2e%2e/secret.txt\"), leaks(\"/assets/escape.txt\"))")"
+        expect_eq "harbor: keep-alive" "true true" "$("$CPLUS" -e "import \"net\"
+import \"text\"
+fn read_until(c, marker) {
+  let out = \"\"
+  while not text.contains(out, marker) {
+    let chunk = net.read(c, 4096)
+    if chunk == nil { return out }
+    out = out + chunk
+  }
+  return out
+}
+let c = net.connect(\"127.0.0.1\", $h_port)
+net.timeout(c, 2000)
+net.write(c, \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")
+let a = read_until(c, \"home\")
+net.write(c, \"GET /hello/dunia HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\")
+let b = read_until(c, \"hello dunia\")
+net.close(c)
+print(text.contains(a, \"Connection: keep-alive\"), text.contains(b, \"hello dunia\"))")"
         expect_eq "harbor: POST" "x=1" "$("$CPLUS" -e "import \"http\"
 print(http.post(\"$H/echo\", \"x=1\").text)")"
         expect_eq "harbor: 404" "custom /nope" "$("$CPLUS" -e "import \"http\"
