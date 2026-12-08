@@ -4,15 +4,32 @@
 #include "env.h"
 
 /* Modul bawaan `http` (ditulis dalam C, bukan file .cp).
- *   http.get(url)          -> objek respons; error (bisa di-catch) kalau gagal terhubung
- *   http.post(url, data)   -> idem, data dikirim sebagai application/x-www-form-urlencoded
- *   http.post_json(url, body) -> idem, body (teks JSON) dikirim dengan header
- *                            "Content-Type: application/json"
- *   http.status()          -> kode status HTTP request terakhir (0 kalau gagal)
- *   http.error()           -> pesan error request terakhir (string kosong kalau sukses)
+ *   http.get(url [, options])           -> objek respons
+ *   http.post(url, data [, options])    -> idem, data dikirim sebagai
+ *                                          application/x-www-form-urlencoded
+ *   http.post_json(url, body [, options]) -> idem, body (teks JSON) dikirim dengan
+ *                                          header "Content-Type: application/json"
+ *   http.request(method, url [, options]) -> method apa pun (GET/POST/PUT/...),
+ *                                          body diambil dari options.body
+ *   http.status()                       -> kode status HTTP request terakhir
+ *   http.error()                        -> pesan error request terakhir
+ *
+ * `options` adalah dictionary opsional:
+ *   headers           dictionary nama -> nilai (string, atau array string untuk
+ *                     header berulang); nama dipertahankan apa adanya
+ *   timeout           detik total per request (default 30)
+ *   connect_timeout   detik untuk menyambung (default 10)
+ *   max_redirects     jumlah redirect maksimum (default 10; 0 = jangan ikuti)
+ *   follow_redirects  boolean (default true)
+ *   proxy             URL proxy, mis. "http://127.0.0.1:8080"
+ *   user_agent        string User-Agent
+ *   body              (khusus http.request) string body
+ *   json              (khusus http.request) true = tambah Content-Type: application/json
  *
  * Objek respons: res.status_code (angka), res.text (string), res.ok (true kalau 200-299),
- * dan res.headers (dictionary; nama header huruf kecil, duplikat memakai nilai terakhir).
+ * res.headers (dictionary; nama header huruf kecil, duplikat memakai nilai terakhir),
+ * res.headers_all (dictionary nama -> array semua nilai, termasuk duplikat), dan
+ * res.cookies (array nilai header Set-Cookie).
  * print(res) dan "${res}" menampilkan res.text.
  *
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args

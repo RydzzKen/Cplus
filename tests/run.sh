@@ -215,6 +215,18 @@ expect_err "http.post_json: body bukan string" "requires body to be a string" 1 
 http.post_json("u", 1)'
 expect_eq "http.status() awal" "0" "$("$CPLUS" -e 'import "http"
 print(http.status())')"
+expect_err "http: options bukan dictionary" "options must be a dictionary" 1 "$CPLUS" -e 'import "http"
+http.get("http://127.0.0.1:1/", 1)'
+expect_err "http: headers bukan dictionary" "option 'headers' must be a dictionary" 1 "$CPLUS" -e 'import "http"
+http.get("http://127.0.0.1:1/", {"headers": 1})'
+expect_err "http: header berisi CRLF" "contains CR or LF" 1 "$CPLUS" -e 'import "http"
+http.get("http://127.0.0.1:1/", {"headers": {"X-Test": "a\r\nInjected: 1"}})'
+expect_err "http.request: method kosong" "requires a non-empty method" 1 "$CPLUS" -e 'import "http"
+http.request("", "http://127.0.0.1:1/")'
+expect_err "http.request: method invalid" "method may only contain" 1 "$CPLUS" -e 'import "http"
+http.request("GE T", "http://127.0.0.1:1/")'
+expect_err "http.request: body bukan string" "option 'body' must be a string" 1 "$CPLUS" -e 'import "http"
+http.request("POST", "http://127.0.0.1:1/", {"body": 1})'
 if ! command -v python3 >/dev/null 2>&1; then
     echo "  skip  request nyata (python3 tidak ada)"
 elif "$CPLUS" -e 'import "http"
@@ -282,6 +294,24 @@ print(res.text)")"
 import \"json\"
 let res = http.get(\"$U/json\")
 print(json.get(res.text, \"message\"), json.get(res.text, \"status\"), json.get(res.text, \"user.name\"), json.get(res.text, \"items.1.title\"))")"
+    expect_eq "custom header"    "halo" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/echo\", {\"headers\": {\"X-Custom\": \"halo\"}})
+print(res.text)")"
+    expect_eq "custom header post" "z" "$("$CPLUS" -e "import \"http\"
+let res = http.post(\"$U/echo\", \"a=1\", {\"headers\": {\"X-Custom\": \"z\"}})
+print(res.text)")"
+    expect_eq "headers_all + cookies" "3 3 a=3; Secure" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/cookies\")
+print(len(res.headers_all[\"set-cookie\"]), len(res.cookies), res.headers[\"set-cookie\"])")"
+    expect_eq "http.request PUT" "PUT" "$("$CPLUS" -e "import \"http\"
+let res = http.request(\"PUT\", \"$U/method\", {\"body\": \"x=1\"})
+print(res.text)")"
+    expect_eq "follow_redirects false" "302 /api" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/pindah\", {\"follow_redirects\": false})
+print(res.status_code, res.headers[\"location\"])")"
+    expect_eq "max_redirects 0"  "302" "$("$CPLUS" -e "import \"http\"
+let res = http.get(\"$U/pindah\", {\"max_redirects\": 0})
+print(res.status_code)")"
     kill "$srv" 2>/dev/null
     wait "$srv" 2>/dev/null
 fi

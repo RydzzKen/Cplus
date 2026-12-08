@@ -23,6 +23,18 @@ static void need(int line, const char *name, int argc, int want) {
     }
 }
 
+/* min..max argumen; pesan untuk argumen kurang tetap sama dengan API lama */
+static void need_range(int line, const char *name, int argc, int lo, int hi) {
+    if (argc < lo) {
+        cp_report("Error line %d: http.%s() requires %d argument(s)\n", line, name, lo);
+        cp_abort();
+    }
+    if (argc > hi) {
+        cp_report("Error line %d: http.%s() accepts at most %d argument(s)\n", line, name, hi);
+        cp_abort();
+    }
+}
+
 static void need_string(int line, const char *name, Value v, const char *what) {
     if (v.type != VAL_STRING) {
         cp_report("Error line %d: http.%s() requires %s to be a string\n", line, name, what);
@@ -30,27 +42,65 @@ static void need_string(int line, const char *name, Value v, const char *what) {
     }
 }
 
+
+
+/* opsi boolean dipakai juga saat build tanpa libcurl (validasi http.request) */
+static int opt_bool(int line, const char *name, Value *v, const char *opt) {
+    if (v->type != VAL_BOOL && v->type != VAL_NUMBER) {
+        cp_report("Error line %d: http.%s() option '%s' must be a boolean\n",
+                  line, name, opt);
+        cp_abort();
+    }
+    return v->ival != 0;
+}
+
 #ifdef HAVE_CURL
 #include <curl/curl.h>
 
-/* objek respons berisi status_code, text, ok, dan headers */
-static Value make_response(int code, const char *text, int len, Value headers) {
+typedef struct { char *buf; size_t len, cap; } Body;
+
+typedef struct ResponseHeaders {
+    Value values;   /* nama header (huruf kecil) -> nilai terakhir */
+    Value all;      /* nama header (huruf kecil) -> array semua nilai */
+    Value cookies;  /* array nilai header Set-Cookie */
+} ResponseHeaders;
+
+/* objek respons berisi status_code, text, ok, headers, headers_all, dan cookies */
+static Value make_response(int code, const char *text, int len, ResponseHeaders *h);
+
+static void headers_init(ResponseHeaders *h) {
+    h->values = value_collection(VAL_DICT);
+    h->all = value_collection(VAL_DICT);
+    h->cookies = value_collection(VAL_ARRAY);
+}
+
+static void headers_clear(ResponseHeaders *h) {
+    value_free(h->values);
+    value_free(h->all);
+    value_free(h->cookies);
+    headers_init(h);
+}
+
+static void headers_free(ResponseHeaders *h) {
+    value_free(h->values);
+    value_free(h->all);
+    value_free(h->cookies);
+}
+
+static Value make_response(int code, const char *text, int len, ResponseHeaders *h) {
     Env *e = env_new(NULL);
     e->native = "response";
     e->captured = 1;   /* hidup selama masih ada yang memegangnya */
     env_define(e, "status_code", 11, value_number(code));
     env_define(e, "text", 4, value_string(text, len));
     env_define(e, "ok", 2, value_bool(code >= 200 && code < 300));
-    env_define(e, "headers", 7, headers);
+    env_define(e, "headers", 7, h->values);
+    env_define(e, "headers_all", 11, h->all);
+    env_define(e, "cookies", 7, h->cookies);
+    h->values = value_nil();   /* kepemilikan berpindah ke objek respons */
+    h->all = value_nil();
+    h->cookies = value_nil();
     return value_module(e);
-}
-
-typedef struct { char *buf; size_t len, cap; } Body;
-typedef struct { Value values; } ResponseHeaders;
-
-static void headers_clear(ResponseHeaders *headers) {
-    value_free(headers->values);
-    headers->values = value_collection(VAL_DICT);
 }
 
 static size_t on_header(char *line, size_t size, size_t nmemb, void *ud) {
@@ -90,6 +140,20 @@ static size_t on_header(char *line, size_t size, size_t nmemb, void *ud) {
     key[key_len] = '\0';
 
     Value value = value_string(line + value_start, (int)(value_end - value_start));
+
+    /* simpan semua nilai (termasuk duplikat) dalam array per nama header */
+    Value *bucket = value_dict_get(headers->all, key, (int)key_len);
+    if (!bucket) {
+        Value arr = value_collection(VAL_ARRAY);
+        value_dict_set(&headers->all, key, (int)key_len, arr);
+        bucket = value_dict_get(headers->all, key, (int)key_len);
+    }
+    if (bucket) value_array_push(bucket, value_copy(value));
+
+    /* header Set-Cookie di kumpulkan terpisah agar mudah diaudit */
+    if (key_len == 10 && memcmp(key, "set-cookie", 10) == 0)
+        value_array_push(&headers->cookies, value_copy(value));
+
     value_dict_set(&headers->values, key, (int)key_len, value);
     free(key);
     return len;
@@ -113,9 +177,115 @@ static size_t on_write(char *p, size_t size, size_t nmemb, void *ud) {
     return add;
 }
 
-/* post_data == NULL -> GET. as_json != 0 -> kirim "Content-Type: application/json".
+/* pencarian opsi; nilai non-dictionary dianggap tidak punya opsi */
+static Value *opt_get(Value opts, const char *name, int len) {
+    return opts.type == VAL_DICT ? value_dict_get(opts, name, len) : NULL;
+}
+
+static long opt_long(int line, const char *name, Value *v, const char *opt) {
+    if (v->type != VAL_NUMBER) {
+        cp_report("Error line %d: http.%s() option '%s' must be a number\n",
+                  line, name, opt);
+        cp_abort();
+    }
+    return (long)v->ival;
+}
+
+static const char *opt_string(int line, const char *name, Value *v, const char *opt) {
+    if (v->type != VAL_STRING) {
+        cp_report("Error line %d: http.%s() option '%s' must be a string\n",
+                  line, name, opt);
+        cp_abort();
+    }
+    return v->sval;
+}
+
+static int bytes_have_crlf(const char *s) {
+    for (; *s; s++)
+        if (*s == '\r' || *s == '\n') return 1;
+    return 0;
+}
+
+static int key_is(const char *key, const char *want) {
+    while (*key && *want) {
+        if (tolower((unsigned char)*key) != *want) return 0;
+        key++;
+        want++;
+    }
+    return *key == '\0' && *want == '\0';
+}
+
+static void add_header(struct curl_slist **hdrs, int line, const char *name,
+                       const char *key, const char *value) {
+    if (bytes_have_crlf(key) || bytes_have_crlf(value)) {
+        cp_report("Error line %d: http.%s() header '%s' contains CR or LF\n",
+                  line, name, key);
+        cp_abort();
+    }
+    size_t n = strlen(key) + strlen(value) + 3;
+    char *buf = malloc(n);
+    if (!buf) {
+        cp_report("Error line %d: http.%s() out of memory building headers\n", line, name);
+        cp_abort();
+    }
+    snprintf(buf, n, "%s: %s", key, value);
+    *hdrs = curl_slist_append(*hdrs, buf);
+    free(buf);
+}
+
+/* Tambahkan header dari opsi "headers" (string atau array of string per nama). */
+static int build_headers(int line, const char *name, Value options, int as_json,
+                         struct curl_slist **hdrs) {
+    int has_content_type = 0;
+    Value *hv = opt_get(options, "headers", 7);
+    if (hv) {
+        if (hv->type != VAL_DICT) {
+            cp_report("Error line %d: http.%s() option 'headers' must be a dictionary\n",
+                      line, name);
+            cp_abort();
+        }
+        int n = value_collection_length(*hv);
+        for (int i = 0; i < n; i++) {
+            const char *key = value_collection_key(*hv, i);
+            Value *val = value_collection_at(*hv, i);
+            if (!key || !*key) {
+                cp_report("Error line %d: http.%s() header name must not be empty\n",
+                          line, name);
+                cp_abort();
+            }
+            if (key_is(key, "content-type")) has_content_type = 1;
+            if (val->type == VAL_STRING) {
+                add_header(hdrs, line, name, key, val->sval);
+            } else if (val->type == VAL_ARRAY) {
+                int m = value_collection_length(*val);
+                for (int j = 0; j < m; j++) {
+                    Value *item = value_collection_at(*val, j);
+                    if (item->type != VAL_STRING) {
+                        cp_report("Error line %d: http.%s() header '%s' must contain "
+                                  "strings\n", line, name, key);
+                        cp_abort();
+                    }
+                    add_header(hdrs, line, name, key, item->sval);
+                }
+            } else {
+                cp_report("Error line %d: http.%s() header '%s' must be a string or "
+                          "array of strings\n", line, name, key);
+                cp_abort();
+            }
+        }
+    }
+    if (as_json && !has_content_type)
+        add_header(hdrs, line, name, "Content-Type", "application/json");
+    return has_content_type;
+}
+
+/* method == NULL -> GET (atau POST kalau body != NULL). body == NULL -> tanpa body.
+ * options boleh nil/dictionary berisi "headers", "timeout", "connect_timeout",
+ * "max_redirects", "follow_redirects", "proxy", "user_agent".
  * return: objek respons, atau nil kalau gagal */
-static Value do_request(const char *url, const char *post_data, int as_json) {
+static Value do_request(int line, const char *name, const char *method,
+                        const char *url, const char *body, Value options,
+                        int as_json) {
     static int inited = 0;
     if (!inited) { curl_global_init(CURL_GLOBAL_DEFAULT); inited = 1; }
 
@@ -127,39 +297,71 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
         snprintf(g_error, sizeof g_error, "failed to initialise libcurl");
         return value_nil();
     }
-    Body body = { NULL, 0, 0 };
-    ResponseHeaders headers = { value_collection(VAL_DICT) };
+    Body body_buf = { NULL, 0, 0 };
+    ResponseHeaders headers;
+    headers_init(&headers);
     char errbuf[CURL_ERROR_SIZE];
     errbuf[0] = '\0';
 
+    long timeout = HTTP_TIMEOUT;
+    long connect_to = HTTP_CONNECT_TO;
+    long max_redirs = 10;
+    int follow = 1;
+    const char *proxy = NULL;
+    const char *user_agent = NULL;
+
+    Value *o;
+    if ((o = opt_get(options, "timeout", 7)))
+        timeout = opt_long(line, name, o, "timeout");
+    if ((o = opt_get(options, "connect_timeout", 15)))
+        connect_to = opt_long(line, name, o, "connect_timeout");
+    if ((o = opt_get(options, "follow_redirects", 16)))
+        follow = opt_bool(line, name, o, "follow_redirects");
+    if ((o = opt_get(options, "max_redirects", 13)))
+        max_redirs = opt_long(line, name, o, "max_redirects");
+    if (max_redirs == 0) follow = 0;   /* 0 berarti jangan ikuti redirect */
+    if ((o = opt_get(options, "proxy", 5)))
+        proxy = opt_string(line, name, o, "proxy");
+    if ((o = opt_get(options, "user_agent", 10)))
+        user_agent = opt_string(line, name, o, "user_agent");
+    if (timeout < 0 || connect_to < 0 || max_redirs < 0) {
+        cp_report("Error line %d: http.%s() timeouts and max_redirects must not be "
+                  "negative\n", line, name);
+        cp_abort();
+    }
+
+    struct curl_slist *hdrs = NULL;
+    build_headers(line, name, options, as_json, &hdrs);
+
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_write);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &body_buf);
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     curl_easy_setopt(c, CURLOPT_HEADERDATA, &headers);
     curl_easy_setopt(c, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, HTTP_TIMEOUT);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, HTTP_CONNECT_TO);
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
+    curl_easy_setopt(c, CURLOPT_MAXREDIRS, max_redirs);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, connect_to);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "cplus-http/0.2");
+    curl_easy_setopt(c, CURLOPT_USERAGENT, user_agent ? user_agent : "cplus-http/0.3");
+    if (proxy) curl_easy_setopt(c, CURLOPT_PROXY, proxy);
     /* hanya http/https, tidak file://, ftp://, dst. (juga berlaku untuk redirect) */
 #if LIBCURL_VERSION_NUM >= 0x075500
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
 #else
     curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
 #endif
-    struct curl_slist *hdrs = NULL;
-    if (post_data) {
-        curl_easy_setopt(c, CURLOPT_POST, 1L);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, post_data);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(post_data));
-        if (as_json) {
-            hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
-            curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
-        }
+    if (body) {
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
     }
+    if (method) {
+        if (strcmp(method, "HEAD") == 0)
+            curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
+    }
+    if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
 
     CURLcode rc = curl_easy_perform(c);
     Value out = value_nil();
@@ -167,39 +369,101 @@ static Value do_request(const char *url, const char *post_data, int as_json) {
         long code = 0;
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
         g_status = (int)code;
-        out = make_response(g_status, body.buf ? body.buf : "", (int)body.len, headers.values);
-        headers.values = value_nil();  /* kepemilikan berpindah ke objek respons */
+        out = make_response(g_status, body_buf.buf ? body_buf.buf : "",
+                            (int)body_buf.len, &headers);
     } else {
         const char *msg = errbuf[0] ? errbuf : curl_easy_strerror(rc);
-        if (rc == CURLE_WRITE_ERROR && body.len + 1 >= HTTP_MAX_BODY)
+        if (rc == CURLE_WRITE_ERROR && body_buf.len + 1 >= HTTP_MAX_BODY)
             msg = "response too large";
         snprintf(g_error, sizeof g_error, "%s", msg);
     }
-    free(body.buf);
-    value_free(headers.values);
+    free(body_buf.buf);
+    headers_free(&headers);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(c);
     return out;
 }
 #else  /* tanpa libcurl */
-static Value do_request(const char *url, const char *post_data, int as_json) {
-    (void)url; (void)post_data; (void)as_json;
+static Value do_request(int line, const char *name, const char *method,
+                        const char *url, const char *body, Value options,
+                        int as_json) {
+    (void)line; (void)name; (void)method; (void)url; (void)body;
+    (void)options; (void)as_json;
     return value_nil();
 }
 #endif
 
+/* method untuk http.request: huruf/angka/'-'/'_' saja, tidak boleh kosong */
+static void need_method(int line, const char *method) {
+    if (!*method) {
+        cp_report("Error line %d: http.request() requires a non-empty method\n", line);
+        cp_abort();
+    }
+    for (const char *p = method; *p; p++) {
+        if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_') {
+            cp_report("Error line %d: http.request() method may only contain letters, "
+                      "digits, '-' or '_'\n", line);
+            cp_abort();
+        }
+    }
+}
+
 Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
+    const char *name = "";
+    const char *method = NULL;
+    const char *url = NULL;
+    const char *body = NULL;
+    Value options = value_nil();
+    int as_json = 0;
+
     if (fn_is(fn, fnlen, "get")) {
-        need(line, "get", argc, 1);
-        need_string(line, "get", args[0], "url");
+        name = "get";
+        need_range(line, name, argc, 1, 2);
+        need_string(line, name, args[0], "url");
+        method = "GET";
+        url = args[0].sval;
+        if (argc == 2) options = args[1];
     } else if (fn_is(fn, fnlen, "post")) {
-        need(line, "post", argc, 2);
-        need_string(line, "post", args[0], "url");
-        need_string(line, "post", args[1], "data");
+        name = "post";
+        need_range(line, name, argc, 2, 3);
+        need_string(line, name, args[0], "url");
+        need_string(line, name, args[1], "data");
+        method = "POST";
+        url = args[0].sval;
+        body = args[1].sval;
+        if (argc == 3) options = args[2];
     } else if (fn_is(fn, fnlen, "post_json")) {
-        need(line, "post_json", argc, 2);
-        need_string(line, "post_json", args[0], "url");
-        need_string(line, "post_json", args[1], "body");
+        name = "post_json";
+        need_range(line, name, argc, 2, 3);
+        need_string(line, name, args[0], "url");
+        need_string(line, name, args[1], "body");
+        method = "POST";
+        url = args[0].sval;
+        body = args[1].sval;
+        as_json = 1;
+        if (argc == 3) options = args[2];
+    } else if (fn_is(fn, fnlen, "request")) {
+        name = "request";
+        need_range(line, name, argc, 2, 3);
+        need_string(line, name, args[0], "method");
+        need_string(line, name, args[1], "url");
+        method = args[0].sval;
+        url = args[1].sval;
+        need_method(line, method);
+        if (argc == 3) options = args[2];
+        if (options.type == VAL_DICT) {
+            Value *b = value_dict_get(options, "body", 4);
+            if (b) {
+                if (b->type != VAL_STRING) {
+                    cp_report("Error line %d: http.request() option 'body' must be a "
+                              "string\n", line);
+                    cp_abort();
+                }
+                body = b->sval;
+            }
+            Value *j = value_dict_get(options, "json", 4);
+            if (j) as_json = opt_bool(line, name, j, "json");
+        }
     } else if (fn_is(fn, fnlen, "status")) {
         need(line, "status", argc, 0);
         return value_number(g_status);
@@ -211,17 +475,19 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         cp_abort();
     }
 
+    if (options.type != VAL_NIL && options.type != VAL_DICT) {
+        cp_report("Error line %d: http.%s() options must be a dictionary\n", line, name);
+        cp_abort();
+    }
+
 #ifndef HAVE_CURL
     cp_report("Error line %d: this C+ was built without libcurl, so the http module "
                     "cannot send requests (install libcurl-dev and rebuild)\n", line);
     cp_abort();
 #endif
-    int is_json = fn_is(fn, fnlen, "post_json");
-    int is_post = is_json || fn_is(fn, fnlen, "post");
-    Value r = do_request(args[0].sval, is_post ? args[1].sval : NULL, is_json);
+    Value r = do_request(line, name, method, url, body, options, as_json);
     if (r.type == VAL_NIL) {   /* gagal terhubung: bukan nilai, tapi error yang bisa di-catch */
-        cp_report("Error line %d: http.%s() failed: %s\n", line,
-                  is_json ? "post_json" : is_post ? "post" : "get", g_error);
+        cp_report("Error line %d: http.%s() failed: %s\n", line, name, g_error);
         cp_abort();
     }
     return r;

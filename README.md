@@ -416,27 +416,44 @@ print(hasil.status_code)
 
 | Fungsi | Keterangan |
 |---|---|
-| `http.get(url)` | mengembalikan objek respons |
-| `http.post(url, data)` | kirim `data` sebagai `application/x-www-form-urlencoded`; hasil seperti `get` |
-| `http.post_json(url, body)` | kirim `body` (teks JSON) dengan header `Content-Type: application/json`; hasil seperti `get` |
+| `http.get(url[, options])` | mengembalikan objek respons; `options` opsional |
+| `http.post(url, data[, options])` | kirim `data` sebagai `application/x-www-form-urlencoded`; hasil seperti `get` |
+| `http.post_json(url, body[, options])` | kirim `body` (teks JSON) dengan header `Content-Type: application/json`; hasil seperti `get` |
+| `http.request(method, url[, options])` | kirim method apa pun; body dari `options.body` |
 | `http.status()` | kode status request terakhir (`0` kalau gagal) |
 | `http.error()` | pesan error request terakhir (string kosong kalau sukses) |
 
-Objek respons punya `status_code` (angka), `text` (string), `ok` (`true` kalau 200-299), dan
-`headers` (dictionary dengan nama header huruf kecil):
+`options` adalah dictionary opsional dengan kunci: `headers` (nama → string atau array string
+untuk header berulang), `timeout`, `connect_timeout`, `max_redirects`, `follow_redirects`,
+`proxy`, `user_agent`, serta `body`/`json` untuk `http.request`.
+
+```cplus
+let res = http.get("https://example.com/api", {
+  "headers": {"Authorization": "Bearer token", "Accept": "application/json"},
+  "timeout": 5,
+  "proxy": "http://127.0.0.1:8080"
+})
+```
+
+Objek respons punya `status_code` (angka), `text` (string), `ok` (`true` kalau 200-299),
+`headers` (dictionary dengan nama header huruf kecil), `headers_all` (dictionary nama → array
+semua nilai, termasuk duplikat), dan `cookies` (array nilai `Set-Cookie`):
 
 ```cplus
 print(res.headers["content-type"])
+print(res.headers_all["set-cookie"])
+print(res.cookies)
 ```
 
-Jika server mengirim nama header yang sama beberapa kali, nilai terakhir yang dipakai.
-`print(res)` dan `"${res}"` menampilkan `res.text`.
+Jika server mengirim nama header yang sama beberapa kali, `res.headers` memakai nilai terakhir,
+sedangkan `res.headers_all` menyimpan semuanya. `print(res)` dan `"${res}"` menampilkan `res.text`.
 
 Status 404/500 dan sejenisnya **bukan** error: objeknya tetap dikembalikan, cek `res.ok` atau `res.status_code`.
 Yang menimbulkan error adalah gagal terhubung (DNS, timeout, koneksi ditolak, URL bukan http/https);
 tangkap dengan `try/catch`, kalau tidak skrip berhenti dengan pesan error.
 
-Hanya `http://` dan `https://`; redirect diikuti (maks 10), timeout 30 detik, respons maks 16 MB.
+Hanya `http://` dan `https://`; redirect diikuti (default maks 10, atur lewat `max_redirects`/`follow_redirects`),
+timeout default 30 detik, respons maks 16 MB.
 Build butuh paket libcurl (`apt install libcurl4-openssl-dev`, `brew install curl`); tanpa itu C+ tetap
 terbangun, tapi `http.get`/`http.post` menampilkan error.
 

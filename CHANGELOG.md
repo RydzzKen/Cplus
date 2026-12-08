@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `http` custom headers via an optional `options` dictionary on `get`, `post`, and `post_json`.
+- `http.request(method, url [, options])` for arbitrary HTTP methods.
+- Per-request `timeout`, `connect_timeout`, `max_redirects`, `follow_redirects`, `proxy`, and
+  `user_agent` options.
+- `res.headers_all` (all values per header, including duplicates) and `res.cookies`
+  (all `Set-Cookie` values) on HTTP responses.
+
+### Improved
+
+- HTTP header names and values are checked for CR/LF injection.
+- Regression tests cover custom headers, multi-value headers, cookies, redirect options,
+  and `http.request`.
+
 ## [0.3] - 2026-12-07
 
 ### Added

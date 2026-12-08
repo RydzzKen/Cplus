@@ -465,16 +465,32 @@ import "http"
 let res = http.get("https://example.com")
 print(res.status_code, res.ok)
 print(res.text)
+
+# custom header + opsi per-request
+let api = http.get("https://example.com/api", {
+  "headers": {"Authorization": "Bearer token", "Accept": "application/json"},
+  "timeout": 5,
+  "follow_redirects": false
+})
 ```
 
-- `http.get(url)`, `http.post(url, data)`, dan `http.post_json(url, body)` menghasilkan objek respons
-  dengan `.status_code`, `.text`, `.ok`, dan `.headers`.
-- `res.headers` adalah dictionary; nama key selalu huruf kecil, misalnya
+- `http.get(url[, options])`, `http.post(url, data[, options])`, dan
+  `http.post_json(url, body[, options])` menghasilkan objek respons dengan `.status_code`,
+  `.text`, `.ok`, `.headers`, `.headers_all`, dan `.cookies`.
+- `http.request(method, url[, options])` mengirim method apa pun (`GET`, `POST`, `PUT`, ...);
+  body diambil dari `options.body` (`"json": true` menambah `Content-Type: application/json`).
+- `options` adalah dictionary opsional: `headers`, `timeout` (detik, default 30),
+  `connect_timeout`, `max_redirects` (default 10; `0` = jangan ikuti), `follow_redirects`,
+  `proxy` (mis. `"http://127.0.0.1:8080"`), dan `user_agent`.
+- `options.headers` memetakan nama header ke string, atau array string untuk header berulang.
+  Nama header dipertahankan apa adanya; nilai yang mengandung CR/LF ditolak.
+- `res.headers` adalah dictionary dengan nama key huruf kecil, misalnya
   `res.headers["content-type"]`. Jika ada header duplikat, nilai terakhir dipakai.
+- `res.headers_all["set-cookie"]` berisi array semua nilai (termasuk duplikat), dan
+  `res.cookies` berisi array nilai `Set-Cookie` — berguna untuk audit flag cookie.
 - `http.status()` memberi status request terakhir; `http.error()` memberi pesan error terakhir.
 - Status HTTP seperti 404 bukan error koneksi; cek `res.ok` atau `res.status_code`.
-- Hanya URL `http://` dan `https://` didukung. Redirect diikuti (maksimal 10); timeout request
-  30 detik dan ukuran respons maksimal 16 MB.
+- Hanya URL `http://` dan `https://` didukung. Ukuran respons maksimal 16 MB.
 - Build perlu libcurl untuk mengaktifkan request HTTP. Tanpa libcurl, C+ tetap dapat dibangun tetapi
   fungsi HTTP tidak tersedia.
 - Error koneksi dapat ditangani dengan `try/catch`.
