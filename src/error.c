@@ -1,21 +1,24 @@
 #include "error.h"
+#include "context.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
 #include <ctype.h>
 
-static jmp_buf g_jmp;
-static int     g_armed = 0;
+/* Semua state di bawah ini milik satu eksekusi: tumpukan try dan pesan error
+ * tidak boleh tercampur antar coroutine (lihat src/context.h). */
+static CP_TLS jmp_buf g_jmp;
+static CP_TLS int     g_armed = 0;
 
 #define MAX_TRY 256
-static jmp_buf *g_try[MAX_TRY];
-static int      g_try_top = 0;
+static CP_TLS jmp_buf *g_try[MAX_TRY];
+static CP_TLS int      g_try_top = 0;
 
-static char g_msg[1024];
-static int  g_msg_len = 0;
-static char g_source_path[4096];
-static const char *g_source_text = NULL;
+static CP_TLS char g_msg[1024];
+static CP_TLS int  g_msg_len = 0;
+static CP_TLS char g_source_path[4096];
+static CP_TLS const char *g_source_text = NULL;
 
 void cp_error_source_set(const char *path, const char *text) {
     snprintf(g_source_path, sizeof g_source_path, "%s", path ? path : "");
@@ -99,7 +102,7 @@ void cp_try_pop(void)   { if (g_try_top > 0) g_try_top--; }
 void cp_try_reset(void) { g_try_top = 0; g_msg_len = 0; g_msg[0] = '\0'; }
 
 const char *cp_last_error(void) {
-    static char out[1024];
+    static CP_TLS char out[1024];
     snprintf(out, sizeof out, "%s", g_msg);
     size_t n = strlen(out);
     while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';

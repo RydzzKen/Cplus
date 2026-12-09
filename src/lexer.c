@@ -90,11 +90,22 @@ Token lexer_next(Lexer *lx) {
                 free(num);
                 return t;
             }
-            /* parse angka */
-            int val = 0;
-            for (int i = 0; i < t.length; i++)
+            /* parse angka: akumulasi di long long supaya literal batas
+             * seperti 2147483648 tidak memicu signed overflow. */
+            long long val = 0;
+            for (int i = 0; i < t.length; i++) {
+                if (val > 2147483648LL) break;
                 val = val * 10 + (t.start[i] - '0');
-            t.ival = val;
+            }
+            if (val > 2147483648LL) {
+                cp_report("Parse error line %d: integer literal too large (max 2147483647)\n",
+                          t.line);
+                cp_abort();
+            }
+            /* 2147483648 hanya bermakna sebagai magnitudo -2147483648.
+             * Simpan langsung sebagai INT_MIN agar unary minus di evaluator
+             * tidak perlu menegasikan -2147483648 (yang juga overflow). */
+            t.ival = (val == 2147483648LL) ? (-2147483647 - 1) : (int)val;
             return t;
         }
 

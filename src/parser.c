@@ -1,13 +1,14 @@
 #include "parser.h"
 #include "error.h"
 #include "lexer.h"
+#include "context.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 static Token *peek(Parser *p)   { return &p->tokens[p->pos]; }
 static Token *advance(Parser *p) { return &p->tokens[p->pos++]; }
-static NodeSource *g_parser_source = NULL;
+static CP_TLS NodeSource *g_parser_source = NULL;
 
 static int check(Parser *p, TokenType t) { return peek(p)->type == t; }
 static int match(Parser *p, TokenType t) {

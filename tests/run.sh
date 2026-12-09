@@ -169,6 +169,9 @@ expect_err "for bukan array" "requires an array"       1 "$CPLUS" -e 'for i in 3
 expect_err "escape oktal NUL" "cannot contain NUL"     1 "$CPLUS" -e 'print("\000")'
 expect_err "escape oktal terlalu besar" "at most \\377" 1 "$CPLUS" -e 'print("\400")'
 expect_err "string tak tertutup" "unclosed"            1 "$CPLUS" -e 'print("${1")'
+# batas int 32-bit: 2147483648 hanya sah sebagai magnitudo -2147483648
+expect_eq "literal INT_MIN" "-2147483648" "$("$CPLUS" -e 'print(-2147483648)')"
+expect_err "literal angka terlalu besar" "integer literal too large" 1 "$CPLUS" -e 'print(2147483649)'
 
 echo "== try / catch"
 expect_eq "catch bagi nol"   "ditangkap: Error line 1: division by zero" \
@@ -1051,6 +1054,9 @@ print(b"".join(parts).split(b"\r\n\r\n", 1)[1].decode())' "$listen_port" 2>/dev/
     wait "$h_srv" 2>/dev/null
     rm -rf "$tmp_h"
 fi
+
+echo "== stress alokasi (B1)"
+expect_eq "stress alokasi" "ok 46500 610" "$("$CPLUS" tests/stress.cp 2>&1)"
 
 echo
 echo "$pass lulus, $fail gagal"

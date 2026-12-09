@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "shell.h"
 #include "error.h"
+#include "context.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,7 @@
 #define SHELL_MAX_OUTPUT (16 * 1024 * 1024)   /* batas per stream (stdout/stderr) */
 #define SHELL_CHUNK      8192
 
-static char g_error[256] = "";
+static CP_TLS char g_error[256] = "";
 
 static int fn_is(const char *fn, int fnlen, const char *s) {
     return fnlen == (int)strlen(s) && strncmp(fn, s, fnlen) == 0;

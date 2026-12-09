@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "sqlite.h"
 #include "error.h"
+#include "context.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,8 +26,8 @@ enum { SIG_NONE = 0, SIG_BREAK, SIG_CONTINUE, SIG_RETURN };
 
 #define MAX_DEPTH 2000
 
-static Value g_ret;        /* nilai return yang sedang "terbang" */
-static int   g_depth = 0;  /* kedalaman pemanggilan fungsi */
+static CP_TLS Value g_ret;        /* nilai return yang sedang "terbang" */
+static CP_TLS int   g_depth = 0;  /* kedalaman panggilan fungsi */
 
 static Value eval_expr(Node *n, Env *env);
 static int   eval_stmt(Node *n, Env *env);
@@ -655,7 +656,9 @@ static Value eval_expr(Node *n, Env *env) {
                 cp_abort();
             }
             if (v.type == VAL_FLOAT) v.fval = -v.fval;
-            else v.ival = -v.ival;
+            /* -INT_MIN tidak muat di int; pertahankan INT_MIN (nilai yang
+             * sudah disimpan lexer untuk literal 2147483648). */
+            else if (v.ival != (-2147483647 - 1)) v.ival = -v.ival;
             return v;
         }
         case NODE_BINARY: return eval_binary(n, env);

@@ -1,5 +1,8 @@
 # hasil build
 /cplus
+/cplus-asan
+/cplus-ubsan
+/cplus-tsan
 /.prefix
 *.o
 *.dSYM/

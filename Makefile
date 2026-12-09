@@ -1,8 +1,11 @@
 CC      = gcc
 PREFIX ?= /usr/local
-CFLAGS  = -Wall -Wextra -std=c99 -g -DCPLUS_PREFIX=\"$(PREFIX)\"
+# C11 dibutuhkan untuk _Thread_local: state runtime per-eksekusi harus
+# terpisah antar coroutine/thread (lihat src/context.h).
+CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\"
 SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/sqlite.c src/error.c src/main.c
 TARGET  = cplus
+LDLIBS += -pthread
 
 # Modul `http` butuh libcurl (paket libcurl-dev). Kalau tidak ada, C+ tetap
 # bisa dibangun, hanya request http yang menampilkan error.
@@ -53,8 +56,42 @@ uninstall:
 test: $(TARGET)
 	sh tests/run.sh ./$(TARGET)
 
+# --- Build sanitizer (batch B1) -------------------------------------------
+# Jaring pengaman sebelum refactor fondasi. Binary sengaja dibuat di root repo
+# supaya <exedir>/lib tetap ditemukan, sama seperti ./cplus biasa.
+SAN_ASAN  = -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -fno-sanitize-recover=undefined
+SAN_UBSAN = -fsanitize=undefined -fno-omit-frame-pointer \
+            -fno-sanitize-recover=undefined
+SAN_TSAN  = -fsanitize=thread -fno-omit-frame-pointer
+
+cplus-asan: $(SRC) .prefix
+	$(CC) $(CFLAGS) $(SAN_ASAN) $(SRC) -o $@ $(LDLIBS)
+
+cplus-ubsan: $(SRC) .prefix
+	$(CC) $(CFLAGS) $(SAN_UBSAN) $(SRC) -o $@ $(LDLIBS)
+
+cplus-tsan: $(SRC) .prefix
+	$(CC) $(CFLAGS) $(SAN_TSAN) $(SRC) -o $@ $(LDLIBS)
+
+# detect_leaks=0: interpreter memang menyimpan AST modul seumur proses
+# (read_all sengaja tidak di-free). Kebocoran itu dibahas di batch B3.
+asan: cplus-asan
+	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+		sh tests/run.sh ./cplus-asan
+
+ubsan: cplus-ubsan
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+		sh tests/run.sh ./cplus-ubsan
+
+# TSan baru berguna setelah ada coroutine (batch B5). Target ini disiapkan
+# sekarang supaya build-nya tidak bit-rot.
+tsan: cplus-tsan
+	@echo "binary TSan siap: ./cplus-tsan (harness konkurensi menyusul di B5)"
+
 clean:
-	rm -f $(TARGET) .prefix
+	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan .prefix
 
 FORCE:
-.PHONY: all install uninstall test clean FORCE
+.PHONY: all install uninstall test asan ubsan tsan clean FORCE

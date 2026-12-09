@@ -3,6 +3,7 @@
 #include "error.h"
 #include "parser.h"
 #include "eval.h"
+#include "context.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,9 @@ typedef struct {
     int  loading;          /* 1 = sedang dimuat (deteksi import melingkar) */
 } Loaded;
 
+/* Cache modul dan env modul bawaan adalah resource tingkat proses. Aman
+ * dibagi selama hanya satu eksekusi berjalan (model coroutine di B5); worker
+ * paralel di B8 harus memakai salinan sendiri. Lihat src/context.h. */
 static Loaded *g_mods = NULL;
 static int g_mod_count = 0, g_mod_cap = 0;
 
@@ -37,7 +41,15 @@ static char g_user_modules[PATH_MAX] = "";
  *   3. <PREFIX>/share/cplus/lib       (hasil make install)            */
 #define LIB_DIRS 3
 static char g_lib_dirs[LIB_DIRS][PATH_MAX + 32];
-static char g_cur_dir[PATH_MAX]    = ".";   /* folder file yang sedang jalan */
+
+/* Per-eksekusi: folder file yang sedang dijalankan, dipakai untuk me-resolve
+ * import relatif. Thread baru mulai kosong lalu diisi dari g_script_dir. */
+static CP_TLS char g_cur_dir[PATH_MAX];
+
+static void cur_dir_ensure(void) {
+    if (!g_cur_dir[0] && g_script_dir[0])
+        snprintf(g_cur_dir, sizeof g_cur_dir, "%s", g_script_dir);
+}
 
 static void dir_of(const char *path, char *out, size_t cap) {
     const char *slash = strrchr(path, '/');
@@ -148,6 +160,7 @@ static char *read_all(const char *path) {
 }
 
 void module_import(Node *n, Env *into) {
+    cur_dir_ensure();
     char spec[PATH_MAX];
     int len = n->length < (int)sizeof(spec) - 1 ? n->length : (int)sizeof(spec) - 1;
     memcpy(spec, n->start, len);
@@ -214,6 +227,7 @@ void module_import(Node *n, Env *into) {
 }
 
 void module_mark(ModMark *m) {
+    cur_dir_ensure();
     m->count = g_mod_count;
     snprintf(m->dir, sizeof m->dir, "%s", g_cur_dir);
 }

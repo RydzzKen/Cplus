@@ -21,10 +21,20 @@
   jika `libcrypto` tersedia saat build; build tanpa OpenSSL tetap didukung.
 - String runtime sekarang menyimpan panjang byte eksplisit, sehingga data biner
   (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `net.write`, dan JSON.
+- Target `make asan`, `make ubsan`, dan `make tsan` plus job CI sanitizer, sebagai
+  jaring pengaman sebelum refactor konkurensi.
+- `tests/stress.cp`: beban alokasi deterministik (collection, closure, dict,
+  string biner) yang ikut dijalankan di suite biasa dan di build sanitizer.
 
 ### Improved
 
-- HTTP header names and values are checked for CR/LF injection.
+- State runtime yang berubah selama evaluasi (tumpukan `try`/pesan error,
+  kedalaman panggilan dan nilai `return`, sumber node parser, folder import
+  aktif, error `http`/`shell`) sekarang thread-local. Ini fondasi agar banyak
+  coroutine bisa bergantian tanpa saling merusak; belum ada fitur konkurensi
+  yang terlihat pengguna.
+- Build memakai `-std=c11`, dan literal angka di luar int 32-bit sekarang
+  menghasilkan error yang jelas; `-2147483648` tetap didukung.- HTTP header names and values are checked for CR/LF injection.
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
 - Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.

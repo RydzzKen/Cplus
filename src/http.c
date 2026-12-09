@@ -1,5 +1,6 @@
 #include "http.h"
 #include "error.h"
+#include "context.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,8 +10,8 @@
 #define HTTP_TIMEOUT    30L                   /* detik, total per request */
 #define HTTP_CONNECT_TO 10L                   /* detik, untuk menyambung */
 
-static int  g_status = 0;
-static char g_error[256] = "";
+static CP_TLS int  g_status = 0;
+static CP_TLS char g_error[256] = "";
 
 static int fn_is(const char *fn, int fnlen, const char *s) {
     return fnlen == (int)strlen(s) && strncmp(fn, s, fnlen) == 0;
