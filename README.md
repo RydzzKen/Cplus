@@ -1,13 +1,14 @@
 # C+
 
-[![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/USERNAME/cplus/actions/workflows/ci.yml)
-![Language: C99](https://img.shields.io/badge/language-C99-blue.svg)
-![Version: 0.3](https://img.shields.io/badge/version-0.3-orange.svg)
+[![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
+![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
+![Version: 0.4](https://img.shields.io/badge/version-0.4-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
-![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
 Bahasa pemrograman kecil yang diinterpretasi, ditulis dalam C dari nol: lexer, parser, dan evaluator
-berbasis AST, tanpa dependensi di luar standard library.
+berbasis AST. Runtime dasarnya memakai C11/POSIX; dukungan HTTP dan hash OpenSSL tersedia sebagai
+dependensi build opsional.
 
 ```
 fn fib(n) {
@@ -29,6 +30,9 @@ for i in range(10) {
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
+- **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
+- Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
+  evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
 - Pesan error dengan nama file, nomor baris, dan cuplikan kode
 - Installer/update satu langkah lewat `install.sh` (build dari source)
@@ -39,7 +43,9 @@ diagnostik sintaks, dan autocomplete.
 
 ## Memulai
 
-Butuh `gcc` (atau compiler C99 lain) dan `make`.
+Butuh `gcc` (atau compiler yang mendukung C11) dan `make`. `libcurl` dan OpenSSL
+opsional; tanpanya interpreter tetap bisa dibangun, tetapi fitur HTTP atau hash
+yang bergantung padanya tidak tersedia.
 
 ```sh
 git clone https://github.com/RydzzKen/Cplus.git
@@ -148,7 +154,8 @@ print("dia bilang \"halo\"\nbaris dua")
 
 Tipe nilai: **angka** (integer 32-bit), **float** (64-bit), **string**, **boolean** (`true`/`false`),
 **`nil`**, **array**, **dictionary**, dan **fungsi**.
-Nilai yang dianggap salah di kondisi: `false`, `nil`, `0`, dan `""`. Sisanya benar.
+Tipe nilai juga mencakup `task` untuk hasil pemanggilan async. Nilai yang dianggap salah di kondisi:
+`false`, `nil`, `0`, dan `""`. Sisanya benar.
 
 ### Array, dictionary, dan float
 
@@ -238,6 +245,32 @@ print(c())                  # 2
 Parameter terakhir dan seterusnya boleh memiliki nilai default, misalnya
 `fn sapa(nama, awalan = "Halo") { ... }`. Nilai default dihitung saat fungsi
 dipanggil; ekspresinya boleh memakai parameter sebelumnya.
+
+### Async / await
+
+```
+async fn ambil_nilai(n) {
+  return n * 2
+}
+
+let task = ambil_nilai(21)  # pemanggilan menjadwalkan fungsi dan menghasilkan task
+print(await task)           # 42
+
+let juga_task = spawn(fn(n) { return n + 1 }, 41)
+print(await juga_task)      # 42
+```
+
+`async fn` boleh bernama atau anonim (`async fn(n) { ... }`). Memanggilnya
+langsung menjadwalkan coroutine dan mengembalikan nilai bertipe `task`;
+`await` menunggu task lalu menghasilkan nilainya. Task dapat di-`await` lebih
+dari sekali. Jika fungsi async gagal dan error tidak ditangkap di dalamnya,
+error dilemparkan saat task di-`await`, sehingga dapat ditangani oleh
+`try/catch` pemanggil. `spawn(fn, arg, ...)` juga tersedia untuk menjadwalkan
+fungsi biasa. `await` atas nilai non-task mengembalikan nilai itu langsung;
+ini berguna untuk nilai dari API yang tetap sinkron. API `fs`, `shell`, dan `http` tetap mengembalikan
+hasil secara sinkron agar kode lama kompatibel; operasi blocking-nya dikerjakan
+worker sehingga coroutine lain dapat berjalan saat pemanggil menunggu.
+Contoh yang bisa langsung dijalankan: [`examples/async.cp`](examples/async.cp).
 
 ### try / catch
 
@@ -383,12 +416,13 @@ if argc() < 1 {
 | `input(prompt)` | baca satu baris; `nil` kalau input habis (Ctrl+D) |
 | `int(x)` | ubah ke angka; `nil` kalau tidak bisa |
 | `str(x)` | ubah ke string |
-| `type(x)` | nama tipe nilai: `string`, `number`, `float`, `array`, `dictionary`, dan lainnya |
+| `type(x)` | nama tipe nilai: `string`, `number`, `float`, `array`, `dictionary`, `function`, `task`, dan lainnya |
 | `len(s)` | panjang string |
 | `substr(s, mulai, jumlah)` | potongan string, indeks mulai dari 0 |
 | `push(array, nilai)` | tambah `nilai` di akhir array |
 | `keys(dictionary)` | array berisi nama-nama key |
 | `chr(n)` | satu byte `n` (1..255) sebagai string |
+| `spawn(fn, ...)` | jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
 | `argc()` | jumlah argumen skrip |
 | `arg(i)` | argumen ke-`i` (string) atau `nil` |
 
@@ -450,7 +484,10 @@ print(res.cookies)
 Jika server mengirim nama header yang sama beberapa kali, `res.headers` memakai nilai terakhir,
 sedangkan `res.headers_all` menyimpan semuanya. `print(res)` dan `"${res}"` menampilkan `res.text`.
 
-Status 404/500 dan sejenisnya **bukan** error: objeknya tetap dikembalikan, cek `res.ok` atau `res.status_code`.
+Pemanggilan HTTP tetap mengembalikan respons secara sinkron; I/O dijalankan di
+worker pool agar coroutine lain bisa berjalan selama request berlangsung.
+Status 404/500 dan sejenisnya **bukan** error: objeknya tetap dikembalikan, cek
+`res.ok` atau `res.status_code`.
 Yang menimbulkan error adalah gagal terhubung (DNS, timeout, koneksi ditolak, URL bukan http/https);
 tangkap dengan `try/catch`, kalau tidak skrip berhenti dengan pesan error.
 

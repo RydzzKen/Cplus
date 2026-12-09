@@ -61,6 +61,7 @@ struct Node {
     /* let: name + value; for-in: iterable expression (arrays) */
     const char *name;
     int name_len;
+    int is_async;        /* NODE_FUNC: call schedules a coroutine */
     Node *value;
 
     /* block / program: list of statements */

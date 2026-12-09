@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v0.3. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v0.4. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -84,6 +84,7 @@ print("Halo, ${nama}!")
 | Array | `[1, "dua", true]` |
 | Dictionary | `{"nama": "Ayu", "aktif": true}` |
 | Fungsi | `fn(x) { return x * 2 }` |
+| Task | `let t = async fn() { return 42 }()` |
 
 Kondisi memakai truthiness: `false`, `nil`, angka nol, string kosong, dan koleksi kosong dianggap
 salah; nilai lainnya dianggap benar. `and` dan `or` melakukan short-circuit dan mengembalikan salah
@@ -238,6 +239,11 @@ print(sapa("Ayu"), sapa("Budi", "Hai"))
 
 - Fungsi dibuat dengan `fn nama(parameter, ...) { ... }`; fungsi anonim juga dapat ditulis sebagai
   `fn(parameter, ...) { ... }`.
+- `async fn` (termasuk fungsi anonim `async fn(...) { ... }`) menjadwalkan coroutine saat dipanggil
+  dan mengembalikan `task`. Gunakan operator prefix `await task` untuk mengambil hasilnya; task dapat
+  di-`await` berulang. Error task yang tidak ditangkap dilempar saat `await` dan bisa ditangani dengan
+  `try/catch`. `spawn(fn, arg, ...)` menjadwalkan fungsi biasa. `await` atas nilai non-task langsung
+  mengembalikan nilai tersebut.
 - Parameter terakhir dan seterusnya boleh punya nilai default, misalnya `fn f(a, b = 2)`.
   Ekspresi default dihitung saat fungsi dipanggil dan dapat memakai parameter sebelumnya.
 - Jumlah argumen harus berada di antara jumlah parameter wajib dan jumlah seluruh parameter.
@@ -266,7 +272,8 @@ karena sintaks salah tidak dapat ditangkap. Error di dalam blok `catch` juga tid
 | `input()` / `input(prompt)` | Baca satu baris string; `nil` jika input berakhir |
 | `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
 | `str(x)` | Ubah nilai ke string |
-| `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, atau `module` |
+| `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, `task`, atau `module` |
+| `spawn(fn, ...)` | Jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
 | `len(x)` | Panjang string/array/dictionary |
 | `substr(s, mulai, jumlah)` | Ambil potongan string; indeks mulai dari 0 |
 | `push(array, nilai)` | Tambah `nilai` di akhir array |

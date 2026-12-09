@@ -281,8 +281,9 @@ static Node *parse_string_literal(Token *t) {
 }
 
 /* ---------- fungsi ---------- */
-static Node *parse_function(Parser *p, int line, int named) {
+static Node *parse_function(Parser *p, int line, int named, int is_async) {
     Node *n = new_node(NODE_FUNC, line);
+    n->is_async = is_async;
     if (named) {
         Token *nm = advance(p);
         n->name = nm->start;
@@ -401,7 +402,19 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_FUNC) {          /* fungsi anonim: fn(a) { ... } */
         advance(p);
-        return parse_function(p, t->line, 0);
+        return parse_function(p, t->line, 0, 0);
+    }
+    if (t->type == TOK_ASYNC) {         /* fungsi anonim: async fn(a) { ... } */
+        advance(p);
+        expect(p, TOK_FUNC, "'fn' after 'async'");
+        return parse_function(p, t->line, 0, 1);
+    }
+    if (t->type == TOK_AWAIT) {
+        advance(p);
+        Node *n = new_node(NODE_UNARY, t->line);
+        n->op = TOK_AWAIT;
+        n->operand = parse_postfix(p);
+        return n;
     }
     if (t->type == TOK_LPAREN) {
         advance(p);
@@ -707,9 +720,23 @@ static Node *parse_statement(Parser *p) {
         return n;
     }
 
+    if (t->type == TOK_ASYNC) {
+        if (p->tokens[p->pos + 1].type != TOK_FUNC) {
+            cp_report("Parse error line %d: 'async' must be followed by 'fn'\n",
+                      t->line);
+            cp_abort();
+        }
+        if (p->tokens[p->pos + 2].type == TOK_IDENT) {
+            advance(p); /* async */
+            advance(p); /* fn */
+            return parse_function(p, t->line, 1, 1);
+        }
+        return parse_expr(p);           /* anonymous async function expression */
+    }
+
     if (t->type == TOK_FUNC && p->tokens[p->pos + 1].type == TOK_IDENT) {
         advance(p);
-        return parse_function(p, t->line, 1);
+        return parse_function(p, t->line, 1, 0);
     }
 
     if (t->type == TOK_RETURN) {

@@ -3,7 +3,7 @@ PREFIX ?= /usr/local
 # C11 dibutuhkan untuk _Thread_local: state runtime per-eksekusi harus
 # terpisah antar coroutine/thread (lihat src/context.h).
 CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/sqlite.c src/error.c src/main.c
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/sqlite.c src/error.c src/main.c
 CORE_SRC = $(filter-out src/main.c,$(SRC))
 TARGET  = cplus
 LDLIBS += -pthread

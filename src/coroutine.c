@@ -19,6 +19,7 @@ enum {
     CO_NEW = 0,
     CO_READY,
     CO_RUNNING,
+    CO_WAITING,
     CO_DONE,
     CO_CANCELLED
 };
@@ -39,6 +40,7 @@ typedef struct CpCo {
     Value *args;
     int nargs;
     Value result;
+    char error[1024];
 
     struct CpCo *registry_next;
     struct CpCo *ready_next;
@@ -58,6 +60,7 @@ static int g_inited = 0;
 /* Coroutine pemilik thread ini (main thread ikut sebagai coroutine 0). */
 static CP_TLS CpCo *tls_co = NULL;
 static CP_TLS int tls_checkpoint_suppression = 0;
+static CP_TLS int tls_blocked = 0;
 static void ready_push(CpCo *co) {
     co->ready_next = NULL;
     if (g_ready_tail) g_ready_tail->ready_next = co;
@@ -114,6 +117,7 @@ void cp_co_init(void) {
     g_active = 0;
     tls_co = main_co;
     tls_checkpoint_suppression = 0;
+    tls_blocked = 0;
     g_shutdown = 0;
     g_inited = 1;
 }
@@ -160,6 +164,8 @@ static void *co_entry(void *arg) {
     pthread_mutex_unlock(&g_mu);
 
     /* Error tak tertangkap hanya membunuh coroutine ini, bukan proses. */
+    cp_try_reset();
+    cp_error_capture_unhandled(1);
     cp_error_arm(1);
     co->cancel = 0;
     if (setjmp(*cp_error_jmp()) == 0) {
@@ -169,8 +175,12 @@ static void *co_entry(void *arg) {
     } else {
         co->result = value_nil();
         co->failed = co->cancel ? 0 : 1;
+        const char *message = cp_last_error();
+        snprintf(co->error, sizeof(co->error), "%s",
+                 message[0] ? message : "uncaught error in async task");
         eval_reset();
     }
+    cp_error_capture_unhandled(0);
     cp_error_arm(0);
 
     co_entry_cleanup(co);
@@ -308,14 +318,56 @@ void cp_co_checkpoint_resume(void) {
     if (tls_checkpoint_suppression > 0) tls_checkpoint_suppression--;
 }
 
-Value cp_co_await(int id) {
+void cp_co_block_begin(void) {
     CpCo *self = tls_co;
-    if (!self) return value_nil();
+    tls_blocked = 0;
+    if (!self) return;
+    pthread_mutex_lock(&g_mu);
+    if (g_current == self && self->state == CO_RUNNING) {
+        self->state = CO_WAITING;
+        g_current = NULL;
+        pick_next_locked();
+        tls_blocked = 1;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+void cp_co_block_end(void) {
+    CpCo *self = tls_co;
+    if (!self || !tls_blocked) return;
+    pthread_mutex_lock(&g_mu);
+    if (self->state == CO_WAITING) {
+        self->state = CO_READY;
+        ready_push(self);
+        if (!g_current) pick_next_locked();
+        while (g_current != self && !g_shutdown)
+            pthread_cond_wait(&self->cv, &g_mu);
+        if (!g_shutdown || g_current == self) self->state = CO_RUNNING;
+    }
+    tls_blocked = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cp_co_await_checked(int id, Value *result,
+                        char *error, size_t error_size) {
+    if (result) *result = value_nil();
+    if (error && error_size) error[0] = '\0';
+    if (!result) return CP_CO_AWAIT_ERROR;
+    CpCo *self = tls_co;
+    if (!self) {
+        if (error && error_size)
+            snprintf(error, error_size, "await requires an active scheduler");
+        return CP_CO_AWAIT_ERROR;
+    }
     pthread_mutex_lock(&g_mu);
     CpCo *target = co_find_locked(id);
     pthread_mutex_unlock(&g_mu);
 
-    if (!target || target == self) return value_nil();
+    if (!target || target == self) {
+        if (error && error_size)
+            snprintf(error, error_size, "invalid task or task awaited itself");
+        return CP_CO_AWAIT_ERROR;
+    }
 
     for (;;) {
         pthread_mutex_lock(&g_mu);
@@ -326,22 +378,37 @@ Value cp_co_await(int id) {
         cp_co_yield();
     }
 
-    Value r = value_nil();
     pthread_t join_thread;
     int do_join = 0;
+    int status = CP_CO_AWAIT_DONE;
     pthread_mutex_lock(&g_mu);
     if (target->done) {
-        r = target->result;          /* kepemilikan pindah ke pemanggil */
-        target->result = value_nil();
+        if (target->failed) {
+            status = CP_CO_AWAIT_FAILED;
+            if (error && error_size)
+                snprintf(error, error_size, "%s", target->error);
+        } else {
+            *result = value_copy(target->result);
+        }
         if (target->thread_valid && !target->joined) {
             target->joined = 1;
             join_thread = target->thread;
             do_join = 1;
         }
+    } else {
+        status = CP_CO_AWAIT_ERROR;
+        if (error && error_size)
+            snprintf(error, error_size, "task stopped before completing");
     }
     pthread_mutex_unlock(&g_mu);
     if (do_join) pthread_join(join_thread, NULL);
-    return r;
+    return status;
+}
+
+Value cp_co_await(int id) {
+    Value result = value_nil();
+    (void)cp_co_await_checked(id, &result, NULL, 0);
+    return result;
 }
 
 const char *cp_co_status(int id) {
@@ -355,6 +422,7 @@ const char *cp_co_status(int id) {
             case CO_NEW:       s = "new"; break;
             case CO_READY:     s = "ready"; break;
             case CO_RUNNING:   s = "running"; break;
+            case CO_WAITING:   s = "waiting"; break;
             case CO_DONE:      s = "done"; break;
             case CO_CANCELLED: s = "cancelled"; break;
             default:           s = "unknown"; break;

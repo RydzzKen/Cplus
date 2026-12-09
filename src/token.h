@@ -24,6 +24,8 @@ typedef enum {
     TOK_IN,         /* in         */
     TOK_ELSE,       /* else       */
     TOK_FUNC,       /* fn         */
+    TOK_ASYNC,      /* async      */
+    TOK_AWAIT,      /* await      */
     TOK_RETURN,     /* return     */
     TOK_IMPORT,     /* import     */
     TOK_TRY,        /* try        */

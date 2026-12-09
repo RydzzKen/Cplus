@@ -2,8 +2,18 @@
 
 ## [Unreleased]
 
+## [0.4] - 2026-12-09
+
 ### Added
 
+- Public coroutine syntax: `async fn`, prefix `await`, the `task` value type,
+  and `spawn(fn, ...)` for scheduling ordinary functions.
+- Async task errors are rethrown when awaited and can be handled with
+  `try/catch`; task results may be awaited repeatedly.
+- A bounded worker pool for blocking `fs.*`, `shell.run`/`exec`/`which`, and
+  HTTP operations. Workers exchange bytes only and never access `Value`/`Env`.
+- Per-operation worker timeout, cancellation, queued deadlines, and pool
+  shutdown/re-initialization.
 - `http` custom headers via an optional `options` dictionary on `get`, `post`, and `post_json`.
 - `http.request(method, url [, options])` for arbitrary HTTP methods.
 - Per-request `timeout`, `connect_timeout`, `max_redirects`, `follow_redirects`, `proxy`, and
@@ -22,9 +32,9 @@
 - `make leaks` plus `tests/leaks.cp`/`tests/lsan.supp`: LeakSanitizer checks
   that Env, Value, string, and collection allocations return to zero; only the
   program/module AST and its retained source buffers may live for the process.
-- Fondasi coroutine B5 (internal): thread-per-coroutine dengan stack sendiri,
-  run token eksklusif, dan scheduler checkpoint pada batas statement. API
-  `spawn`/`await` masih internal; sintaks bahasa menunggu batch B7.
+- Fondasi coroutine: thread-per-coroutine dengan stack sendiri, run token
+  eksklusif, dan scheduler checkpoint pada batas statement; kini diekspos lewat
+  sintaks `async`/`await` dan builtin `spawn`.
 - `make tsan` kini menjalankan harness scheduler 1.000 coroutine, termasuk
   round-robin, nested await, isolasi error, dan pengembalian Value.
 - Modul bawaan `crypto`: encoding/decoding Base64, Base64URL, hex, URL,
@@ -32,7 +42,7 @@
 - `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP
   jika `libcrypto` tersedia saat build; build tanpa OpenSSL tetap didukung.
 - String runtime sekarang menyimpan panjang byte eksplisit, sehingga data biner
-  (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `net.write`, dan JSON.
+  (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `http`, `net.write`, dan JSON.
 - Target `make asan`, `make ubsan`, dan `make tsan` plus job CI sanitizer, sebagai
   jaring pengaman sebelum refactor konkurensi.
 - `tests/stress.cp`: beban alokasi deterministik (collection, closure, dict,
@@ -42,14 +52,13 @@
 
 - State runtime yang berubah selama evaluasi (tumpukan `try`/pesan error,
   kedalaman panggilan dan nilai `return`, sumber node parser, folder import
-  aktif, error `http`/`shell`) sekarang thread-local. Ini fondasi agar banyak
-  coroutine bisa bergantian tanpa saling merusak; belum ada fitur konkurensi
-  yang terlihat pengguna.
+  aktif, error `http`/`shell`) terisolasi per coroutine. Evaluator tetap hanya
+  menjalankan satu coroutine pada satu waktu, tanpa evaluator mutex.
 - Build memakai `-std=c11`, dan literal angka di luar int 32-bit sekarang
   menghasilkan error yang jelas; `-2147483648` tetap didukung.
 - `Env` sekarang memakai reference count; closure/modul menambah referensi dan
   `let` ulang tidak lagi mempertahankan scope lama. `value_clone_deep()`
-  tersedia untuk batas konteks (dipakai thread pool di batch berikutnya).
+  dipakai untuk menyalin hasil di batas konteks worker.
 - Dua kebocoran nyata di evaluator diperbaiki: `objek.member` dan pemanggilan
   `objek.method()` tidak lagi menahan satu referensi ke objek sementara, dan
   siklus env↔closure (`let f = fn() {...}` di dalam scope) diputus saat scope

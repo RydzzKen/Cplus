@@ -39,6 +39,12 @@ Value value_func(struct Node *fn, struct Env *closure) {
     return x;
 }
 
+Value value_task(int id) {
+    Value x = base(VAL_TASK);
+    x.ival = id;
+    return x;
+}
+
 Value value_module(struct Env *env) {
     Value x = base(VAL_MODULE);
     x.env = env;
@@ -195,6 +201,7 @@ void value_print(Value v) {
         case VAL_BOOL:   printf(v.ival ? "true" : "false"); break;
         case VAL_STRING: if (v.sval) fwrite(v.sval, 1, (size_t)v.slen, stdout); break;
         case VAL_FUNC:   printf("<fn>"); break;
+        case VAL_TASK:   printf("<task>"); break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
             if (rt) fwrite(rt, 1, (size_t)value_response_text_length(v), stdout);

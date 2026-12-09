@@ -2,6 +2,9 @@
 #define CPLUS_HTTP_H
 
 #include "env.h"
+#include "worker_pool.h"
+
+#include <stddef.h>
 
 /* Modul bawaan `http` (ditulis dalam C, bukan file .cp).
  *   http.get(url [, options])           -> objek respons
@@ -35,5 +38,12 @@
  * Dipanggil evaluator dengan argumen yang sudah dihitung; nilai di args
  * tetap milik pemanggil (jangan di-free di sini). */
 Value http_call(int line, const char *fn, int fnlen, Value *args, int argc);
+
+/* Worker-only HTTP path. Input/output are byte buffers; this function must
+ * never construct Values, touch Env, or report interpreter errors. */
+void http_worker_request(CPWorkerJob *job,
+                         const unsigned char *url, size_t url_len,
+                         const unsigned char *config, size_t config_len,
+                         CPWorkerResult *result);
 
 #endif

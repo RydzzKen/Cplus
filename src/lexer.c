@@ -124,6 +124,8 @@ Token lexer_next(Lexer *lx) {
             KW("for", TOK_FOR);
             KW("in", TOK_IN);
             KW("fn", TOK_FUNC);
+            KW("async", TOK_ASYNC);
+            KW("await", TOK_AWAIT);
             KW("import", TOK_IMPORT);
             KW("return", TOK_RETURN);
             KW("try", TOK_TRY);

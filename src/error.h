@@ -49,5 +49,8 @@ void cp_cleanup_thread_cleanup(void);
  *   if (setjmp(*cp_error_jmp()) != 0) { ...pulihkan state... }  */
 jmp_buf *cp_error_jmp(void);
 void     cp_error_arm(int on);
+/* Capture uncaught reports in this thread instead of printing immediately.
+ * Coroutine entry points use this to surface failures when their Task is awaited. */
+void     cp_error_capture_unhandled(int on);
 
 #endif

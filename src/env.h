@@ -11,6 +11,7 @@ typedef enum {
     VAL_STRING,
     VAL_BOOL,
     VAL_FUNC,
+    VAL_TASK,
     VAL_MODULE,
     VAL_ARRAY,
     VAL_DICT
@@ -37,6 +38,7 @@ Value value_bool(int v);
 Value value_string(const char *s, int len);
 Value value_nil(void);
 Value value_func(struct Node *fn, struct Env *closure);
+Value value_task(int id);
 Value value_module(struct Env *env);
 Value value_collection(ValueType type);
 void value_array_push(Value *array, Value v);

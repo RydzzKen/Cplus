@@ -36,11 +36,7 @@ static Value builtin_print(Node *call, Env *env);
 static Value builtin_push(Node *call, Env *env);
 static Value builtin_keys(Node *call, Env *env);
 static Value builtin_chr(Node *call, Env *env);
-#ifdef CPLUS_TESTING
-static Value builtin_test_spawn(Node *call, Env *env);
-static Value builtin_test_await(Node *call, Env *env);
-static Value builtin_test_task_status(Node *call, Env *env);
-#endif
+static Value builtin_spawn(Node *call, Env *env);
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -98,6 +94,7 @@ static char *to_text(Value v, int *out_len) {
         case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
         case VAL_STRING: t = v.sval ? v.sval : ""; len = v.slen; break;
         case VAL_FUNC:   t = "<fn>"; break;
+        case VAL_TASK:   t = "<task>"; break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
             t = rt ? rt : "<module>";
@@ -131,6 +128,7 @@ static int values_equal(Value a, Value b) {
         case VAL_FLOAT:  return a.fval == b.fval;
         case VAL_STRING: return a.slen == b.slen && memcmp(a.sval, b.sval, (size_t)a.slen) == 0;
         case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
+        case VAL_TASK:   return a.ival == b.ival;
         case VAL_MODULE: return a.env == b.env;
         case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
     }
@@ -146,6 +144,7 @@ static const char *value_type_name(Value v) {
         case VAL_STRING: return "string";
         case VAL_BOOL:   return "boolean";
         case VAL_FUNC:   return "function";
+        case VAL_TASK:   return "task";
         case VAL_MODULE: return "module";
         case VAL_ARRAY:  return "array";
         case VAL_DICT:   return "dictionary";
@@ -259,19 +258,59 @@ static Value eval_interp(Node *n, Env *env) {
     return out;
 }
 
+static int function_required_args(Node *fn) {
+    int required = fn->arg_count;
+    while (required > 0 && fn->args[required - 1]->value) required--;
+    return required;
+}
+
+static int function_arity_valid(Node *fn, int nargs, int line) {
+    int required = function_required_args(fn);
+    if (nargs >= required && nargs <= fn->arg_count) return 1;
+    if (required == fn->arg_count) {
+        cp_report("Error line %d: function expects %d argument(s), got %d\n",
+                  line, fn->arg_count, nargs);
+    } else {
+        cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
+                  line, required, fn->arg_count, nargs);
+    }
+    return 0;
+}
+
+static Value spawn_function_call(Value fn, Node **arg_nodes, int nargs,
+                                 Env *env, int line) {
+    cp_cleanup_push(cleanup_value_free, &fn);
+    if (!function_arity_valid(fn.fn, nargs, line)) cp_abort();
+
+    Value *args = nargs ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
+    if (nargs && !args) {
+        cp_report("Error line %d: out of memory preparing async call\n", line);
+        cp_abort();
+    }
+    ValueArgsCleanup cleanup = { .values = args, .count = 0 };
+    cp_cleanup_push(cleanup_value_args, &cleanup);
+    for (int i = 0; i < nargs; i++) {
+        args[i] = eval_expr(arg_nodes[i], env);
+        cleanup.count++;
+    }
+
+    int id = cp_co_spawn(fn, args, nargs); /* mengambil alih fn dan args */
+    fn = value_nil();
+    cleanup.values = NULL;
+    cleanup.count = 0;
+    cp_cleanup_pop(0);
+    cp_cleanup_pop(0);
+    if (id < 0) {
+        cp_report("Error line %d: could not create async task\n", line);
+        cp_abort();
+    }
+    return value_task(id);
+}
+
 /* panggil fungsi buatan user */
 static Value call_function(Node *call, Value f, Env *env) {
     Node *fn = f.fn;
-    int required = fn->arg_count;
-    while (required > 0 && fn->args[required - 1]->value) required--;
-    if (call->arg_count < required || call->arg_count > fn->arg_count) {
-        if (required == fn->arg_count) {
-            cp_report("Error line %d: function expects %d argument(s), got %d\n",
-                    call->line, fn->arg_count, call->arg_count);
-        } else {
-            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
-                    call->line, required, fn->arg_count, call->arg_count);
-        }
+    if (!function_arity_valid(fn, call->arg_count, call->line)) {
         value_free(f);
         cp_abort();
     }
@@ -319,18 +358,7 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
         cp_abort();
     }
     Node *fn = fn_value.fn;
-    int required = fn->arg_count;
-    while (required > 0 && fn->args[required - 1]->value) required--;
-    if (nargs < required || nargs > fn->arg_count) {
-        if (required == fn->arg_count) {
-            cp_report("Error line %d: function expects %d argument(s), got %d\n",
-                      line, fn->arg_count, nargs);
-        } else {
-            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
-                      line, required, fn->arg_count, nargs);
-        }
-        cp_abort();
-    }
+    if (!function_arity_valid(fn, nargs, line)) cp_abort();
     if (g_depth >= MAX_DEPTH) {
         cp_report("Error line %d: recursion too deep (max %d)\n", line, MAX_DEPTH);
         cp_abort();
@@ -576,10 +604,7 @@ static Value builtin_chr(Node *call, Env *env) {
     return value_string(buf, 1);
 }
 
-#ifdef CPLUS_TESTING
-/* These builtins exist only in the coroutine harness binary. B5 deliberately
- * keeps the language surface private until the async/await syntax batch. */
-static Value builtin_test_spawn(Node *call, Env *env) {
+static Value builtin_spawn(Node *call, Env *env) {
     if (call->arg_count < 1) {
         cp_report("Error line %d: spawn() requires a function\n", call->line);
         cp_abort();
@@ -592,54 +617,9 @@ static Value builtin_test_spawn(Node *call, Env *env) {
                   call->line, got);
         cp_abort();
     }
-    int nargs = call->arg_count - 1;
-    Value *args = malloc(sizeof(Value) * (size_t)(nargs ? nargs : 1));
-    if (!args) {
-        value_free(fn);
-        cp_report("Error line %d: spawn() out of memory\n", call->line);
-        cp_abort();
-    }
-    for (int i = 0; i < nargs; i++)
-        args[i] = eval_expr(call->args[i + 1], env);
-    int id = cp_co_spawn(fn, args, nargs);
-    if (id < 0) {
-        cp_report("Error line %d: spawn() could not create coroutine\n", call->line);
-        cp_abort();
-    }
-    return value_number(id);
+    return spawn_function_call(fn, call->args + 1, call->arg_count - 1,
+                               env, call->line);
 }
-
-static Value builtin_test_await(Node *call, Env *env) {
-    need_args(call, "await", 1);
-    Value id = eval_expr(call->args[0], env);
-    if (id.type != VAL_NUMBER || id.ival < 1) {
-        const char *got = value_type_name(id);
-        value_free(id);
-        cp_report("Error line %d: await() requires a coroutine handle number, got %s\n",
-                  call->line, got);
-        cp_abort();
-    }
-    Value result = cp_co_await(id.ival);
-    value_free(id);
-    return result;
-}
-
-static Value builtin_test_task_status(Node *call, Env *env) {
-    need_args(call, "task_status", 1);
-    Value id = eval_expr(call->args[0], env);
-    if (id.type != VAL_NUMBER || id.ival < 1) {
-        const char *got = value_type_name(id);
-        value_free(id);
-        cp_report("Error line %d: task_status() requires a coroutine handle number, got %s\n",
-                  call->line, got);
-        cp_abort();
-    }
-    const char *status = cp_co_status(id.ival);
-    Value result = value_string(status, (int)strlen(status));
-    value_free(id);
-    return result;
-}
-#endif
 
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
 static Value member_of(Node *n, Value o) {
@@ -759,11 +739,7 @@ static Value eval_call(Node *n, Env *env) {
         if (name_is(id, "push")) return builtin_push(n, env);
         if (name_is(id, "keys")) return builtin_keys(n, env);
         if (name_is(id, "chr")) return builtin_chr(n, env);
-#ifdef CPLUS_TESTING
-        if (name_is(id, "spawn")) return builtin_test_spawn(n, env);
-        if (name_is(id, "await")) return builtin_test_await(n, env);
-        if (name_is(id, "task_status")) return builtin_test_task_status(n, env);
-#endif
+        if (name_is(id, "spawn")) return builtin_spawn(n, env);
     }
 
     Value f;
@@ -790,8 +766,28 @@ static Value eval_call(Node *n, Env *env) {
         value_free(f);
         cp_abort();
     }
-    Value result = call_function(n, f, env);
+    Value result = f.fn->is_async
+        ? spawn_function_call(f, n->args, n->arg_count, env, n->line)
+        : call_function(n, f, env);
     return result;
+}
+
+static CP_NOINLINE Value eval_await(Node *n, Env *env) {
+    Value v = eval_expr(n->operand, env);
+    if (v.type != VAL_TASK) return v;
+    int id = v.ival;
+    value_free(v);
+    Value result = value_nil();
+    char error[1024];
+    int status = cp_co_await_checked(id, &result, error, sizeof(error));
+    if (status == CP_CO_AWAIT_DONE) return result;
+    if (status == CP_CO_AWAIT_FAILED) {
+        cp_report("Error line %d: awaited task failed: %s\n", n->line, error);
+    } else {
+        cp_report("Error line %d: await failed: %s\n", n->line,
+                  error[0] ? error : "invalid task");
+    }
+    cp_abort();
 }
 
 static Value eval_expr(Node *n, Env *env) {
@@ -841,6 +837,7 @@ static Value eval_expr(Node *n, Env *env) {
             return d;
         }
         case NODE_UNARY: {
+            if (n->op == TOK_AWAIT) return eval_await(n, env);
             Value v = eval_expr(n->operand, env);
             if (n->op == TOK_NOT) return value_bool(!is_truthy(v));
             if (v.type != VAL_NUMBER && v.type != VAL_FLOAT) {

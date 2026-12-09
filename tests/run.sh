@@ -45,11 +45,11 @@ done
 echo "== flag interpreter"
 if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
 expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
-expect_eq "--version"  "C+ v0.3" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.3" "$("$CPLUS" -v)"
+expect_eq "--version"  "C+ v0.4" "$("$CPLUS" --version)"
+expect_eq "-v"         "C+ v0.4" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.3" "$("$CPLUS" --help | head -1)"
-expect_eq "warna prompt REPL" "C+ v0.3 - type 'exit' or press Ctrl+D to quit
+expect_eq "--help"     "C+ v0.4" "$("$CPLUS" --help | head -1)"
+expect_eq "warna prompt REPL" "C+ v0.4 - type 'exit' or press Ctrl+D to quit
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
@@ -110,6 +110,27 @@ print(b, d.x)')"
 expect_eq "operasi float" "0.3 true" "$("$CPLUS" -e 'print(0.1 + 0.2, 2.5 > 2)')"
 expect_eq "type()" "string number float boolean nil array dictionary" "$("$CPLUS" -e 'let config = {"PORT": "8080"}
 print(type(config["PORT"]), type(42), type(3.14), type(true), type(nil), type([1]), type({}))')"
+expect_eq "async fn / task / spawn / await" "task task 42 42 42 42" "$("$CPLUS" -e 'async fn double(n = 21) { return n * 2 }
+let first = double()
+let second = spawn(fn(n) { return n }, await first)
+let third = async fn(n) { return n + 1 }
+print(type(first), type(second), await second, await third(41), await first, await 42)')"
+expect_eq "async task can be awaited repeatedly" "[1] [1]" "$("$CPLUS" -e 'async fn payload() { return [1] }
+let task = payload()
+let first = await task
+let second = await task
+print(first, second)')"
+expect_eq "async error caught by try/catch" "true
+true" "$("$CPLUS" -e 'import "text"
+async fn broken() { return missing_async_value }
+let task = broken()
+try { await task } catch e { print(text.contains(e, "unknown variable")) }
+try { await task } catch e { print(text.contains(e, "unknown variable")) }')"
+expect_err "async error propagates from await" "awaited task failed" 1 \
+    "$CPLUS" -e 'async fn broken() { return missing_async_value }
+await broken()'
+expect_eq "async fn in REPL" "42" "$(printf 'async fn answer() { return 42 }\nlet task = answer()\nawait task\nexit\n' |
+    "$CPLUS" | sed -E 's/\x1B\[[0-9;]*m//g; s/c\+> //g' | grep '^42$')"
 expect_eq "else if"     "B"     "$("$CPLUS" -e 'let n = 85
 if n >= 90 { print("A") } else if n >= 80 { print("B") } else { print("C") }')"
 expect_eq "modulo"      "2"     "$("$CPLUS" -e 'print(17 % 5)')"
@@ -1119,7 +1140,9 @@ print(total, sum)' 2>&1)"
 if [ -n "${CPLUS_CO_TEST:-}" ]; then
     expect_eq "1000 coroutines / run token" "coroutines 1000 sockets 1000 done
 nested 41 recursion 1000 imports 992 done
-failed true failed detached 1" "$("$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
+failed true failed detached 1
+async error caught done
+pool fs shell http quick timeout cancel restart done" "$("$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
 fi
 
 echo

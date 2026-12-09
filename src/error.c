@@ -10,6 +10,7 @@
  * tidak boleh tercampur antar coroutine (lihat src/context.h). */
 static CP_TLS jmp_buf g_jmp;
 static CP_TLS int     g_armed = 0;
+static CP_TLS int     g_capture_unhandled = 0;
 
 #define MAX_TRY 256
 static CP_TLS jmp_buf *g_try[MAX_TRY];
@@ -29,6 +30,15 @@ static CP_TLS char g_msg[1024];
 static CP_TLS int  g_msg_len = 0;
 static CP_TLS char g_source_path[4096];
 static CP_TLS const char *g_source_text = NULL;
+
+static void message_append(const char *text) {
+    size_t n = strlen(text);
+    if (g_msg_len + (int)n >= (int)sizeof g_msg)
+        n = sizeof g_msg - 1 - (size_t)g_msg_len;
+    memcpy(g_msg + g_msg_len, text, n);
+    g_msg_len += (int)n;
+    g_msg[g_msg_len] = '\0';
+}
 
 void cp_error_source_set(const char *path, const char *text) {
     snprintf(g_source_path, sizeof g_source_path, "%s", path ? path : "");
@@ -67,6 +77,13 @@ static const char *source_line(const char *source, int line, int *length) {
 
 jmp_buf *cp_error_jmp(void) { return &g_jmp; }
 void cp_error_arm(int on)   { g_armed = on; }
+void cp_error_capture_unhandled(int on) {
+    g_capture_unhandled = on;
+    if (on) {
+        g_msg_len = 0;
+        g_msg[0] = '\0';
+    }
+}
 
 void cp_report(const char *fmt, ...) {
     char buf[1024];
@@ -85,17 +102,15 @@ void cp_report(const char *fmt, ...) {
                      buf, used && buf[used - 1] == '\n' ? "" : "\n",
                      g_source_path, line, line, shown, text,
                      source_len > shown ? " ..." : "");
-            fputs(full, stderr);
+            if (g_capture_unhandled) message_append(full);
+            else fputs(full, stderr);
         } else {
-            fputs(buf, stderr);
+            if (g_capture_unhandled) message_append(buf);
+            else fputs(buf, stderr);
         }
         return;
     }
-    size_t n = strlen(buf);          /* dalam try: tampung untuk blok catch */
-    if (g_msg_len + (int)n >= (int)sizeof g_msg) n = sizeof g_msg - 1 - g_msg_len;
-    memcpy(g_msg + g_msg_len, buf, n);
-    g_msg_len += (int)n;
-    g_msg[g_msg_len] = '\0';
+    message_append(buf);             /* dalam try: tampung untuk blok catch */
 }
 
 void cp_try_push(jmp_buf *jb) {

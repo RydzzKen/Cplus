@@ -8,9 +8,10 @@
 #include "package.h"
 #include "error.h"
 #include "coroutine.h"
+#include "async_io.h"
 #include <errno.h>
 
-#define CPLUS_VERSION "0.3"
+#define CPLUS_VERSION "0.4"
 
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)
@@ -115,6 +116,7 @@ static void repl(void) {
                     printf("\nbye!\n");
                     cp_error_arm(0);
                     cp_co_shutdown();
+                    cp_io_shutdown();
                     cp_cleanup_thread_cleanup();
                     env_force_free(env);
                     env_thread_cleanup();
@@ -128,6 +130,7 @@ static void repl(void) {
                 printf("bye!\n");
                 cp_error_arm(0);
                 cp_co_shutdown();
+                cp_io_shutdown();
                 cp_cleanup_thread_cleanup();
                 env_force_free(env);
                 env_thread_cleanup();
@@ -259,6 +262,7 @@ int main(int argc, char **argv) {
         Node *prog = parse(code);
         eval_program(prog, env);
         cp_co_shutdown();
+        cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         env_force_free(env);
         env_thread_cleanup();
@@ -275,6 +279,7 @@ int main(int argc, char **argv) {
         Node *prog = parse(src);
         eval_program(prog, env);
         cp_co_shutdown();
+        cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         env_force_free(env);
         env_thread_cleanup();

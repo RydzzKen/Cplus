@@ -1,17 +1,32 @@
 #include "http.h"
 #include "error.h"
 #include "context.h"
+#include "worker_pool.h"
+#include "async_io.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
+#include <pthread.h>
+#ifdef HAVE_CURL
+#include <curl/curl.h>
+#endif
 
 #define HTTP_MAX_BODY   (16 * 1024 * 1024)   /* batas ukuran respons */
 #define HTTP_TIMEOUT    30L                   /* detik, total per request */
 #define HTTP_CONNECT_TO 10L                   /* detik, untuk menyambung */
+#define HTTP_WORKER_MAGIC 0x43504854U
+#define HTTP_WORKER_MAX_CONFIG (70U * 1024U * 1024U)
 
 static CP_TLS int  g_status = 0;
 static CP_TLS char g_error[256] = "";
+#ifdef HAVE_CURL
+static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
+static CURLcode g_curl_init_status = CURLE_FAILED_INIT;
+static void curl_global_ensure(void);
+#endif
 
 static int fn_is(const char *fn, int fnlen, const char *s) {
     return fnlen == (int)strlen(s) && strncmp(fn, s, fnlen) == 0;
@@ -65,9 +80,28 @@ static int opt_bool(int line, const char *name, Value *v, const char *opt) {
 }
 
 #ifdef HAVE_CURL
-#include <curl/curl.h>
+typedef struct { unsigned char *buf; size_t len, cap; } RawBody;
 
-typedef struct { char *buf; size_t len, cap; } Body;
+typedef struct {
+    uint32_t magic;
+    uint32_t method_len;
+    uint32_t body_len;
+    uint32_t proxy_len;
+    uint32_t user_agent_len;
+    uint32_t header_count;
+    int64_t timeout_seconds;
+    int64_t connect_seconds;
+    int64_t max_redirects;
+    int32_t follow_redirects;
+    int32_t has_body;
+    int32_t has_proxy;
+} HTTPWorkerConfig;
+
+typedef struct {
+    unsigned char *data;
+    size_t len;
+    size_t cap;
+} HTTPWireBuffer;
 
 typedef struct ResponseHeaders {
     Value values;   /* nama header (huruf kecil) -> nilai terakhir */
@@ -168,24 +202,6 @@ static size_t on_header(char *line, size_t size, size_t nmemb, void *ud) {
     value_dict_set(&headers->values, key, (int)key_len, value);
     free(key);
     return len;
-}
-
-static size_t on_write(char *p, size_t size, size_t nmemb, void *ud) {
-    Body *b = ud;
-    size_t add = size * nmemb;
-    if (b->len + add > HTTP_MAX_BODY) return 0;   /* batalkan transfer */
-    if (b->len + add + 1 > b->cap) {
-        size_t cap = b->cap ? b->cap : 4096;
-        while (cap < b->len + add + 1) cap *= 2;
-        char *nb = realloc(b->buf, cap);
-        if (!nb) return 0;
-        b->buf = nb;
-        b->cap = cap;
-    }
-    memcpy(b->buf + b->len, p, add);
-    b->len += add;
-    b->buf[b->len] = '\0';
-    return add;
 }
 
 /* pencarian opsi; nilai non-dictionary dianggap tidak punya opsi */
@@ -311,6 +327,40 @@ static int build_headers(int line, const char *name, Value options, int as_json,
     return has_content_type;
 }
 
+static int http_wire_append(HTTPWireBuffer *buffer, const void *bytes, size_t len) {
+    if (len > HTTP_WORKER_MAX_CONFIG ||
+        buffer->len > HTTP_WORKER_MAX_CONFIG - len)
+        return 0;
+    if (buffer->len + len > buffer->cap) {
+        size_t cap = buffer->cap ? buffer->cap : 1024;
+        while (cap < buffer->len + len) {
+            if (cap > HTTP_WORKER_MAX_CONFIG / 2) {
+                cap = HTTP_WORKER_MAX_CONFIG;
+                break;
+            }
+            cap *= 2;
+        }
+        unsigned char *next = realloc(buffer->data, cap);
+        if (!next) return 0;
+        buffer->data = next;
+        buffer->cap = cap;
+    }
+    if (len) memcpy(buffer->data + buffer->len, bytes, len);
+    buffer->len += len;
+    return 1;
+}
+
+static int http_wire_string(HTTPWireBuffer *buffer, const char *text,
+                            size_t len, uint32_t *field_len) {
+    if (len > UINT32_MAX) return 0;
+    *field_len = (uint32_t)len;
+    return http_wire_append(buffer, text, len);
+}
+
+static int http_wire_u32(HTTPWireBuffer *buffer, uint32_t n) {
+    return http_wire_append(buffer, &n, sizeof(n));
+}
+
 /* method == NULL -> GET (atau POST kalau body != NULL). body == NULL -> tanpa body.
  * options boleh nil/dictionary berisi "headers", "timeout", "connect_timeout",
  * "max_redirects", "follow_redirects", "proxy", "user_agent".
@@ -318,23 +368,8 @@ static int build_headers(int line, const char *name, Value options, int as_json,
 static Value do_request(int line, const char *name, const char *method,
                         const char *url, const char *body, int body_len,
                         Value options, int as_json) {
-    static int inited = 0;
-    if (!inited) { curl_global_init(CURL_GLOBAL_DEFAULT); inited = 1; }
-
     g_status = 0;
     g_error[0] = '\0';
-
-    CURL *c = curl_easy_init();
-    if (!c) {
-        snprintf(g_error, sizeof g_error, "failed to initialise libcurl");
-        return value_nil();
-    }
-    Body body_buf = { NULL, 0, 0 };
-    ResponseHeaders headers;
-    headers_init(&headers);
-    char errbuf[CURL_ERROR_SIZE];
-    errbuf[0] = '\0';
-
     long timeout = HTTP_TIMEOUT;
     long connect_to = HTTP_CONNECT_TO;
     long max_redirs = 10;
@@ -364,55 +399,89 @@ static Value do_request(int line, const char *name, const char *method,
 
     struct curl_slist *hdrs = NULL;
     build_headers(line, name, options, as_json, &hdrs);
-
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_write);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &body_buf);
-    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
-    curl_easy_setopt(c, CURLOPT_HEADERDATA, &headers);
-    curl_easy_setopt(c, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
-    curl_easy_setopt(c, CURLOPT_MAXREDIRS, max_redirs);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, connect_to);
-    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, user_agent ? user_agent : "cplus-http/0.3");
-    if (proxy) curl_easy_setopt(c, CURLOPT_PROXY, proxy);
-    /* hanya http/https, tidak file://, ftp://, dst. (juga berlaku untuk redirect) */
-#if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
-#else
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-#endif
-    if (body) {
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body_len);
+    HTTPWorkerConfig config = {
+        .magic = HTTP_WORKER_MAGIC,
+        .timeout_seconds = timeout,
+        .connect_seconds = connect_to,
+        .max_redirects = max_redirs,
+        .follow_redirects = follow,
+        .has_body = body != NULL,
+        .has_proxy = proxy != NULL
+    };
+    HTTPWireBuffer wire = {0};
+    int wire_ok = http_wire_append(&wire, &config, sizeof(config)) &&
+                  http_wire_string(&wire, method ? method : "GET",
+                                   strlen(method ? method : "GET"),
+                                   &config.method_len) &&
+                  http_wire_string(&wire, body ? body : "",
+                                   body ? (size_t)body_len : 0,
+                                   &config.body_len) &&
+                  http_wire_string(&wire, proxy ? proxy : "",
+                                   proxy ? strlen(proxy) : 0,
+                                   &config.proxy_len) &&
+                  http_wire_string(&wire,
+                                   user_agent ? user_agent : "cplus-http/0.4",
+                                   strlen(user_agent ? user_agent : "cplus-http/0.4"),
+                                   &config.user_agent_len);
+    for (struct curl_slist *h = hdrs; wire_ok && h; h = h->next) {
+        size_t len = strlen(h->data);
+        if (len > UINT32_MAX ||
+            !http_wire_u32(&wire, (uint32_t)len) ||
+            !http_wire_append(&wire, h->data, len))
+            wire_ok = 0;
+        else
+            config.header_count++;
     }
-    if (method) {
-        if (strcmp(method, "HEAD") == 0)
-            curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
-        curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
-    }
-    if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
-
-    CURLcode rc = curl_easy_perform(c);
-    Value out = value_nil();
-    if (rc == CURLE_OK) {
-        long code = 0;
-        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-        g_status = (int)code;
-        out = make_response(g_status, body_buf.buf ? body_buf.buf : "",
-                            (int)body_buf.len, &headers);
-    } else {
-        const char *msg = errbuf[0] ? errbuf : curl_easy_strerror(rc);
-        if (rc == CURLE_WRITE_ERROR && body_buf.len + 1 >= HTTP_MAX_BODY)
-            msg = "response too large";
-        snprintf(g_error, sizeof g_error, "%s", msg);
-    }
-    free(body_buf.buf);
-    headers_free(&headers);
+    if (wire_ok) memcpy(wire.data, &config, sizeof(config));
     curl_slist_free_all(hdrs);
-    curl_easy_cleanup(c);
+    if (!wire_ok) {
+        free(wire.data);
+        snprintf(g_error, sizeof g_error, "request configuration is too large");
+        return value_nil();
+    }
+
+    int timeout_ms = timeout > 0 && timeout <= INT_MAX / 1000 ?
+                     (int)(timeout * 1000) : 0;
+    CPIORequest request = {
+        .operation = CP_IO_HTTP_REQUEST,
+        .a = url,
+        .a_len = strlen(url),
+        .b = wire.data,
+        .b_len = wire.len,
+        .operation_timeout_ms = timeout_ms
+    };
+    CPIOResult result;
+    int executed = cp_io_execute(&request, &result);
+    free(wire.data);
+    if (!executed) {
+        snprintf(g_error, sizeof g_error, "worker pool could not run request");
+        return value_nil();
+    }
+    if (result.status != CP_WORK_OK) {
+        snprintf(g_error, sizeof g_error, "%.*s",
+                 (int)sizeof(g_error) - 1,
+                 result.error[0] ? result.error : "request failed");
+        cp_io_result_clear(&result);
+        return value_nil();
+    }
+
+    g_status = result.code;
+    ResponseHeaders response_headers;
+    headers_init(&response_headers);
+    size_t pos = 0;
+    while (pos < result.aux_len) {
+        size_t end = pos;
+        while (end < result.aux_len && result.aux[end] != '\n') end++;
+        if (end < result.aux_len) end++;
+        (void)on_header((char *)result.aux + pos, 1, end - pos,
+                        &response_headers);
+        pos = end;
+    }
+    Value out = make_response(result.code,
+                              result.data ? (const char *)result.data : "",
+                              (int)result.data_len, &response_headers);
+    headers_free(&response_headers);
+    cp_io_result_clear(&result);
     return out;
 }
 #else  /* tanpa libcurl */
@@ -424,6 +493,276 @@ static Value do_request(int line, const char *name, const char *method,
     return value_nil();
 }
 #endif
+
+#ifdef HAVE_CURL
+static void curl_global_ensure(void) {
+    g_curl_init_status = curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static size_t raw_body_write(char *data, size_t size, size_t nmemb, void *ud) {
+    RawBody *body = ud;
+    size_t add = size * nmemb;
+    if (add > HTTP_MAX_BODY || body->len > HTTP_MAX_BODY - add) return 0;
+    if (body->len + add + 1 > body->cap) {
+        size_t cap = body->cap ? body->cap : 4096;
+        while (cap < body->len + add + 1) cap *= 2;
+        unsigned char *next = realloc(body->buf, cap);
+        if (!next) return 0;
+        body->buf = next;
+        body->cap = cap;
+    }
+    memcpy(body->buf + body->len, data, add);
+    body->len += add;
+    body->buf[body->len] = 0;
+    return add;
+}
+
+static size_t raw_header_write(char *data, size_t size, size_t nmemb, void *ud) {
+    RawBody *headers = ud;
+    size_t add = size * nmemb;
+    if (add > 64 * 1024 || headers->len > 64 * 1024 - add) return 0;
+    if (headers->len + add + 1 > headers->cap) {
+        size_t cap = headers->cap ? headers->cap : 1024;
+        while (cap < headers->len + add + 1) cap *= 2;
+        unsigned char *next = realloc(headers->buf, cap);
+        if (!next) return 0;
+        headers->buf = next;
+        headers->cap = cap;
+    }
+    memcpy(headers->buf + headers->len, data, add);
+    headers->len += add;
+    headers->buf[headers->len] = 0;
+    return add;
+}
+
+static int raw_progress(void *ud, curl_off_t dltotal, curl_off_t dlnow,
+                        curl_off_t ultotal, curl_off_t ulnow) {
+    (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+    return cp_worker_cancelled((CPWorkerJob *)ud) ? 1 : 0;
+}
+#endif
+
+void http_worker_request(CPWorkerJob *job,
+                         const unsigned char *url, size_t url_len,
+                         const unsigned char *config_bytes, size_t config_len,
+                         CPWorkerResult *result) {
+#ifndef HAVE_CURL
+    (void)job; (void)url; (void)url_len; (void)config_bytes; (void)config_len;
+    result->status = CP_WORK_ERROR;
+    snprintf(result->error, sizeof(result->error),
+             "this C+ was built without libcurl");
+#else
+    if (!url || !url_len || memchr(url, '\0', url_len) ||
+        !config_bytes || config_len < sizeof(HTTPWorkerConfig)) {
+        result->status = CP_WORK_ERROR;
+        snprintf(result->error, sizeof(result->error), "invalid HTTP request bytes");
+        return;
+    }
+    HTTPWorkerConfig config;
+    memcpy(&config, config_bytes, sizeof(config));
+    if (config.magic != HTTP_WORKER_MAGIC ||
+        config.timeout_seconds < 0 || config.connect_seconds < 0 ||
+        config.max_redirects < 0 || config.method_len == 0 ||
+        (size_t)config.method_len > config_len - sizeof(config)) {
+        result->status = CP_WORK_ERROR;
+        snprintf(result->error, sizeof(result->error), "invalid HTTP request config");
+        return;
+    }
+    const unsigned char *cursor = config_bytes + sizeof(config);
+    size_t remaining = config_len - sizeof(config);
+    const unsigned char *method_bytes = cursor;
+    cursor += config.method_len;
+    remaining -= config.method_len;
+    if ((size_t)config.body_len > remaining) goto bad_config;
+    const unsigned char *body_bytes = cursor;
+    cursor += config.body_len;
+    remaining -= config.body_len;
+    if ((size_t)config.proxy_len > remaining) goto bad_config;
+    const unsigned char *proxy_bytes = cursor;
+    cursor += config.proxy_len;
+    remaining -= config.proxy_len;
+    if ((size_t)config.user_agent_len > remaining) goto bad_config;
+    const unsigned char *agent_bytes = cursor;
+    cursor += config.user_agent_len;
+    remaining -= config.user_agent_len;
+    if (memchr(method_bytes, '\0', config.method_len) ||
+        (config.proxy_len && memchr(proxy_bytes, '\0', config.proxy_len)) ||
+        (config.user_agent_len &&
+         memchr(agent_bytes, '\0', config.user_agent_len)))
+        goto bad_config;
+
+    struct curl_slist *headers = NULL;
+    for (uint32_t i = 0; i < config.header_count; i++) {
+        if (remaining < sizeof(uint32_t)) {
+            curl_slist_free_all(headers);
+            goto bad_config;
+        }
+        uint32_t header_len;
+        memcpy(&header_len, cursor, sizeof(header_len));
+        cursor += sizeof(header_len);
+        remaining -= sizeof(header_len);
+        if (!header_len || header_len > remaining ||
+            memchr(cursor, '\0', header_len)) {
+            curl_slist_free_all(headers);
+            goto bad_config;
+        }
+        char *header = malloc((size_t)header_len + 1);
+        if (!header) {
+            curl_slist_free_all(headers);
+            result->status = CP_WORK_ERROR;
+            snprintf(result->error, sizeof(result->error), "out of memory");
+            return;
+        }
+        memcpy(header, cursor, header_len);
+        header[header_len] = '\0';
+        struct curl_slist *next = curl_slist_append(headers, header);
+        free(header);
+        if (!next) {
+            curl_slist_free_all(headers);
+            result->status = CP_WORK_ERROR;
+            snprintf(result->error, sizeof(result->error), "out of memory");
+            return;
+        }
+        headers = next;
+        cursor += header_len;
+        remaining -= header_len;
+    }
+    if (remaining != 0) {
+        curl_slist_free_all(headers);
+        goto bad_config;
+    }
+
+    char *url_c = malloc(url_len + 1);
+    char *method = malloc((size_t)config.method_len + 1);
+    char *proxy = config.has_proxy ? malloc((size_t)config.proxy_len + 1) : NULL;
+    char *agent = malloc((size_t)config.user_agent_len + 1);
+    if (!url_c || !method || (config.has_proxy && !proxy) || !agent) {
+        free(url_c); free(method); free(proxy); free(agent);
+        curl_slist_free_all(headers);
+        result->status = CP_WORK_ERROR;
+        snprintf(result->error, sizeof(result->error), "out of memory");
+        return;
+    }
+    memcpy(url_c, url, url_len); url_c[url_len] = '\0';
+    memcpy(method, method_bytes, config.method_len); method[config.method_len] = '\0';
+    if (proxy) {
+        if (config.proxy_len) memcpy(proxy, proxy_bytes, config.proxy_len);
+        proxy[config.proxy_len] = '\0';
+    }
+    memcpy(agent, agent_bytes, config.user_agent_len); agent[config.user_agent_len] = '\0';
+
+    pthread_once(&g_curl_once, curl_global_ensure);
+    if (g_curl_init_status != CURLE_OK) {
+        result->status = CP_WORK_ERROR;
+        snprintf(result->error, sizeof(result->error), "failed to initialise libcurl");
+        goto request_cleanup;
+    }
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        result->status = CP_WORK_ERROR;
+        snprintf(result->error, sizeof(result->error), "failed to initialise request");
+        goto request_cleanup;
+    }
+
+    RawBody body = {0}, raw_headers = {0};
+    char error_buffer[CURL_ERROR_SIZE] = "";
+    curl_easy_setopt(curl, CURLOPT_URL, url_c);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, raw_body_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, raw_header_write);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &raw_headers);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, config.follow_redirects ? 1L : 0L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, (long)config.max_redirects);
+    int timeout_is_ms = 0;
+    int connect_is_ms = 0;
+    long timeout_seconds = (long)config.timeout_seconds;
+    long connect_seconds = (long)config.connect_seconds;
+    long timeout_ms = 0;
+    long connect_ms = 0;
+    if (config.timeout_seconds > 0 &&
+        config.timeout_seconds <= INT_MAX / 1000) {
+        int remaining_ms = cp_worker_remaining_timeout_ms(job);
+        if (remaining_ms < 0) {
+            result->status = CP_WORK_ERROR;
+            snprintf(result->error, sizeof(result->error), "operation timed out");
+            curl_easy_cleanup(curl);
+            goto request_cleanup;
+        }
+        timeout_ms = (long)(config.timeout_seconds * 1000);
+        if (remaining_ms > 0 && remaining_ms < timeout_ms)
+            timeout_ms = remaining_ms;
+        connect_ms = config.connect_seconds > INT_MAX / 1000 ?
+                     INT_MAX : (long)(config.connect_seconds * 1000);
+        if (connect_ms > timeout_ms) connect_ms = timeout_ms;
+        timeout_is_ms = 1;
+        connect_is_ms = 1;
+    } else if (timeout_seconds > 0 &&
+               connect_seconds > timeout_seconds) {
+        connect_seconds = timeout_seconds;
+    }
+    if (timeout_is_ms)
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
+    else
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
+    if (connect_is_ms)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+    else
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_seconds);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, agent);
+    if (config.has_proxy) curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+#else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS,
+                     (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
+    if (config.has_body) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, (const char *)body_bytes);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)config.body_len);
+    }
+    if (strcmp(method, "HEAD") == 0)
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
+    if (headers) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, raw_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, job);
+
+    CURLcode rc = curl_easy_perform(curl);
+    if (cp_worker_cancelled(job)) {
+        result->status = CP_WORK_CANCELLED;
+    } else if (rc != CURLE_OK) {
+        result->status = CP_WORK_ERROR;
+        const char *message = error_buffer[0] ? error_buffer : curl_easy_strerror(rc);
+        if (rc == CURLE_WRITE_ERROR && body.len >= HTTP_MAX_BODY)
+            message = "response too large";
+        snprintf(result->error, sizeof(result->error), "%s", message);
+    } else {
+        long status_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
+        result->code = (int)status_code;
+        result->data = body.buf;
+        result->data_len = body.len;
+        result->aux = raw_headers.buf;
+        result->aux_len = raw_headers.len;
+        body.buf = raw_headers.buf = NULL;
+    }
+    free(body.buf);
+    free(raw_headers.buf);
+    curl_easy_cleanup(curl);
+
+request_cleanup:
+    free(url_c); free(method); free(proxy); free(agent);
+    curl_slist_free_all(headers);
+    return;
+
+bad_config:
+    result->status = CP_WORK_ERROR;
+    snprintf(result->error, sizeof(result->error), "invalid HTTP request config");
+#endif
+}
 
 /* method untuk http.request: huruf/angka/'-'/'_' saja, tidak boleh kosong */
 static void need_method(int line, const char *method) {

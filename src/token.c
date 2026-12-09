@@ -16,6 +16,8 @@ const char *token_type_name(TokenType type) {
         case TOK_FOR:     return "TOK_FOR";
         case TOK_IN:      return "TOK_IN";
         case TOK_FUNC:    return "TOK_FUNC";
+        case TOK_ASYNC:   return "TOK_ASYNC";
+        case TOK_AWAIT:   return "TOK_AWAIT";
         case TOK_RETURN:  return "TOK_RETURN";
         case TOK_IMPORT:  return "TOK_IMPORT";
         case TOK_DOT:     return "TOK_DOT";
