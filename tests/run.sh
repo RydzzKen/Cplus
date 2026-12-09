@@ -187,7 +187,7 @@ f(1, 2)'
 expect_err "modul tidak ada" "not found"               1 "$CPLUS" -e 'import "tidak_ada"'
 expect_err "step nol"        "step cannot be 0"        1 "$CPLUS" -e 'for i in range(0, 5, 0) { }'
 expect_err "for bukan array" "requires an array"       1 "$CPLUS" -e 'for i in 3 { }'
-expect_err "escape oktal NUL" "cannot contain NUL"     1 "$CPLUS" -e 'print("\000")'
+expect_err "escape oktal NUL" "source string literal" 1 "$CPLUS" -e 'print("\000")'
 expect_err "escape oktal terlalu besar" "at most \\377" 1 "$CPLUS" -e 'print("\400")'
 expect_err "string tak tertutup" "unclosed"            1 "$CPLUS" -e 'print("${1")'
 # batas int 32-bit: 2147483648 hanya sah sebagai magnitudo -2147483648
@@ -402,8 +402,8 @@ expect_err "tipe operator"        "got number and boolean"    1 "$CPLUS" -e 'pri
 expect_err "tipe len()"           "got number"                1 "$CPLUS" -e 'print(len(5))'
 expect_err "bukan fungsi"         "'x' is not a function"     1 "$CPLUS" -e 'let x = 1
 x()'
-expect_err "hex NUL ditolak"      "is not allowed in a string" 1 "$CPLUS" -e 'print("\x00")'
-expect_err "unicode NUL ditolak"  "is not allowed in a string" 1 "$CPLUS" -e 'print("\u0000")'
+expect_err "hex NUL literal ditolak"     "source string literal" 1 "$CPLUS" -e 'print("\x00")'
+expect_err "unicode NUL literal ditolak" "source string literal" 1 "$CPLUS" -e 'print("\u0000")'
 expect_err "surrogate tanpa pasangan" "must be followed by a low surrogate" 1 "$CPLUS" -e 'print("\uD800")'
 
 echo "== modul json"

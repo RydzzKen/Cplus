@@ -150,8 +150,9 @@ static Node *make_str_part(const char *start, int len, int line) {
                     digits++;
                 }
                 if (byte == 0) {
-                    cp_report("Parse error line %d: octal \\%03o is not allowed in a string "
-                              "(C+ strings cannot contain NUL)\n", line, byte);
+                    cp_report("Parse error line %d: octal \\%03o NUL escape is not allowed "
+                              "in a source string literal (runtime strings can contain NUL)\n",
+                              line, byte);
                     cp_abort();
                 }
                 if (byte > 255) {
@@ -175,8 +176,9 @@ static Node *make_str_part(const char *start, int len, int line) {
                     int byte = read_hex(start, i + 2, len, 2);
                     if (byte >= 0) {
                         if (byte == 0) {
-                            cp_report("Parse error line %d: \\x00 is not allowed in a string "
-                                      "(C+ strings cannot contain NUL)\n", line);
+                            cp_report("Parse error line %d: \\x00 is not allowed in a source "
+                                      "string literal (runtime strings can contain NUL)\n",
+                                      line);
                             cp_abort();
                         }
                         buf[o++] = (char)byte;
@@ -207,8 +209,9 @@ static Node *make_str_part(const char *start, int len, int line) {
                             cp_abort();
                         }
                         if (cp == 0) {
-                            cp_report("Parse error line %d: \\u0000 is not allowed in a string "
-                                      "(C+ strings cannot contain NUL)\n", line);
+                            cp_report("Parse error line %d: \\u0000 is not allowed in a source "
+                                      "string literal (runtime strings can contain NUL)\n",
+                                      line);
                             cp_abort();
                         }
                         append_utf8(buf, &o, (unsigned)cp);

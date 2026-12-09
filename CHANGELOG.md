@@ -41,8 +41,9 @@
   data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
 - `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP
   jika `libcrypto` tersedia saat build; build tanpa OpenSSL tetap didukung.
-- String runtime sekarang menyimpan panjang byte eksplisit, sehingga data biner
-  (termasuk byte NUL) bisa diproses oleh `crypto`, `fs`, `http`, `net.write`, dan JSON.
+- String runtime menyimpan panjang byte eksplisit, sehingga nilai biner (termasuk
+  byte NUL) dari `crypto`, `fs`, `http`, `net.write`, dan JSON dapat diproses.
+  Escape NUL tetap tidak diizinkan di source string literal.
 - Target `make asan`, `make ubsan`, dan `make tsan` plus job CI sanitizer, sebagai
   jaring pengaman sebelum refactor konkurensi.
 - `tests/stress.cp`: beban alokasi deterministik (collection, closure, dict,
