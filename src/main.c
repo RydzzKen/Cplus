@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
         Env *env = env_new(NULL);
         Node *prog = parse(code);
         eval_program(prog, env);
-        env_free(env);
+        env_force_free(env);
         return 0;
     }
 
@@ -262,7 +262,7 @@ int main(int argc, char **argv) {
         Env *env = env_new(NULL);
         Node *prog = parse(src);
         eval_program(prog, env);
-        env_free(env);
+        env_force_free(env);
         free(src);
         return 0;
     }

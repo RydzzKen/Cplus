@@ -832,6 +832,37 @@ print(len(r["read"]), r["read"][0] == s, len(r2["read"]), net.read(a, 10), len(t
 net.close(c)
 net.close(a)
 net.close(s)')"
+expect_eq "net: nonblocking accept/read + poll" "false
+true
+0 timeout
+true would_block
+1
+true would_block
+1 true none
+hi" "$("$CPLUS" -e 'import "net"
+let s = net.listen(0)
+let port = net.port(s)
+print(net.is_nonblock(s))
+print(net.set_nonblock(s))
+let p0 = net.poll([s], [], 10)
+print(len(p0["read"]), net.last_error())
+let a0 = net.accept(s)
+print(a0 == nil, net.last_error())
+let c = net.connect("127.0.0.1", port)
+let p1 = net.poll([s], [], 2000)
+print(len(p1["read"]))
+let a = net.accept(s)
+net.set_nonblock(c)
+let d0 = net.read(c, 16)
+print(d0 == nil, net.last_error())
+net.set_nonblock(c, 0)
+net.write(a, "hi")
+let p2 = net.poll([c], [], 2000)
+print(len(p2["read"]), p2["read"][0] == c, net.last_error())
+print(net.read(c, 16))
+net.close(c)
+net.close(a)
+net.close(s)')"
 
 echo "== modul harbor (external)"
 harbor_src=${CPLUS_HARBOR:-}
@@ -1057,6 +1088,34 @@ fi
 
 echo "== stress alokasi (B1)"
 expect_eq "stress alokasi" "ok 46500 610" "$("$CPLUS" tests/stress.cp 2>&1)"
+
+echo "== ownership & closure (B3)"
+expect_eq "member access dalam loop" "leaks 312500" "$("$CPLUS" tests/leaks.cp 2>&1)"
+expect_eq "member chain dari hasil index" "6 2" "$("$CPLUS" -e 'let d = {"a": [{"b": 6}, 2]}
+print(d["a"][0].b, d["a"][1])' 2>&1)"
+expect_eq "modul tetap hidup setelah scope import" "61 62" "$("$CPLUS" -e 'fn first() {
+  import "crypto"
+  return crypto.hex_encode("a")
+}
+let a = first()
+import "crypto"
+print(a, crypto.hex_encode("b"))' 2>&1)"
+expect_eq "closure lokal di loop" "5050 10" "$("$CPLUS" -e 'let total = 0
+let i = 0
+while i < 100 {
+  fn helper(n) { return n + 1 }
+  total = total + helper(i)
+  i = i + 1
+}
+let j = 0
+let sum = 0
+while j < 5 {
+  let a = []
+  push(a, fn() { return j })
+  sum = sum + a[0]()
+  j = j + 1
+}
+print(total, sum)' 2>&1)"
 
 echo
 echo "$pass lulus, $fail gagal"

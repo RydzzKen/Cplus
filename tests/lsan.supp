@@ -1,0 +1,11 @@
+# LeakSanitizer suppressions untuk Cplus.
+#
+# Satu-satunya alokasi yang sengaja hidup selama proses berjalan adalah AST
+# hasil parser. Node AST dipegang oleh Value function/closure dan modul, jadi
+# tidak bisa dibebaskan selama program masih bisa memanggil fungsi apa pun.
+# Semua sisa ini dibebaskan oleh OS saat proses keluar.
+#
+# Semua kebocoran di luar AST (Env, Value, string, collection, dsb.) TIDAK
+# disuppress: `make leaks` harus gagal jika ada satu saja.
+leak:parse
+leak:new_node

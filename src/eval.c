@@ -259,7 +259,7 @@ static Value call_function(Node *call, Value f, Env *env) {
         }
     }
     g_depth--;
-    env_free(scope);   /* tidak di-free kalau ada closure yang menangkapnya */
+    env_release(scope);   /* tidak di-free kalau ada closure yang menangkapnya */
     return result;
 }
 
@@ -589,8 +589,13 @@ static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
         Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
-        if (o.type == VAL_MODULE && o.env->native && strcmp(o.env->native, "response") != 0) return call_native(n, env, o.env->native);
+        if (o.type == VAL_MODULE && o.env->native && strcmp(o.env->native, "response") != 0) {
+            Value r = call_native(n, env, o.env->native);
+            value_free(o);
+            return r;
+        }
         f = member_of(n->left, o);
+        value_free(o);
     } else {
         f = eval_expr(n->left, env);
     }
@@ -603,7 +608,9 @@ static Value eval_call(Node *n, Env *env) {
                       n->line, value_type_name(f));
         cp_abort();
     }
-    return call_function(n, f, env);
+    Value result = call_function(n, f, env);
+    value_free(f);   /* callee bisa memegang referensi Env (closure) */
+    return result;
 }
 
 static Value eval_expr(Node *n, Env *env) {
@@ -624,7 +631,12 @@ static Value eval_expr(Node *n, Env *env) {
             }
             return value_copy(*v);
         }
-        case NODE_MEMBER: return member_of(n, eval_expr(n->left, env));
+        case NODE_MEMBER: {
+            Value o = eval_expr(n->left, env);
+            Value m = member_of(n, o);
+            value_free(o);   /* member_of mengembalikan salinan */
+            return m;
+        }
         case NODE_INDEX: return index_of(n, env);
         case NODE_ARRAY: {
             Value a = value_collection(VAL_ARRAY);
@@ -664,7 +676,6 @@ static Value eval_expr(Node *n, Env *env) {
         case NODE_BINARY: return eval_binary(n, env);
         case NODE_CALL:   return eval_call(n, env);
         case NODE_FUNC:   /* fungsi anonim / nilai fungsi */
-            env_capture(env);
             return value_func(n, env);
         default:
             cp_report("Eval error: unexpected node\n");
@@ -704,7 +715,7 @@ static int eval_block(Node *block, Env *env) {
     int sig = SIG_NONE;
     for (int i = 0; i < block->stmt_count && sig == SIG_NONE; i++)
         sig = eval_stmt(block->stmts[i], child);
-    env_free(child);
+    env_release(child);
     return sig;
 }
 
@@ -729,7 +740,7 @@ static CP_NOINLINE int eval_try(Node *n, Env *env) {
     Env *scope = env_new(env);
     env_define(scope, n->name, n->name_len, value_string(msg, (int)strlen(msg)));
     int sig = eval_block(n->else_branch, scope);
-    env_free(scope);
+    env_release(scope);
     return sig;
 }
 
@@ -756,7 +767,6 @@ static int eval_stmt(Node *n, Env *env) {
         case NODE_FUNC: {
             /* fn nama(...) { } -> daftarkan sebagai variabel */
             if (n->name) {
-                env_capture(env);
                 env_define(env, n->name, n->name_len, value_func(n, env));
             }
             return SIG_NONE;
@@ -801,7 +811,7 @@ static int eval_stmt(Node *n, Env *env) {
                     Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
                     env_define(iter, n->name, n->name_len, value_copy(*item));
                     int sig = eval_block(n->then_branch, iter);
-                    env_free(iter);
+                    env_release(iter);
                     if (sig == SIG_BREAK) break;
                     if (sig == SIG_RETURN) {
                         value_free(items);
@@ -838,7 +848,7 @@ static int eval_stmt(Node *n, Env *env) {
                 Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
                 env_define(iter, n->name, n->name_len, value_number((int)i));
                 int sig = eval_block(n->then_branch, iter);
-                env_free(iter);
+                env_release(iter);
                 if (sig == SIG_BREAK) break;
                 if (sig == SIG_RETURN) return sig;
                 /* SIG_CONTINUE: lanjut ke iterasi berikutnya */

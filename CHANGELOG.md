@@ -15,6 +15,13 @@
 - `datetime.format_utc(ts, fmt)` for formatting timestamps in UTC.
 - `net.select(read_fds, write_fds, timeout_ms)` for event-loop servers that serve
   multiple sockets without threads.
+- `net.poll(read_fds, write_fds, timeout_ms)` (uses `poll(2)`, no `FD_SETSIZE`
+  limit), `net.set_nonblock(fd [, on])`, `net.is_nonblock(fd)`, and
+  `net.last_error()` for non-blocking event loops. `net.accept`/`net.read`
+  return `nil` with `would_block` instead of aborting on a non-blocking fd.
+- `make leaks` plus `tests/leaks.cp`/`tests/lsan.supp`: LeakSanitizer checks
+  that Env, Value, string, and collection allocations return to zero; only the
+  program/module AST is allowed to live for the whole process.
 - Modul bawaan `crypto`: encoding/decoding Base64, Base64URL, hex, URL,
   data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
 - `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP
@@ -34,7 +41,15 @@
   coroutine bisa bergantian tanpa saling merusak; belum ada fitur konkurensi
   yang terlihat pengguna.
 - Build memakai `-std=c11`, dan literal angka di luar int 32-bit sekarang
-  menghasilkan error yang jelas; `-2147483648` tetap didukung.- HTTP header names and values are checked for CR/LF injection.
+  menghasilkan error yang jelas; `-2147483648` tetap didukung.
+- `Env` sekarang memakai reference count; closure/modul menambah referensi dan
+  `let` ulang tidak lagi mempertahankan scope lama. `value_clone_deep()`
+  tersedia untuk batas konteks (dipakai thread pool di batch berikutnya).
+- Dua kebocoran nyata di evaluator diperbaiki: `objek.member` dan pemanggilan
+  `objek.method()` tidak lagi menahan satu referensi ke objek sementara, dan
+  siklus env↔closure (`let f = fn() {...}` di dalam scope) diputus saat scope
+  selesai; env akar juga dibebaskan di akhir program.
+- HTTP header names and values are checked for CR/LF injection.
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
 - Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.

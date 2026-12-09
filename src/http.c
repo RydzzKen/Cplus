@@ -100,7 +100,6 @@ static void headers_free(ResponseHeaders *h) {
 static Value make_response(int code, const char *text, int len, ResponseHeaders *h) {
     Env *e = env_new(NULL);
     e->native = "response";
-    e->captured = 1;   /* hidup selama masih ada yang memegangnya */
     env_define(e, "status_code", 11, value_number(code));
     env_define(e, "text", 4, value_string(text, len));
     env_define(e, "ok", 2, value_bool(code >= 200 && code < 300));
@@ -110,7 +109,9 @@ static Value make_response(int code, const char *text, int len, ResponseHeaders 
     h->values = value_nil();   /* kepemilikan berpindah ke objek respons */
     h->all = value_nil();
     h->cookies = value_nil();
-    return value_module(e);
+    Value out = value_module(e);   /* out memegang referensi ke env */
+    env_release(e);                /* lepas referensi milik pembuat env */
+    return out;
 }
 
 static size_t on_header(char *line, size_t size, size_t nmemb, void *ud) {

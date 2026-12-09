@@ -659,17 +659,24 @@ net.close(server)
 |---|---|
 | `net.listen(port [, host])` | buat socket server; host default `127.0.0.1`, `"*"`/`"0.0.0.0"` untuk semua interface |
 | `net.connect(host, port)` | buka koneksi client |
-| `net.accept(server)` | terima satu koneksi (blocking) |
+| `net.accept(server)` | terima satu koneksi (blocking, atau `nil` + `would_block` pada fd non-blocking) |
 | `net.port(fd)` | port yang sedang dipakai |
-| `net.read(fd [, max])` | baca sampai `max` byte (default 4096); `nil` saat EOF/timeout/error |
-| `net.write(fd, data)` | tulis semua data; jumlah byte, atau `nil` kalau gagal |
+| `net.read(fd [, max])` | baca sampai `max` byte (default 4096); `nil` saat EOF/would-block/error |
+| `net.write(fd, data)` | tulis data; jumlah byte, atau `nil` kalau gagal |
 | `net.timeout(fd, ms)` | batas baca/tulis dalam milidetik; `0` = tanpa batas |
 | `net.close(fd)` | tutup socket |
 | `net.select(read_fds, write_fds, timeout_ms)` | tunggu fd siap; hasil `{"read": [...], "write": [...], "error": [...]}` |
+| `net.poll(read_fds, write_fds, timeout_ms)` | seperti `select`, memakai `poll(2)`: tanpa batas `FD_SETSIZE`, `timeout_ms` `-1` = tunggu terus |
+| `net.set_nonblock(fd [, on])` | set/lepas mode non-blocking; `on` default `1`, kembalikan status baru |
+| `net.is_nonblock(fd)` | `true` kalau fd sedang non-blocking |
+| `net.last_error()` | status operasi terakhir: `"none"`, `"would_block"`, `"timeout"`, `"closed"`, atau `"error"` |
 
-Socket diwakili nomor file descriptor (number). `accept` memblokir, tetapi `net.select` memungkinkan
-server event-loop melayani banyak koneksi tanpa thread. Tidak ada TLS, DNS selain IPv4, atau
-`fork`/thread di modul ini.
+Socket diwakili nomor file descriptor (number). `net.accept`/`net.read` bisa dibuat non-blocking:
+operasi yang tidak bisa langsung selesai mengembalikan `nil` dan menyetel `net.last_error()` menjadi
+`"would_block"`, sehingga event loop bisa memakai `net.poll` sebelum mencoba lagi. `net.write` pada
+fd non-blocking mengembalikan jumlah byte yang sudah terkirim (bisa kurang dari panjang data) dan
+menyetel `would_block`; panggil lagi dengan sisanya. Status ini thread-local, sama seperti state
+evaluasi lain. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread di modul ini.
 
 Untuk web server siap pakai (routing, query, JSON, header), pasang modul external `harbor` dari
 registry (`cplus install harbor`); dokumentasinya ada di

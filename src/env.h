@@ -48,6 +48,7 @@ Value *value_collection_at(Value v, int index);
 const char *value_collection_key(Value v, int index);
 int value_collection_key_length(Value v, int index);
 Value value_copy(Value v);
+Value value_clone_deep(Value v);   /* salinan dalam: string/array/dict mandiri */
 void  value_free(Value v);
 void  value_print(Value v);
 
@@ -63,13 +64,15 @@ struct Env {
     Value *values;
     int    count;
     int    cap;
-    int    captured;   /* 1 = dipakai closure/modul, jangan di-free */
+    int    refs;        /* pemilik: scope + setiap closure/modul yang memegangnya */
     const char *native; /* nama modul bawaan (mis. "http"), NULL untuk env biasa */
 };
 
 Env  *env_new(Env *parent);
-void  env_free(Env *e);
-void  env_capture(Env *e);   /* tandai env + semua parent agar tetap hidup */
+void  env_release(Env *e);   /* lepas satu referensi milik pemanggil */
+void  env_uncapture(Env *e); /* lepas referensi dari env_capture() (closure/modul) */
+void  env_force_free(Env *e);/* bebas paksa env akar (putus siklus env<->closure) */
+void  env_capture(Env *e);   /* tambah satu referensi ke env + seluruh parent */
 void  env_define(Env *e, const char *name, int len, Value v);
 Value *env_get(Env *e, const char *name, int len);
 Value *env_get_local(Env *e, const char *name, int len);  /* hanya scope ini */

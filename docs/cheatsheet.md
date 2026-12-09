@@ -407,8 +407,14 @@ net.close(server)
 - `net.select(read_fds, write_fds, timeout_ms)` menunggu fd siap dan mengembalikan dictionary
   `{"read": [...], "write": [...], "error": [...]}`. Gunakan ini untuk event loop banyak koneksi
   tanpa thread; `timeout_ms` `0` = langsung kembali, `nil` tidak berlaku.
-- Socket tetap blocking per operasi; tidak ada TLS. Jangan kirim byte `\x00` karena string C+
-  berhenti di NUL.
+- `net.poll(read_fds, write_fds, timeout_ms)` sama seperti `select` tetapi memakai `poll(2)`, jadi
+  tidak dibatasi `FD_SETSIZE`; `timeout_ms` `-1` menunggu terus.
+- `net.set_nonblock(fd [, on])` / `net.is_nonblock(fd)` mengatur mode non-blocking. Saat tidak ada
+  data, `net.accept`/`net.read` mengembalikan `nil` dan `net.last_error()` menjadi `"would_block"`;
+  `net.write` mengembalikan jumlah byte yang sudah terkirim. Nilai `net.last_error()` lain:
+  `"none"`, `"timeout"`, `"closed"`, `"error"`.
+- Socket default tetap blocking per operasi; tidak ada TLS. String C+ menyimpan panjang eksplisit,
+  jadi byte `\x00` aman dikirim lewat `net.write` dan dibaca lewat `net.read`.
 
 Untuk routing, query, JSON, dan header, pakai `harbor`:
 

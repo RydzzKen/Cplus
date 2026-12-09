@@ -1,4 +1,5 @@
 #include "env.h"
+#include "context.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -34,12 +35,14 @@ Value value_func(struct Node *fn, struct Env *closure) {
     Value x = base(VAL_FUNC);
     x.fn = fn;
     x.env = closure;
+    env_capture(closure);   /* closure menahan env + parent chain-nya */
     return x;
 }
 
 Value value_module(struct Env *env) {
     Value x = base(VAL_MODULE);
     x.env = env;
+    env_capture(env);   /* setiap Value modul memegang referensi ke env-nya */
     return x;
 }
 
@@ -115,7 +118,8 @@ int value_collection_key_length(Value v, int index) {
     return v.collection->key_lens[index];
 }
 
-/* String diduplikasi; array/dictionary berbagi storage dengan reference count. */
+/* String diduplikasi; array/dictionary berbagi storage dengan reference count.
+ * Function dan module memegang referensi ke Env-nya (lihat env_capture). */
 Value value_copy(Value v) {
     if (v.type == VAL_STRING && v.sval)
         return value_string(v.sval, v.slen);
@@ -123,11 +127,40 @@ Value value_copy(Value v) {
         v.collection->refs++;
         return v;
     }
+    if ((v.type == VAL_FUNC || v.type == VAL_MODULE) && v.env)
+        env_capture(v.env);
     return v;
+}
+
+/* Salinan dalam untuk batas konteks (mis. hasil dari thread pool di batch B6):
+ * string dan collection diduplikasi rekursif. Function dan module dibagi
+ * karena AST dan Env modul tidak boleh diduplikasi tanpa menyalin scope. */
+Value value_clone_deep(Value v) {
+    switch (v.type) {
+        case VAL_STRING:
+            return value_string(v.sval ? v.sval : "", v.slen);
+        case VAL_ARRAY: {
+            Value out = value_collection(VAL_ARRAY);
+            for (int i = 0; i < value_collection_length(v); i++)
+                value_array_push(&out, value_clone_deep(v.collection->items[i]));
+            return out;
+        }
+        case VAL_DICT: {
+            Value out = value_collection(VAL_DICT);
+            for (int i = 0; i < value_collection_length(v); i++)
+                value_dict_set(&out, v.collection->keys[i], v.collection->key_lens[i],
+                               value_clone_deep(v.collection->items[i]));
+            return out;
+        }
+        default:
+            return value_copy(v);
+    }
 }
 
 void value_free(Value v) {
     if (v.type == VAL_STRING && v.sval) free(v.sval);
+    if ((v.type == VAL_FUNC || v.type == VAL_MODULE) && v.env)
+        env_uncapture(v.env);
     if ((v.type == VAL_ARRAY || v.type == VAL_DICT) && v.collection &&
         --v.collection->refs == 0) {
         for (int i = 0; i < v.collection->count; i++) {
@@ -193,6 +226,7 @@ void value_print(Value v) {
 Env *env_new(Env *parent) {
     Env *e = calloc(1, sizeof(Env));
     e->parent = parent;
+    e->refs = 1;          /* dimiliki oleh scope yang membuatnya */
     e->cap = 8;
     e->names = malloc(sizeof(char*) * e->cap);
     e->values = malloc(sizeof(Value) * e->cap);
@@ -201,11 +235,26 @@ Env *env_new(Env *parent) {
 }
 
 void env_capture(Env *e) {
-    for (; e; e = e->parent) e->captured = 1;
+    for (; e; e = e->parent)
+        if (e->refs > 0) e->refs++;
 }
 
-void env_free(Env *e) {
-    if (e->captured) return;   /* masih dipakai closure/modul */
+/* Env yang refs-nya mencapai 0 ditunda pembebasannya sampai rantai pelepas
+ * terluar selesai: value_free() di dalamnya bisa melepas Env lain, dan
+ * pointer parent yang sedang diiterasi harus tetap valid. */
+static CP_TLS Env **g_grave = NULL;
+static CP_TLS int g_grave_n = 0, g_grave_cap = 0;
+static CP_TLS int g_release_depth = 0;
+
+static void env_grave_put(Env *e) {
+    if (g_grave_n >= g_grave_cap) {
+        g_grave_cap = g_grave_cap ? g_grave_cap * 2 : 8;
+        g_grave = realloc(g_grave, sizeof(Env*) * (size_t)g_grave_cap);
+    }
+    g_grave[g_grave_n++] = e;
+}
+
+static void env_destroy(Env *e) {
     for (int i = 0; i < e->count; i++) {
         free(e->names[i]);
         value_free(e->values[i]);
@@ -213,6 +262,89 @@ void env_free(Env *e) {
     free(e->names);
     free(e->values);
     free(e);
+}
+
+static void env_grave_flush(void) {
+    while (g_grave_n > 0) {
+        Env *e = g_grave[--g_grave_n];
+        env_destroy(e);
+    }
+}
+
+static void env_unref_one(Env *e) {
+    if (e->refs > 0 && --e->refs == 0) {
+        e->refs = -1;                /* sudah mati: jangan diturunkan lagi */
+        env_grave_put(e);
+    }
+}
+
+/* Hitung berapa referensi ke `target` yang berasal dari nilai yang dimiliki
+ * oleh env itu sendiri (langsung, atau lewat collection yang refs-nya 1).
+ * Dipakai untuk memutus siklus `let f = fn() {...}`: closure di dalam scope
+ * yang sama menahan scope, sehingga refcount tidak pernah nol. */
+static int value_refs_env(Value v, Env *target, int depth);
+
+static int collection_refs_env(Value v, Env *target, int depth) {
+    if (!v.collection || v.collection->refs != 1) return 0;  /* dibagi: bukan milik env ini */
+    if (depth > 16) return 0;                                /* jaga koleksi siklik */
+    int n = 0;
+    for (int i = 0; i < v.collection->count; i++)
+        n += value_refs_env(v.collection->items[i], target, depth + 1);
+    return n;
+}
+
+static int value_refs_env(Value v, Env *target, int depth) {
+    if (v.type == VAL_FUNC || v.type == VAL_MODULE) {
+        for (Env *cur = v.env; cur; cur = cur->parent)
+            if (cur == target) return 1;
+        return 0;
+    }
+    if (v.type == VAL_ARRAY || v.type == VAL_DICT)
+        return collection_refs_env(v, target, depth);
+    return 0;
+}
+
+static int env_self_refs(Env *e) {
+    int n = 0;
+    for (int i = 0; i < e->count; i++)
+        n += value_refs_env(e->values[i], e, 0);
+    return n;
+}
+
+/* Lepas satu referensi milik pemanggil (scope yang membuat env ini).
+ * Tidak menyentuh parent: env hanya menahan dirinya sendiri.
+ * Kalau setelah dilepas sisa referensi ternyata semuanya berasal dari nilai
+ * di dalam scope itu sendiri, siklus diputus dan env dibebaskan. */
+void env_release(Env *e) {
+    if (!e) return;
+    g_release_depth++;
+    env_unref_one(e);
+    if (e->refs > 0 && env_self_refs(e) == e->refs) {
+        e->refs = -1;
+        env_grave_put(e);
+    }
+    if (--g_release_depth == 0) env_grave_flush();
+}
+
+/* Lepas referensi yang ditambahkan env_capture(): satu per env di rantai,
+ * dipakai saat Value function/module dibebaskan. */
+void env_uncapture(Env *e) {
+    if (!e) return;
+    g_release_depth++;
+    for (Env *cur = e; cur; cur = cur->parent) env_unref_one(cur);
+    if (--g_release_depth == 0) env_grave_flush();
+}
+
+/* Bebaskan env akar di akhir program. Env akar membentuk siklus dengan
+ * closure-nya sendiri (env menyimpan fungsi, fungsi menahan env), jadi
+ * refcount tidak akan pernah mencapai nol. Tandai mati lebih dulu agar
+ * env_uncapture() dari nilai-nilai di dalamnya tidak menyentuh refcount,
+ * lalu bebaskan seluruh binding dan struct-nya. Hanya untuk env tanpa
+ * parent dan hanya saat program selesai. */
+void env_force_free(Env *e) {
+    if (!e) return;
+    e->refs = -1;
+    env_destroy(e);
 }
 
 void env_define(Env *e, const char *name, int len, Value v) {

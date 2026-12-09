@@ -15,6 +15,7 @@
  *   - module.c : folder file yang sedang dijalankan (import relatif)
  *   - http.c   : status dan pesan error permintaan terakhir
  *   - shell.c  : pesan error perintah terakhir
+ *   - net.c    : status operasi socket terakhir (net.last_error())
  *
  * Per-proses, hanya dibaca saat eksekusi berjalan (aman dibagi):
  *   - module.c : g_lib_dirs, g_user_modules, g_script_dir

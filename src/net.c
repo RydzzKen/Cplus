@@ -1,10 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 #include "net.h"
+#include "context.h"
 #include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -16,6 +19,37 @@
 #define NET_DEFAULT_READ 4096
 #define NET_MAX_READ     (1024 * 1024)
 #define NET_BACKLOG      16
+
+/* Status operasi net terakhir (thread-local, seperti state evaluasi lain).
+ * Nilai-nilai ini stabil untuk script; jangan diubah tanpa memperbarui
+ * net.last_error(). */
+enum {
+    NET_OK = 0,
+    NET_WOULD_BLOCK,
+    NET_TIMEOUT,
+    NET_CLOSED,
+    NET_ERROR
+};
+
+static CP_TLS int g_last_error = NET_OK;
+
+static void net_error_set(int code) {
+    g_last_error = code;
+}
+
+static const char *net_error_name(int code) {
+    switch (code) {
+        case NET_WOULD_BLOCK: return "would_block";
+        case NET_TIMEOUT:     return "timeout";
+        case NET_CLOSED:      return "closed";
+        case NET_ERROR:       return "error";
+        default:              return "none";
+    }
+}
+
+static int errno_is_would_block(int e) {
+    return e == EAGAIN || e == EWOULDBLOCK;
+}
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -172,14 +206,59 @@ static Value do_connect(int line, Value *args, int argc) {
 static Value do_accept(int line, Value *args, int argc) {
     need(line, "accept", argc, 1);
     int server = need_fd(line, "accept", args[0]);
+    net_error_set(NET_OK);
 
     for (;;) {
         int fd = accept(server, NULL, NULL);
         if (fd >= 0) return value_number(fd);
         if (errno == EINTR) continue;
+        if (errno_is_would_block(errno)) {
+            net_error_set(NET_WOULD_BLOCK);   /* fd non-blocking, belum ada koneksi */
+            return value_nil();
+        }
         cp_report("Error line %d: net.accept() failed: %s\n", line, strerror(errno));
         cp_abort();
     }
+}
+
+static Value do_set_nonblock(int line, Value *args, int argc) {
+    if (argc != 1 && argc != 2) {
+        cp_report("Error line %d: net.set_nonblock() requires 1 or 2 argument(s)\n", line);
+        cp_abort();
+    }
+    int fd = need_fd(line, "set_nonblock", args[0]);
+    int on = 1;
+    if (argc == 2) on = need_int(line, "set_nonblock", args[1], "on");
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        cp_report("Error line %d: net.set_nonblock() failed: %s\n", line, strerror(errno));
+        cp_abort();
+    }
+    int next = on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    if (fcntl(fd, F_SETFL, next) != 0) {
+        cp_report("Error line %d: net.set_nonblock() failed: %s\n", line, strerror(errno));
+        cp_abort();
+    }
+    return value_bool(next & O_NONBLOCK);
+}
+
+static Value do_is_nonblock(int line, Value *args, int argc) {
+    need(line, "is_nonblock", argc, 1);
+    int fd = need_fd(line, "is_nonblock", args[0]);
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        cp_report("Error line %d: net.is_nonblock() failed: %s\n", line, strerror(errno));
+        cp_abort();
+    }
+    return value_bool(flags & O_NONBLOCK);
+}
+
+static Value do_last_error(int line, Value *args, int argc) {
+    (void)args;
+    need(line, "last_error", argc, 0);
+    const char *name = net_error_name(g_last_error);
+    return value_string(name, (int)strlen(name));
 }
 
 static Value do_port(int line, Value *args, int argc) {
@@ -207,6 +286,7 @@ static Value do_read(int line, Value *args, int argc) {
         cp_report("Error line %d: net.read() max must be between 1 and %d\n", line, NET_MAX_READ);
         cp_abort();
     }
+    net_error_set(NET_OK);
 
     char *buf = malloc((size_t)max);
     if (!buf) {
@@ -218,9 +298,18 @@ static Value do_read(int line, Value *args, int argc) {
         n = recv(fd, buf, (size_t)max, 0);
     } while (n < 0 && errno == EINTR);
 
-    if (n <= 0) {   /* EOF, timeout, atau error: pemanggil menganggap koneksi selesai */
+    if (n == 0) {                 /* EOF: peer menutup koneksi */
+        net_error_set(NET_CLOSED);
         free(buf);
         return value_nil();
+    }
+    if (n < 0) {
+        if (errno_is_would_block(errno))
+            net_error_set(NET_WOULD_BLOCK);   /* fd non-blocking, belum ada data */
+        else
+            net_error_set(NET_ERROR);
+        free(buf);
+        return value_nil();       /* perilaku lama: pemanggil menganggap koneksi selesai */
     }
     Value v = value_string(buf, (int)n);
     free(buf);
@@ -231,6 +320,7 @@ static Value do_write(int line, Value *args, int argc) {
     need(line, "write", argc, 2);
     int fd = need_fd(line, "write", args[0]);
     need_string(line, "write", args[1], "data");
+    net_error_set(NET_OK);
 
     const char *data = args[1].sval;
     int len = args[1].slen;
@@ -239,9 +329,19 @@ static Value do_write(int line, Value *args, int argc) {
         ssize_t n = send(fd, data + sent, (size_t)(len - sent), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
+            if (errno_is_would_block(errno)) {
+                net_error_set(NET_WOULD_BLOCK);
+                /* Non-blocking: laporkan byte yang sudah terkirim agar
+                 * pemanggil bisa memanggil write() lagi dengan sisanya. */
+                return sent > 0 ? value_number(sent) : value_nil();
+            }
+            net_error_set(NET_ERROR);
             return value_nil();
         }
-        if (n == 0) return value_nil();
+        if (n == 0) {
+            net_error_set(NET_CLOSED);
+            return value_nil();
+        }
         sent += (int)n;
     }
     return value_number(sent);
@@ -313,6 +413,7 @@ static void push_ready(Value *arr, const int *fds, int n, fd_set *set) {
 
 static Value do_select(int line, Value *args, int argc) {
     need(line, "select", argc, 3);
+    net_error_set(NET_OK);
     int rfds[FD_SETSIZE], wfds[FD_SETSIZE];
     int rn = collect_fds(line, "select", args[0], rfds, "read_fds");
     int wn = collect_fds(line, "select", args[1], wfds, "write_fds");
@@ -349,6 +450,7 @@ static Value do_select(int line, Value *args, int argc) {
         cp_report("Error line %d: net.select() failed: %s\n", line, strerror(errno));
         cp_abort();
     }
+    net_error_set(rc == 0 ? NET_TIMEOUT : NET_OK);
 
     Value out = value_collection(VAL_DICT);
     Value rarr = value_collection(VAL_ARRAY);
@@ -370,6 +472,118 @@ static Value do_select(int line, Value *args, int argc) {
     return out;
 }
 
+/* Seperti collect_fds(), tetapi tanpa batas FD_SETSIZE: poll(2) memakai array
+ * dinamis sehingga fd bernomor besar tetap bisa dipakai. */
+static int collect_fds_any(int line, const char *name, Value v, int **out,
+                           const char *what) {
+    *out = NULL;
+    if (v.type != VAL_ARRAY) {
+        cp_report("Error line %d: net.%s() requires %s to be an array of fds\n",
+                  line, name, what);
+        cp_abort();
+    }
+    int n = value_collection_length(v);
+    if (n > 0) {
+        *out = malloc(sizeof(int) * (size_t)n);
+        if (!*out) {
+            cp_report("Error line %d: net.%s() out of memory\n", line, name);
+            cp_abort();
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        Value *item = value_collection_at(v, i);
+        if (!item || item->type != VAL_NUMBER) {
+            cp_report("Error line %d: net.%s() %s must contain numbers\n",
+                      line, name, what);
+            cp_abort();
+        }
+        int fd = item->ival;
+        if (fd < 0) {
+            cp_report("Error line %d: net.%s() fd %d is out of range\n",
+                      line, name, fd);
+            cp_abort();
+        }
+        (*out)[i] = fd;
+    }
+    return n;
+}
+
+/* net.poll(read_fds, write_fds, timeout_ms)
+ * Seperti net.select(), tetapi memakai poll(2): tidak terbatas FD_SETSIZE dan
+ * bisa membedakan timeout lewat net.last_error(). timeout_ms -1 = tunggu terus.
+ * Hasil: {"read": [...], "write": [...], "error": [...]}. */
+static Value do_poll(int line, Value *args, int argc) {
+    need(line, "poll", argc, 3);
+    net_error_set(NET_OK);
+
+    int *rfds = NULL, *wfds = NULL;
+    int rn = collect_fds_any(line, "poll", args[0], &rfds, "read_fds");
+    int wn = collect_fds_any(line, "poll", args[1], &wfds, "write_fds");
+    int timeout = need_int(line, "poll", args[2], "timeout_ms");
+    if (timeout < -1) {
+        cp_report("Error line %d: net.poll() requires timeout_ms >= -1\n", line);
+        cp_abort();
+    }
+
+    int total = rn + wn;
+    struct pollfd *pfds = NULL;
+    if (total > 0) {
+        pfds = calloc((size_t)total, sizeof(struct pollfd));
+        if (!pfds) {
+            cp_report("Error line %d: net.poll() out of memory\n", line);
+            cp_abort();
+        }
+    }
+    for (int i = 0; i < rn; i++) {
+        pfds[i].fd = rfds[i];
+        pfds[i].events = POLLIN;
+    }
+    for (int i = 0; i < wn; i++) {
+        pfds[rn + i].fd = wfds[i];
+        pfds[rn + i].events = POLLOUT;
+    }
+
+    int rc;
+    do {
+        rc = poll(pfds, (nfds_t)total, timeout);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        free(rfds);
+        free(wfds);
+        free(pfds);
+        cp_report("Error line %d: net.poll() failed: %s\n", line, strerror(errno));
+        cp_abort();
+    }
+    net_error_set(rc == 0 ? NET_TIMEOUT : NET_OK);
+
+    Value out = value_collection(VAL_DICT);
+    Value rarr = value_collection(VAL_ARRAY);
+    Value warr = value_collection(VAL_ARRAY);
+    Value earr = value_collection(VAL_ARRAY);
+    if (rc > 0) {
+        for (int i = 0; i < rn; i++)
+            if (pfds[i].revents & POLLIN)
+                value_array_push(&rarr, value_number(rfds[i]));
+        for (int i = 0; i < wn; i++)
+            if (pfds[rn + i].revents & POLLOUT)
+                value_array_push(&warr, value_number(wfds[i]));
+        for (int i = 0; i < rn; i++)
+            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+                value_array_push(&earr, value_number(rfds[i]));
+        for (int i = 0; i < wn; i++)
+            if (pfds[rn + i].revents & (POLLERR | POLLHUP | POLLNVAL))
+                value_array_push(&earr, value_number(wfds[i]));
+    }
+    free(rfds);
+    free(wfds);
+    free(pfds);
+
+    value_dict_set(&out, "read", 4, rarr);
+    value_dict_set(&out, "write", 5, warr);
+    value_dict_set(&out, "error", 5, earr);
+    return out;
+}
+
 Value net_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "listen"))  return do_listen(line, args, argc);
     if (fn_is(fn, fnlen, "connect")) return do_connect(line, args, argc);
@@ -380,6 +594,10 @@ Value net_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "timeout")) return do_timeout(line, args, argc);
     if (fn_is(fn, fnlen, "close"))   return do_close(line, args, argc);
     if (fn_is(fn, fnlen, "select"))  return do_select(line, args, argc);
+    if (fn_is(fn, fnlen, "poll"))    return do_poll(line, args, argc);
+    if (fn_is(fn, fnlen, "set_nonblock")) return do_set_nonblock(line, args, argc);
+    if (fn_is(fn, fnlen, "is_nonblock"))  return do_is_nonblock(line, args, argc);
+    if (fn_is(fn, fnlen, "last_error"))   return do_last_error(line, args, argc);
 
     cp_report("Error line %d: module 'net' has no function '%.*s'\n", line, fnlen, fn);
     cp_abort();

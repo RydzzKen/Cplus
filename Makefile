@@ -74,12 +74,23 @@ cplus-ubsan: $(SRC) .prefix
 cplus-tsan: $(SRC) .prefix
 	$(CC) $(CFLAGS) $(SAN_TSAN) $(SRC) -o $@ $(LDLIBS)
 
-# detect_leaks=0: interpreter memang menyimpan AST modul seumur proses
-# (read_all sengaja tidak di-free). Kebocoran itu dibahas di batch B3.
+# detect_leaks=0: AST modul/program memang hidup seumur proses. Kebocoran
+# selain AST diperiksa terpisah oleh target `leaks` dengan suppressions.
 asan: cplus-asan
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 		sh tests/run.sh ./cplus-asan
+
+# --- Kebocoran memori (batch B3) ------------------------------------------
+# Satu-satunya alokasi yang boleh hidup seumur proses adalah AST parser
+# (lihat tests/lsan.supp). Env, Value, string, dan collection harus nol bocor.
+LSAN_ENV = ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+           LSAN_OPTIONS=suppressions=tests/lsan.supp
+
+leaks: cplus-asan
+	$(LSAN_ENV) ./cplus-asan tests/stress.cp
+	$(LSAN_ENV) ./cplus-asan tests/leaks.cp
+	@echo "leaks: bersih"
 
 ubsan: cplus-ubsan
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
@@ -94,4 +105,4 @@ clean:
 	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan .prefix
 
 FORCE:
-.PHONY: all install uninstall test asan ubsan tsan clean FORCE
+.PHONY: all install uninstall test asan leaks ubsan tsan clean FORCE

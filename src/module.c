@@ -104,7 +104,6 @@ static int import_native(const char *spec, Env *into) {
         if (!g_native_envs[i]) {
             g_native_envs[i] = env_new(NULL);
             g_native_envs[i]->native = NATIVE_NAMES[i];
-            g_native_envs[i]->captured = 1;
         }
         env_define(into, spec, (int)strlen(spec), value_module(g_native_envs[i]));
         return 1;
@@ -214,8 +213,7 @@ void module_import(Node *n, Env *into) {
         cp_error_source_restore(&previous_source);
         snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
 
-        g_mods[idx].loading = 0;
-        env_capture(g_mods[idx].env);
+        g_mods[idx].loading = 0;   /* cache modul menahan ref dari env_new */
     }
 
     /* nama variabel = nama file tanpa folder & ".cp" */
