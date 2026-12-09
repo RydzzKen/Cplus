@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
-## [0.4] - 2026-12-09
+### Added
 
----
+- `crypto.hmac_sha256` and `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) when built with OpenSSL.
+- Built-in `secret` module with `secret.read([prompt])` for reading terminal input without echo.
+- `cplus update [MODULE...]` to update installed registry modules, with confirmation, manifest
+  tracking, local modification protection, and `--yes` / `--force` flags.
+
+## [0.4] - 2026-12-09
 
 ### Added
 
@@ -34,50 +39,49 @@
 - `make leaks` plus `tests/leaks.cp`/`tests/lsan.supp`: LeakSanitizer checks
   that Env, Value, string, and collection allocations return to zero; only the
   program/module AST and its retained source buffers may live for the process.
-- Fondasi coroutine: thread-per-coroutine dengan stack sendiri, run token
-  eksklusif, dan scheduler checkpoint pada batas statement; kini diekspos lewat
-  sintaks `async`/`await` dan builtin `spawn`.
-- `make tsan` kini menjalankan harness scheduler 1.000 coroutine, termasuk
-  round-robin, nested await, isolasi error, dan pengembalian Value.
-- Modul bawaan `crypto`: encoding/decoding Base64, Base64URL, hex, URL,
-  data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
-- `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP
-  jika `libcrypto` tersedia saat build; build tanpa OpenSSL tetap didukung.
-- String runtime menyimpan panjang byte eksplisit, sehingga nilai biner (termasuk
-  byte NUL) dari `crypto`, `fs`, `http`, `net.write`, dan JSON dapat diproses.
-  Escape NUL tetap tidak diizinkan di source string literal.
-- Target `make asan`, `make ubsan`, dan `make tsan` plus job CI sanitizer, sebagai
-  jaring pengaman sebelum refactor konkurensi.
-- `tests/stress.cp`: beban alokasi deterministik (collection, closure, dict,
-  string biner) yang ikut dijalankan di suite biasa dan di build sanitizer.
-- `crypto.hmac_sha256` dan `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) saat build dengan OpenSSL.
-- Modul bawaan `secret` dengan `secret.read([prompt])` untuk membaca input terminal tanpa echo.
-- `cplus update [MODULE...]` untuk memperbarui modul registry terpasang, dengan konfirmasi, manifest,
-  perlindungan perubahan lokal, serta `--yes` dan `--force`.
+- Coroutine foundation: thread-per-coroutine with its own stack, exclusive run
+  token, and scheduler checkpoint at statement boundaries; now exposed through
+  `async`/`await` syntax and the `spawn` builtin.
+- `make tsan` now runs a 1,000-coroutine scheduler harness, including
+  round-robin, nested await, error isolation, and Value returns.
+- Built-in `crypto` module: Base64, Base64URL, hex, and URL encoding/decoding,
+  secure random bytes/hex/integer generation, timing-safe comparison, and hash
+  format checks.
+- `crypto.md5`, `crypto.sha1`, `crypto.sha256`, and `crypto.sha512` use OpenSSL
+  EVP when `libcrypto` is available at build time; builds without OpenSSL are
+  still supported.
+- Runtime strings store an explicit byte length, so binary values (including
+  NUL bytes) from `crypto`, `fs`, `http`, `net.write`, and JSON can be
+  processed. NUL escapes remain disallowed in source string literals.
+- `make asan`, `make ubsan`, and `make tsan` targets plus sanitizer CI jobs,
+  as a safety net before the concurrency refactor.
+- `tests/stress.cp`: deterministic allocation load (collections, closures,
+  dicts, binary strings) run in both the regular suite and sanitizer builds.
 
 ### Improved
 
-- State runtime yang berubah selama evaluasi (tumpukan `try`/pesan error,
-  kedalaman panggilan dan nilai `return`, sumber node parser, folder import
-  aktif, error `http`/`shell`) terisolasi per coroutine. Evaluator tetap hanya
-  menjalankan satu coroutine pada satu waktu, tanpa evaluator mutex.
-- Build memakai `-std=c11`, dan literal angka di luar int 32-bit sekarang
-  menghasilkan error yang jelas; `-2147483648` tetap didukung.
-- `Env` sekarang memakai reference count; closure/modul menambah referensi dan
-  `let` ulang tidak lagi mempertahankan scope lama. `value_clone_deep()`
-  dipakai untuk menyalin hasil di batas konteks worker.
-- Dua kebocoran nyata di evaluator diperbaiki: `objek.member` dan pemanggilan
-  `objek.method()` tidak lagi menahan satu referensi ke objek sementara, dan
-  siklus env↔closure (`let f = fn() {...}` di dalam scope) diputus saat scope
-  selesai; env akar juga dibebaskan di akhir program.
+- Runtime state that changes during evaluation (`try` stack/error message,
+  call depth and `return` value, parser node source, active import folder,
+  `http`/`shell` errors) is isolated per coroutine. The evaluator still runs
+  only one coroutine at a time, without an evaluator mutex.
+- Builds use `-std=c11`, and numeric literals outside 32-bit int now produce a
+  clear error; `-2147483648` is still supported.
+- `Env` now uses reference counts; closures/modules add references and
+  re-binding with `let` no longer keeps the old scope alive.
+  `value_clone_deep()` is used to copy results across worker context
+  boundaries.
+- Two real leaks in the evaluator were fixed: `objek.member` and
+  `objek.method()` calls no longer hold an extra reference to the temporary
+  object, and the env↔closure cycle (`let f = fn() {...}` inside a scope) is
+  broken when the scope ends; the root env is also freed at program end.
 - HTTP header names and values are checked for CR/LF injection.
 - Regression tests cover custom headers, multi-value headers, cookies, redirect options,
   and `http.request`.
-- Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.
-- Tes regresi crypto mencakup batas random, string biner, vektor hash standar (termasuk sejuta byte),
-  serta build dengan dan tanpa OpenSSL.
+- Regression tests cover file metadata, partial reads, UTC formatting, and `net.select`.
+- Crypto regression tests cover random bounds, binary strings, standard hash
+  vectors (including one million bytes), and builds with and without OpenSSL.
 
-----
+---
 
 ## [0.3] - 2026-12-07
 
