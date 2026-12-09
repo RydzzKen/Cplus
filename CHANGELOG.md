@@ -2,14 +2,9 @@
 
 ## [Unreleased]
 
-### Added
-
-- `crypto.hmac_sha256` dan `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) saat build dengan OpenSSL.
-- Modul bawaan `secret` dengan `secret.read([prompt])` untuk membaca input terminal tanpa echo.
-- `cplus update [MODULE...]` untuk memperbarui modul registry terpasang, dengan konfirmasi, manifest,
-  perlindungan perubahan lokal, serta `--yes` dan `--force`.
-
 ## [0.4] - 2026-12-09
+
+---
 
 ### Added
 
@@ -55,6 +50,10 @@
   jaring pengaman sebelum refactor konkurensi.
 - `tests/stress.cp`: beban alokasi deterministik (collection, closure, dict,
   string biner) yang ikut dijalankan di suite biasa dan di build sanitizer.
+- `crypto.hmac_sha256` dan `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) saat build dengan OpenSSL.
+- Modul bawaan `secret` dengan `secret.read([prompt])` untuk membaca input terminal tanpa echo.
+- `cplus update [MODULE...]` untuk memperbarui modul registry terpasang, dengan konfirmasi, manifest,
+  perlindungan perubahan lokal, serta `--yes` dan `--force`.
 
 ### Improved
 
@@ -77,6 +76,8 @@
 - Tes regresi mencakup metadata file, pembacaan parsial, format UTC, dan `net.select`.
 - Tes regresi crypto mencakup batas random, string biner, vektor hash standar (termasuk sejuta byte),
   serta build dengan dan tanpa OpenSSL.
+
+----
 
 ## [0.3] - 2026-12-07
 
@@ -104,6 +105,8 @@
 - REPL support for quoted and multiline strings.
 - Cyan color for the main REPL prompt.
 - Documentation, examples, syntax highlighting, and regression tests.
+
+---
 
 ## [0.2]
 
