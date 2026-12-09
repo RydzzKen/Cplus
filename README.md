@@ -324,6 +324,9 @@ Pasang modul berdasarkan nama dari [registry C+](https://github.com/RydzzKen/cpl
 ```sh
 cplus install nama_modul
 cplus install modul1 modul2 modul3
+cplus update harbor
+cplus update
+cplus update --yes --force
 ```
 
 Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang file entry `.cp` ke
@@ -335,6 +338,13 @@ repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, deng
 clamp, interpolasi, dan perbandingan float dengan toleransi.
 Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file sementara dibuat di
 `$HOME/.cache/cplus/tmp` agar tidak bergantung pada akses ke `/tmp`.
+
+`cplus update MODUL...` memperbarui modul yang disebutkan; tanpa nama modul, C+ memperbarui semua modul
+registry yang tercatat di manifest instalasi. Versi lama dan baru ditampilkan lalu C+ meminta konfirmasi;
+`-y`/`--yes` melewati konfirmasi. `cplus install` membuat manifest untuk pemasangan berikutnya.
+Jika file modul berubah sejak instalasi, update melewatinya dengan pesan
+`Skipped MODUL (local modifications detected; use --force to overwrite)`. Gunakan `--force` untuk
+menimpa perubahan lokal. Instalasi lama tanpa metadata juga dilewati dengan instruksi memakai `--force`.
 
 ```sh
 cplus install float_utils
@@ -617,6 +627,9 @@ print(crypto.base64_decode(auth))               # user:pass
 print(crypto.hex_encode("hi"))                  # 6869
 print(crypto.url_encode("a b"))                 # a%20b
 print(crypto.timing_safe_equal(token, token))   # true
+print(crypto.hmac_sha256("key", "message"))     # HMAC-SHA256, hex
+let salt = crypto.random_bytes(16)               # simpan salt bersama hasilnya
+let derived = crypto.pbkdf2("password", salt, 600000, 32)
 print(crypto.sha256("abc"))                     # ba7816bf...
 ```
 
@@ -630,17 +643,36 @@ print(crypto.sha256("abc"))                     # ba7816bf...
 | `crypto.random_hex(n)` | `2n` karakter hex acak |
 | `crypto.random_int(min, max)` | integer acak inklusif antara `min` dan `max` |
 | `crypto.timing_safe_equal(a, b)` | perbandingan constant-time |
+| `crypto.hmac_sha256(key, data)` | HMAC-SHA256, hasil hex |
+| `crypto.pbkdf2(password, salt, iterations, len)` | PBKDF2-HMAC-SHA256, `len` byte hasil (1–1 MiB), hasil hex |
 | `crypto.is_md5(s)` / `is_sha1(s)` / `is_sha256(s)` | cek bentuk hash hex (panjang dan karakter) |
 | `crypto.md5(s)` / `crypto.sha1(s)` / `crypto.sha256(s)` / `crypto.sha512(s)` | hash bytes, hasil hex huruf kecil |
 
 Fungsi decode mengembalikan string biner; `len`, `substr`, `==`, penggabungan, `fs`, `net.write`, dan
 `json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash menggunakan
-OpenSSL EVP jika `libcrypto` tersedia saat build; tanpa OpenSSL, fungsi hash menampilkan error jelas
-sementara fungsi `crypto` lainnya tetap bekerja.
+OpenSSL EVP; HMAC dan PBKDF2 juga memerlukan `libcrypto` saat build. Tanpa OpenSSL, fungsi-fungsi
+tersebut menampilkan error jelas sementara fungsi `crypto` lainnya tetap bekerja. PBKDF2 berjalan
+sinkron dan dapat menahan evaluator selama perhitungan berlangsung.
 
 MD5 dan SHA-1 sudah lemah untuk keamanan modern; gunakan hanya untuk kompatibilitas atau cek format
-lama. Hash biasa bukan password hash—jangan simpan password sebagai `md5`/`sha*` langsung.
+lama. Hash biasa bukan password hash—jangan simpan password sebagai `md5`/`sha*` langsung. Untuk
+password, gunakan PBKDF2 dengan salt acak yang berbeda untuk setiap password dan bandingkan hasil
+menggunakan `crypto.timing_safe_equal`.
 Contoh pemanggilan keempat fungsi hash ada di `examples/crypto-hash.cp` dan memerlukan OpenSSL.
+Contoh PBKDF2/HMAC ada di `examples/crypto-kdf.cp`; input tanpa echo dicontohkan di
+`examples/secret.cp`.
+
+**`secret`** (bawaan, input terminal tersembunyi):
+
+```cplus
+import "secret"
+let password = secret.read("Password: ")
+```
+
+`secret.read([prompt])` membaca satu baris dari controlling terminal tanpa menampilkan karakter yang
+diketik. Tanpa prompt, teks `Password: ` digunakan. Fungsi ini memerlukan terminal interaktif; ia
+gagal dengan error jika `/dev/tty` tidak tersedia, dan memulihkan echo terminal setelah selesai atau
+ketika proses menerima sinyal interupsi.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
@@ -804,7 +836,7 @@ src/
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
-  package.[ch]  perintah CLI `cplus install`
+  package.[ch]  perintah CLI `cplus install` dan `cplus update`
   env.[ch]      nilai dan scope
   module.[ch]   pencarian dan pemuatan modul
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
@@ -826,7 +858,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
 - Driver SQLite belum mendukung data biner/BLOB.
-- Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis atau perintah update.
+- Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
 - Baru diuji di Linux.
 
 ## Rencana

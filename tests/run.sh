@@ -60,11 +60,30 @@ expect_err "install banyak nama diterima" "invalid module name 'bad-name'" 2 \
 expect_eq "install mencoba semua nama" "cplus: invalid module name 'bad-name' (use an identifier: letters, numbers, '_')
 cplus: invalid module name '../invalid' (use an identifier: letters, numbers, '_')" \
     "$("$CPLUS" install "bad-name" "../invalid" 2>&1)"
+expect_eq "update help" "Usage: cplus update [--yes] [--force] [MODULE...]" \
+    "$("$CPLUS" update --help | head -1)"
+expect_err "update unknown option" "unknown update option '--nope'" 2 "$CPLUS" update --nope
+update_home=$(mktemp -d)
+expect_eq "update without tracked modules" "No registry-installed modules are tracked." \
+    "$(HOME="$update_home" "$CPLUS" update)"
+mkdir -p "$update_home/.local/share/cplus/modules"
+printf 'print("local")\n' > "$update_home/.local/share/cplus/modules/harbor.cp"
+expect_eq "update legacy module safely skips" \
+    "Skipped harbor (install metadata missing; use --force to overwrite)" \
+    "$(HOME="$update_home" "$CPLUS" update harbor)"
+printf 'CPLUS-MODULES\t1\nharbor\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\n' \
+    > "$update_home/.local/share/cplus/modules/.cplus-manifest"
+expect_eq "update modified module safely skips" \
+    "Skipped harbor (local modifications detected; use --force to overwrite)" \
+    "$(HOME="$update_home" "$CPLUS" update)"
+rm -rf "$update_home"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
 
 echo "== syntax check"
 expect_eq "check file tanpa eval" "" "$("$CPLUS" --check examples/hello.cp 2>&1)"
 expect_eq "check stdin tanpa eval" "" "$(printf 'print(1 / 0)\n' | "$CPLUS" --check-stdin '<stdin>' 2>&1)"
+expect_eq "check contoh crypto KDF" "" "$("$CPLUS" --check examples/crypto-kdf.cp 2>&1)"
+expect_eq "check contoh secret" "" "$("$CPLUS" --check examples/secret.cp 2>&1)"
 check_file=$(mktemp)
 printf 'let good = 1\nlet broken = \n' > "$check_file"
 expect_err "check file parse error" "Parse error line 2" 1 "$CPLUS" --check "$check_file"
@@ -575,10 +594,35 @@ expect_err "crypto: hash tipe argumen" "requires s to be a string" 1 "$CPLUS" -e
 crypto.sha256(1)'
 expect_err "crypto: hash jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "crypto"
 crypto.sha256()'
+expect_err "crypto: HMAC tipe key" "requires key to be a string" 1 "$CPLUS" -e 'import "crypto"
+crypto.hmac_sha256(1, "data")'
+expect_err "crypto: HMAC jumlah argumen" "requires 2 argument(s)" 1 "$CPLUS" -e 'import "crypto"
+crypto.hmac_sha256("key")'
+expect_err "crypto: PBKDF2 iterations invalid" "requires iterations > 0" 1 "$CPLUS" -e 'import "crypto"
+crypto.pbkdf2("password", "salt", 0, 32)'
+expect_err "crypto: PBKDF2 len invalid" "1 <= len <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.pbkdf2("password", "salt", 1, 0)'
+expect_err "crypto: PBKDF2 len terlalu besar" "1 <= len <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.pbkdf2("password", "salt", 1, 1048577)'
 expect_err "crypto: fungsi tak ada" "has no function" 1 "$CPLUS" -e 'import "crypto"
 crypto.not_a_function("x")'
 if "$CPLUS" -e 'import "crypto"
 crypto.sha256("")' >/dev/null 2>&1; then
+    expect_eq "crypto: HMAC-SHA256 vector" \
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8" \
+        "$("$CPLUS" -e 'import "crypto"
+print(crypto.hmac_sha256("key", "The quick brown fox jumps over the lazy dog"))')"
+    expect_eq "crypto: PBKDF2-HMAC-SHA256 vector" \
+        "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b" \
+        "$("$CPLUS" -e 'import "crypto"
+print(crypto.pbkdf2("password", "salt", 1, 32))')"
+    kdf_example=$("$CPLUS" examples/crypto-kdf.cp 2>&1); kdf_status=$?
+    case "$kdf_example" in
+        "HMAC-SHA256: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"*)
+            [ "$kdf_status" -eq 0 ] && ok "crypto: contoh HMAC/PBKDF2" ||
+                bad "crypto: contoh HMAC/PBKDF2" "exit $kdf_status" ;;
+        *) bad "crypto: contoh HMAC/PBKDF2" "unexpected output: [$kdf_example]" ;;
+    esac
     expect_eq "crypto: hash vector kosong" \
         "d41d8cd98f00b204e9800998ecf8427e da39a3ee5e6b4b0d3255bfef95601890afd80709 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e" \
         "$("$CPLUS" -e 'import "crypto"
@@ -612,6 +656,27 @@ sha512: ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a
 else
     expect_err "crypto: hash fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
 crypto.sha256("")'
+    expect_err "crypto: HMAC fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
+crypto.hmac_sha256("key", "data")'
+    expect_err "crypto: PBKDF2 fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
+crypto.pbkdf2("password", "salt", 1, 32)'
+fi
+
+echo "== modul secret"
+expect_err "secret: prompt bukan string" "requires prompt to be a string" 1 "$CPLUS" -e 'import "secret"
+secret.read(1)'
+expect_err "secret: terlalu banyak argumen" "requires 0 to 1 argument(s)" 1 "$CPLUS" -e 'import "secret"
+secret.read("Password: ", "extra")'
+expect_err "secret: fungsi tak ada" "has no function 'getpass'" 1 "$CPLUS" -e 'import "secret"
+secret.getpass()'
+if command -v python3 >/dev/null 2>&1; then
+    if python3 tests/secret_pty.py "$CPLUS"; then
+        ok "secret: input tersembunyi dan pemulihan terminal"
+    else
+        bad "secret: input tersembunyi dan pemulihan terminal" "PTY test failed"
+    fi
+else
+    echo "  skip  secret PTY (python3 tidak ada)"
 fi
 
 echo "== modul fs"

@@ -14,12 +14,44 @@
 #include <dirent.h>
 #include <limits.h>
 #include <errno.h>
+#include <stdint.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
 
 #define REGISTRY_URL "https://github.com/RydzzKen/cplus-registry.git"
+#define MODULE_NAME_MAX 255
+#define MODULE_VERSION_MAX 127
+#define MODULE_MANIFEST ".cplus-manifest"
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    char version[MODULE_VERSION_MAX + 1];
+    char commit[41];
+    char checksum[17];
+} InstalledModule;
+
+typedef struct {
+    InstalledModule *items;
+    int count;
+    int cap;
+} InstalledModules;
+
+typedef struct {
+    char git[PATH_MAX];
+    char version[MODULE_VERSION_MAX + 1];
+    char commit[41];
+    char entry[PATH_MAX];
+} RegistryModule;
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    char old_version[MODULE_VERSION_MAX + 1];
+    RegistryModule latest;
+    char installed_path[PATH_MAX];
+    int local_clean;
+} UpdatePlan;
 
 static int valid_name(const char *s) {
     if (!s || !*s || (!isalpha((unsigned char)s[0]) && s[0] != '_')) return 0;
@@ -198,21 +230,17 @@ static Value registry_field(const char *doc, const char *name, const char *field
     return result;
 }
 
-static int copy_to_install(const char *source, const char *dest_dir, const char *name) {
-    char dest[PATH_MAX], temp[PATH_MAX];
-    if (snprintf(dest, sizeof dest, "%s/%s.cp", dest_dir, name) >= (int)sizeof dest ||
-        snprintf(temp, sizeof temp, "%s/.%s.cp.tmpXXXXXX", dest_dir, name) >= (int)sizeof temp)
+static int copy_to_stage(const char *source, const char *dest_dir,
+                         const char *name, char *stage, size_t stage_cap) {
+    if (snprintf(stage, stage_cap, "%s/.%s.cp.tmpXXXXXX", dest_dir, name) >=
+        (int)stage_cap)
         return 0;
-    if (access(dest, F_OK) == 0) {
-        fprintf(stderr, "cplus: module '%s' is already installed\n", name);
-        return 0;
-    }
     FILE *in = fopen(source, "rb");
     if (!in) return 0;
-    int fd = mkstemp(temp);
+    int fd = mkstemp(stage);
     if (fd < 0) { fclose(in); return 0; }
     FILE *out = fdopen(fd, "wb");
-    if (!out) { close(fd); unlink(temp); fclose(in); return 0; }
+    if (!out) { close(fd); unlink(stage); fclose(in); return 0; }
     fchmod(fd, 0644);
     char buffer[8192];
     size_t n;
@@ -222,13 +250,354 @@ static int copy_to_install(const char *source, const char *dest_dir, const char 
     if (ferror(in)) ok = 0;
     if (fclose(in) != 0) ok = 0;
     if (fclose(out) != 0) ok = 0;
-    if (ok && rename(temp, dest) == 0) return 1;
-    unlink(temp);
+    if (ok) return 1;
+    unlink(stage);
     return 0;
 }
 
+static int valid_checksum(const char *s) {
+    if (!s || strlen(s) != 16) return 0;
+    for (int i = 0; i < 16; i++)
+        if (!isxdigit((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+static void installed_modules_free(InstalledModules *modules) {
+    if (!modules) return;
+    free(modules->items);
+    modules->items = NULL;
+    modules->count = modules->cap = 0;
+}
+
+static InstalledModule *installed_find(InstalledModules *modules, const char *name) {
+    for (int i = 0; i < modules->count; i++)
+        if (strcmp(modules->items[i].name, name) == 0) return &modules->items[i];
+    return NULL;
+}
+
+static int installed_set(InstalledModules *modules, const char *name,
+                         const char *version, const char *commit,
+                         const char *checksum) {
+    if (strlen(name) > MODULE_NAME_MAX ||
+        strlen(version) > MODULE_VERSION_MAX ||
+        !valid_commit(commit) || !valid_checksum(checksum))
+        return 0;
+    InstalledModule *item = installed_find(modules, name);
+    if (!item) {
+        if (modules->count == modules->cap) {
+            int next = modules->cap ? modules->cap * 2 : 8;
+            InstalledModule *grown = realloc(modules->items,
+                                               sizeof(*grown) * (size_t)next);
+            if (!grown) return 0;
+            modules->items = grown;
+            modules->cap = next;
+        }
+        item = &modules->items[modules->count++];
+    }
+    if (snprintf(item->name, sizeof item->name, "%s", name) >= (int)sizeof item->name ||
+        snprintf(item->version, sizeof item->version, "%s", version) >= (int)sizeof item->version ||
+        snprintf(item->commit, sizeof item->commit, "%s", commit) >= (int)sizeof item->commit ||
+        snprintf(item->checksum, sizeof item->checksum, "%s", checksum) >= (int)sizeof item->checksum)
+        return 0;
+    return 1;
+}
+
+static int installed_copy(const InstalledModules *source, InstalledModules *copy) {
+    memset(copy, 0, sizeof *copy);
+    if (!source->count) return 1;
+    copy->items = malloc(sizeof(*copy->items) * (size_t)source->count);
+    if (!copy->items) return 0;
+    memcpy(copy->items, source->items, sizeof(*copy->items) * (size_t)source->count);
+    copy->count = copy->cap = source->count;
+    return 1;
+}
+
+static int installed_load(const char *path, InstalledModules *modules) {
+    memset(modules, 0, sizeof *modules);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        if (errno == ENOENT) return 1;
+        fprintf(stderr, "cplus: cannot read module manifest '%s': %s\n",
+                path, strerror(errno));
+        return 0;
+    }
+
+    char line[1024];
+    if (!fgets(line, sizeof line, f)) {
+        fprintf(stderr, "cplus: module manifest '%s' is empty or unreadable\n", path);
+        fclose(f);
+        return 0;
+    }
+    line[strcspn(line, "\r\n")] = '\0';
+    if (strcmp(line, "CPLUS-MODULES\t1") != 0) {
+        fprintf(stderr, "cplus: module manifest '%s' has an unsupported format\n", path);
+        fclose(f);
+        return 0;
+    }
+
+    while (fgets(line, sizeof line, f)) {
+        size_t line_len = strlen(line);
+        if (line_len == sizeof line - 1 && line[line_len - 1] != '\n') {
+            fprintf(stderr, "cplus: module manifest '%s' contains an oversized entry\n", path);
+            fclose(f);
+            installed_modules_free(modules);
+            return 0;
+        }
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        char *name = line;
+        char *version = strchr(name, '\t');
+        if (!version) goto invalid_entry;
+        *version++ = '\0';
+        char *commit = strchr(version, '\t');
+        if (!commit) goto invalid_entry;
+        *commit++ = '\0';
+        char *checksum = strchr(commit, '\t');
+        if (!checksum) goto invalid_entry;
+        *checksum++ = '\0';
+        if (strchr(checksum, '\t') || !valid_name(name) ||
+            strlen(name) > MODULE_NAME_MAX ||
+            !valid_version(version) || strlen(version) > MODULE_VERSION_MAX ||
+            !valid_commit(commit) || !valid_checksum(checksum) ||
+            installed_find(modules, name) ||
+            !installed_set(modules, name, version, commit, checksum))
+            goto invalid_entry;
+        continue;
+
+invalid_entry:
+        fprintf(stderr, "cplus: module manifest '%s' contains an invalid entry\n", path);
+        fclose(f);
+        installed_modules_free(modules);
+        return 0;
+    }
+    if (ferror(f)) {
+        fprintf(stderr, "cplus: cannot read module manifest '%s'\n", path);
+        fclose(f);
+        installed_modules_free(modules);
+        return 0;
+    }
+    fclose(f);
+    return 1;
+}
+
+static int installed_stage(const char *path, const InstalledModules *modules,
+                           char *stage, size_t stage_cap) {
+    if (snprintf(stage, stage_cap, "%s.tmpXXXXXX", path) >= (int)stage_cap) return 0;
+    int fd = mkstemp(stage);
+    if (fd < 0) return 0;
+    (void)fchmod(fd, 0600);
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); unlink(stage); return 0; }
+    int ok = fprintf(f, "CPLUS-MODULES\t1\n") >= 0;
+    for (int i = 0; ok && i < modules->count; i++) {
+        const InstalledModule *m = &modules->items[i];
+        if (fprintf(f, "%s\t%s\t%s\t%s\n",
+                    m->name, m->version, m->commit, m->checksum) < 0)
+            ok = 0;
+    }
+    if (ok && fflush(f) != 0) ok = 0;
+    if (ok && fsync(fileno(f)) != 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    if (ok) return 1;
+    unlink(stage);
+    return 0;
+}
+
+static int checksum_file(const char *path, char out[17]) {
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    unsigned char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        for (size_t i = 0; i < n; i++) {
+            hash ^= buf[i];
+            hash *= UINT64_C(1099511628211);
+        }
+    }
+    int ok = !ferror(f);
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) return 0;
+    snprintf(out, 17, "%016llx", (unsigned long long)hash);
+    return 1;
+}
+
+static int make_backup_path(const char *module_dir, const char *name,
+                            char *backup, size_t backup_cap) {
+    if (snprintf(backup, backup_cap, "%s/.%s.cp.backupXXXXXX",
+                 module_dir, name) >= (int)backup_cap)
+        return 0;
+    int fd = mkstemp(backup);
+    if (fd < 0) return 0;
+    close(fd);
+    return unlink(backup) == 0;
+}
+
+static int registry_module_lookup(const char *doc, const char *name,
+                                  RegistryModule *module) {
+    Value git = registry_field(doc, name, "git");
+    Value commit = registry_field(doc, name, "commit");
+    Value entry = registry_field(doc, name, "entry");
+    Value version = registry_field(doc, name, "version");
+    int valid = git.type == VAL_STRING && commit.type == VAL_STRING &&
+                entry.type == VAL_STRING && version.type == VAL_STRING &&
+                git.slen < (int)sizeof module->git &&
+                entry.slen < (int)sizeof module->entry &&
+                version.slen <= MODULE_VERSION_MAX &&
+                strlen(git.sval ? git.sval : "") == (size_t)git.slen &&
+                strlen(commit.sval ? commit.sval : "") == (size_t)commit.slen &&
+                strlen(entry.sval ? entry.sval : "") == (size_t)entry.slen &&
+                strlen(version.sval ? version.sval : "") == (size_t)version.slen &&
+                valid_repo(git.sval) && valid_commit(commit.sval) &&
+                valid_entry(entry.sval) && valid_version(version.sval);
+    if (valid) {
+        memcpy(module->git, git.sval, (size_t)git.slen);
+        module->git[git.slen] = '\0';
+        memcpy(module->commit, commit.sval, (size_t)commit.slen);
+        module->commit[commit.slen] = '\0';
+        memcpy(module->entry, entry.sval, (size_t)entry.slen);
+        module->entry[entry.slen] = '\0';
+        memcpy(module->version, version.sval, (size_t)version.slen);
+        module->version[version.slen] = '\0';
+    }
+    value_free(git);
+    value_free(commit);
+    value_free(entry);
+    value_free(version);
+    if (!valid)
+        fprintf(stderr, "cplus: registry entry for '%s' is missing or invalid\n", name);
+    return valid;
+}
+
+static int fetch_registry_index(const char *temp, char registry_dir[PATH_MAX],
+                                char index_path[PATH_MAX], char **doc) {
+    if (!join_path(registry_dir, PATH_MAX, temp, "registry") ||
+        !join_path(index_path, PATH_MAX, registry_dir, "index.json")) {
+        fprintf(stderr, "cplus: temporary registry path is too long\n");
+        return 0;
+    }
+    char *clone[] = { "git", "clone", "--quiet", "--depth", "1",
+                      REGISTRY_URL, registry_dir, NULL };
+    if (!run_git(clone)) {
+        fprintf(stderr, "cplus: could not fetch the C+ module registry (check git and network)\n");
+        return 0;
+    }
+    *doc = read_file(index_path);
+    if (!*doc) {
+        fprintf(stderr, "cplus: registry has no readable index.json\n");
+        return 0;
+    }
+    return 1;
+}
+
+static int fetch_module_entry(const char *temp, const char *name,
+                              const RegistryModule *module, int sequence,
+                              char entry_path[PATH_MAX]) {
+    char package_dir[PATH_MAX];
+    char suffix[32];
+    snprintf(suffix, sizeof suffix, "package-%d", sequence);
+    if (!join_path(package_dir, sizeof package_dir, temp, suffix) ||
+        snprintf(entry_path, PATH_MAX, "%s/%s", package_dir, module->entry) >= PATH_MAX) {
+        fprintf(stderr, "cplus: module entry path is too long\n");
+        return 0;
+    }
+    char *clone[] = { "git", "clone", "--quiet", "--no-checkout",
+                      (char *)module->git, package_dir, NULL };
+    if (!run_git(clone)) {
+        fprintf(stderr, "cplus: could not clone repository for module '%s'\n", name);
+        return 0;
+    }
+    char *fetch[] = { "git", "-C", package_dir, "fetch", "--quiet", "--depth", "1",
+                      "origin", (char *)module->commit, NULL };
+    char *checkout[] = { "git", "-C", package_dir, "checkout", "--quiet", "--detach",
+                         "FETCH_HEAD", NULL };
+    if (!run_git(fetch) || !run_git(checkout)) {
+        fprintf(stderr, "cplus: could not check out module '%s' at the registered commit\n", name);
+        return 0;
+    }
+    if (!regular_entry_without_symlinks(package_dir, module->entry)) {
+        fprintf(stderr, "cplus: module entry '%s' is not a regular file\n", module->entry);
+        return 0;
+    }
+    return 1;
+}
+
+static int install_staged_module(const char *stage, const char *dest,
+                                 const char *manifest_path,
+                                 const InstalledModules *modules) {
+    char manifest_stage[PATH_MAX];
+    if (!installed_stage(manifest_path, modules, manifest_stage, sizeof manifest_stage)) {
+        fprintf(stderr, "cplus: could not stage module manifest: %s\n", strerror(errno));
+        unlink(stage);
+        return 0;
+    }
+    if (link(stage, dest) != 0) {
+        fprintf(stderr, "cplus: failed to install module file '%s': %s\n",
+                dest, errno == EEXIST ? "already exists" : strerror(errno));
+        unlink(stage);
+        unlink(manifest_stage);
+        return 0;
+    }
+    unlink(stage);
+    if (rename(manifest_stage, manifest_path) != 0) {
+        int saved = errno;
+        unlink(dest);
+        unlink(manifest_stage);
+        fprintf(stderr, "cplus: could not save module manifest: %s\n", strerror(saved));
+        return 0;
+    }
+    return 1;
+}
+
+static int update_staged_module(const char *stage, const char *dest,
+                                const char *manifest_path,
+                                const InstalledModules *modules,
+                                const char *module_dir, const char *name) {
+    char manifest_stage[PATH_MAX], backup[PATH_MAX];
+    if (!installed_stage(manifest_path, modules, manifest_stage, sizeof manifest_stage)) {
+        fprintf(stderr, "cplus: could not stage module manifest: %s\n", strerror(errno));
+        unlink(stage);
+        return 0;
+    }
+    if (!make_backup_path(module_dir, name, backup, sizeof backup)) {
+        fprintf(stderr, "cplus: could not prepare module backup: %s\n", strerror(errno));
+        unlink(stage);
+        unlink(manifest_stage);
+        return 0;
+    }
+    if (rename(dest, backup) != 0) {
+        int saved = errno;
+        fprintf(stderr, "cplus: could not preserve installed module '%s': %s\n",
+                name, strerror(saved));
+        unlink(stage);
+        unlink(manifest_stage);
+        return 0;
+    }
+    if (rename(stage, dest) != 0) {
+        int saved = errno;
+        (void)rename(backup, dest);
+        fprintf(stderr, "cplus: could not replace installed module '%s': %s\n",
+                name, strerror(saved));
+        unlink(stage);
+        unlink(manifest_stage);
+        return 0;
+    }
+    if (rename(manifest_stage, manifest_path) != 0) {
+        int saved = errno;
+        unlink(dest);
+        (void)rename(backup, dest);
+        unlink(manifest_stage);
+        fprintf(stderr, "cplus: could not save module manifest: %s\n", strerror(saved));
+        return 0;
+    }
+    unlink(backup);
+    return 1;
+}
+
 int package_install(const char *name) {
-    if (!valid_name(name)) {
+    if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX) {
         fprintf(stderr, "cplus: invalid module name '%s' (use an identifier: letters, numbers, '_')\n",
                 name ? name : "");
         return 2;
@@ -248,99 +617,295 @@ int package_install(const char *name) {
         fprintf(stderr, "cplus: module '%s' is already installed\n", name);
         return 1;
     }
+    if (!mkdir_p(module_dir)) {
+        fprintf(stderr, "cplus: cannot create module directory '%s': %s\n",
+                module_dir, strerror(errno));
+        return 1;
+    }
+    char manifest_path[PATH_MAX];
+    if (snprintf(manifest_path, sizeof manifest_path, "%s/%s", module_dir,
+                 MODULE_MANIFEST) >= (int)sizeof manifest_path) {
+        fprintf(stderr, "cplus: module manifest path is too long\n");
+        return 1;
+    }
+    InstalledModules installed_modules;
+    if (!installed_load(manifest_path, &installed_modules)) return 1;
+
     char temp[PATH_MAX];
     if (!make_temp_dir(temp, sizeof temp, home)) {
         fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
+        installed_modules_free(&installed_modules);
         return 1;
     }
-    char registry_dir[PATH_MAX], package_dir[PATH_MAX], index_path[PATH_MAX];
-    if (!join_path(registry_dir, sizeof registry_dir, temp, "registry") ||
-        !join_path(package_dir, sizeof package_dir, temp, "package") ||
-        !join_path(index_path, sizeof index_path, registry_dir, "index.json")) {
-        fprintf(stderr, "cplus: temporary path is too long\n");
-        remove_tree(temp);
-        return 1;
+    char registry_dir[PATH_MAX], index_path[PATH_MAX], entry_path[PATH_MAX];
+    char *doc = NULL, stage[PATH_MAX], checksum[17];
+    RegistryModule module;
+    int ok = fetch_registry_index(temp, registry_dir, index_path, &doc) &&
+             registry_module_lookup(doc, name, &module) &&
+             fetch_module_entry(temp, name, &module, 0, entry_path);
+    if (ok && !copy_to_stage(entry_path, module_dir, name, stage, sizeof stage)) {
+        fprintf(stderr, "cplus: failed to stage module '%s'\n", name);
+        ok = 0;
     }
-
-    char *registry_clone[] = { "git", "clone", "--quiet", "--depth", "1",
-                               REGISTRY_URL, registry_dir, NULL };
-    if (!run_git(registry_clone)) {
-        fprintf(stderr, "cplus: could not fetch the C+ module registry (check git and network)\n");
-        remove_tree(temp);
-        return 1;
+    if (ok && !checksum_file(stage, checksum)) {
+        fprintf(stderr, "cplus: could not checksum staged module '%s'\n", name);
+        unlink(stage);
+        ok = 0;
     }
-    char *doc = read_file(index_path);
-    if (!doc) {
-        fprintf(stderr, "cplus: registry has no readable index.json\n");
-        remove_tree(temp);
-        return 1;
+    if (ok && !installed_set(&installed_modules, name, module.version,
+                             module.commit, checksum)) {
+        fprintf(stderr, "cplus: could not update module manifest in memory\n");
+        unlink(stage);
+        ok = 0;
     }
-
-    Value git_url = registry_field(doc, name, "git");
-    Value commit = registry_field(doc, name, "commit");
-    Value entry = registry_field(doc, name, "entry");
-    Value version = registry_field(doc, name, "version");
+    if (ok && !install_staged_module(stage, installed, manifest_path,
+                                     &installed_modules))
+        ok = 0;
+    if (ok) printf("Installed %s@%s to %s\n", name, module.version, installed);
     free(doc);
-    if (git_url.type != VAL_STRING || commit.type != VAL_STRING ||
-        entry.type != VAL_STRING || version.type != VAL_STRING) {
-        fprintf(stderr, "cplus: module '%s' is not listed in the C+ registry\n", name);
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-    if (!valid_repo(git_url.sval) || !valid_commit(commit.sval) ||
-        !valid_entry(entry.sval) || !valid_version(version.sval)) {
-        fprintf(stderr, "cplus: registry entry for '%s' is invalid\n", name);
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-
-    char *module_clone[] = { "git", "clone", "--quiet", "--no-checkout",
-                             git_url.sval, package_dir, NULL };
-    if (!run_git(module_clone)) {
-        fprintf(stderr, "cplus: could not clone repository for module '%s'\n", name);
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-    char *fetch[] = { "git", "-C", package_dir, "fetch", "--quiet", "--depth", "1",
-                      "origin", commit.sval, NULL };
-    char *checkout[] = { "git", "-C", package_dir, "checkout", "--quiet", "--detach",
-                         "FETCH_HEAD", NULL };
-    if (!run_git(fetch) || !run_git(checkout)) {
-        fprintf(stderr, "cplus: could not check out module '%s' at the registered commit\n", name);
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-
-    char entry_path[PATH_MAX];
-    if (snprintf(entry_path, sizeof entry_path, "%s/%s", package_dir, entry.sval) >= (int)sizeof entry_path) {
-        fprintf(stderr, "cplus: module entry path is too long\n");
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-    if (!regular_entry_without_symlinks(package_dir, entry.sval)) {
-        fprintf(stderr, "cplus: module entry '%s' is not a regular file\n", entry.sval);
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-    if (!mkdir_p(module_dir)) {
-        fprintf(stderr, "cplus: cannot create module directory '%s': %s\n", module_dir, strerror(errno));
-        value_free(git_url); value_free(commit); value_free(entry); value_free(version);
-        remove_tree(temp);
-        return 1;
-    }
-    int ok = copy_to_install(entry_path, module_dir, name);
-    if (ok)
-        printf("Installed %s@%s to %s\n", name, version.sval, installed);
-    else
-        fprintf(stderr, "cplus: failed to install module '%s'\n", name);
-
-    value_free(git_url); value_free(commit); value_free(entry); value_free(version);
     remove_tree(temp);
+    installed_modules_free(&installed_modules);
     return ok ? 0 : 1;
+}
+
+static int update_plan_add(UpdatePlan *plan, const char *name,
+                           const char *version, int local_clean) {
+    if (snprintf(plan->name, sizeof plan->name, "%s", name) >= (int)sizeof plan->name ||
+        snprintf(plan->old_version, sizeof plan->old_version, "%s", version) >=
+            (int)sizeof plan->old_version)
+        return 0;
+    plan->local_clean = local_clean;
+    return 1;
+}
+
+static int update_confirm(const UpdatePlan *plans, int count, int yes) {
+    if (yes) return 1;
+    if (!isatty(STDIN_FILENO)) {
+        fprintf(stderr, "cplus: update requires confirmation in a terminal; rerun with --yes\n");
+        return -1;
+    }
+    fprintf(stderr, "The following modules will be updated:\n");
+    for (int i = 0; i < count; i++)
+        fprintf(stderr, "  %s %s -> %s\n", plans[i].name,
+                plans[i].old_version[0] ? plans[i].old_version : "unknown",
+                plans[i].latest.version);
+    fprintf(stderr, "Continue? [y/N] ");
+    fflush(stderr);
+    char answer[32];
+    if (!fgets(answer, sizeof answer, stdin) ||
+        !(answer[0] == 'y' || answer[0] == 'Y')) {
+        fprintf(stderr, "Update canceled.\n");
+        return 0;
+    }
+    return 1;
+}
+
+int package_update(int name_count, char *const names[], int yes, int force) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        fprintf(stderr, "cplus: HOME is not set; cannot choose an install directory\n");
+        return 1;
+    }
+    char module_dir[PATH_MAX], manifest_path[PATH_MAX];
+    if (snprintf(module_dir, sizeof module_dir, "%s/.local/share/cplus/modules", home) >=
+            (int)sizeof module_dir ||
+        snprintf(manifest_path, sizeof manifest_path, "%s/%s", module_dir,
+                 MODULE_MANIFEST) >= (int)sizeof manifest_path) {
+        fprintf(stderr, "cplus: module install path is too long\n");
+        return 1;
+    }
+
+    InstalledModules installed;
+    if (!installed_load(manifest_path, &installed)) return 1;
+    int all = name_count == 0;
+    int capacity = all ? installed.count : name_count;
+    if (capacity == 0) {
+        printf("No registry-installed modules are tracked.\n");
+        installed_modules_free(&installed);
+        return 0;
+    }
+    UpdatePlan *plans = calloc((size_t)capacity, sizeof *plans);
+    if (!plans) {
+        fprintf(stderr, "cplus: out of memory preparing module updates\n");
+        installed_modules_free(&installed);
+        return 1;
+    }
+
+    int plan_count = 0, result = 0;
+    for (int i = 0; i < capacity; i++) {
+        const char *name = all ? installed.items[i].name : names[i];
+        if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX) {
+            fprintf(stderr, "cplus: invalid module name '%s' (use an identifier: letters, numbers, '_')\n",
+                    name ? name : "");
+            result = 2;
+            continue;
+        }
+        int duplicate = 0;
+        for (int j = 0; j < plan_count; j++)
+            if (strcmp(plans[j].name, name) == 0) { duplicate = 1; break; }
+        if (duplicate) continue;
+
+        char installed_path[PATH_MAX];
+        if (snprintf(installed_path, sizeof installed_path, "%s/%s.cp",
+                     module_dir, name) >= (int)sizeof installed_path) {
+            fprintf(stderr, "cplus: module path is too long for '%s'\n", name);
+            result = 1;
+            continue;
+        }
+        struct stat st;
+        if (lstat(installed_path, &st) != 0) {
+            fprintf(stderr, "cplus: module '%s' is not installed (use cplus install)\n", name);
+            result = 1;
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+            fprintf(stderr, "cplus: installed module '%s' is not a regular file\n", name);
+            result = 1;
+            continue;
+        }
+
+        InstalledModule *old = installed_find(&installed, name);
+        char actual_checksum[17];
+        int checksum_ok = old && checksum_file(installed_path, actual_checksum) &&
+                          strcmp(actual_checksum, old->checksum) == 0;
+        if (!force && !checksum_ok) {
+            if (old)
+                printf("Skipped %s (local modifications detected; use --force to overwrite)\n",
+                       name);
+            else
+                printf("Skipped %s (install metadata missing; use --force to overwrite)\n",
+                       name);
+            continue;
+        }
+
+        if (!update_plan_add(&plans[plan_count], name,
+                             old ? old->version : "unknown", checksum_ok)) {
+            fprintf(stderr, "cplus: module metadata is too long for '%s'\n", name);
+            result = 1;
+            continue;
+        }
+        snprintf(plans[plan_count].installed_path,
+                 sizeof plans[plan_count].installed_path, "%s", installed_path);
+        plan_count++;
+    }
+    if (plan_count == 0) {
+        free(plans);
+        installed_modules_free(&installed);
+        return result;
+    }
+
+    char temp[PATH_MAX], registry_dir[PATH_MAX], index_path[PATH_MAX];
+    if (!make_temp_dir(temp, sizeof temp, home)) {
+        fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
+        free(plans);
+        installed_modules_free(&installed);
+        return 1;
+    }
+    char *doc = NULL;
+    if (!fetch_registry_index(temp, registry_dir, index_path, &doc)) {
+        remove_tree(temp);
+        free(plans);
+        installed_modules_free(&installed);
+        return 1;
+    }
+
+    int fetch_errors = 0;
+    for (int i = 0; i < plan_count; i++) {
+        if (!registry_module_lookup(doc, plans[i].name, &plans[i].latest)) {
+            fetch_errors = 1;
+            plans[i].name[0] = '\0';
+            continue;
+        }
+        InstalledModule *old = installed_find(&installed, plans[i].name);
+        if (old && plans[i].local_clean &&
+            strcmp(old->version, plans[i].latest.version) == 0 &&
+            strcmp(old->commit, plans[i].latest.commit) == 0) {
+            printf("Already up to date: %s@%s\n",
+                   plans[i].name, plans[i].latest.version);
+            plans[i].name[0] = '\0';
+        }
+    }
+    if (fetch_errors) result = 1;
+
+    int active_count = 0;
+    for (int i = 0; i < plan_count; i++)
+        if (plans[i].name[0]) {
+            if (active_count != i) plans[active_count] = plans[i];
+            active_count++;
+        }
+    plan_count = active_count;
+    if (plan_count == 0) {
+        free(doc);
+        remove_tree(temp);
+        free(plans);
+        installed_modules_free(&installed);
+        return result;
+    }
+
+    int confirmed = update_confirm(plans, plan_count, yes);
+    if (confirmed <= 0) {
+        free(doc);
+        remove_tree(temp);
+        free(plans);
+        installed_modules_free(&installed);
+        return confirmed == 0 ? result : 2;
+    }
+
+    for (int i = 0; i < plan_count; i++) {
+        UpdatePlan *plan = &plans[i];
+        char entry_path[PATH_MAX], stage[PATH_MAX], new_checksum[17];
+        if (!fetch_module_entry(temp, plan->name, &plan->latest, i + 1, entry_path)) {
+            result = 1;
+            continue;
+        }
+        if (!copy_to_stage(entry_path, module_dir, plan->name, stage, sizeof stage)) {
+            fprintf(stderr, "cplus: failed to stage module '%s'\n", plan->name);
+            result = 1;
+            continue;
+        }
+        if (!checksum_file(stage, new_checksum)) {
+            fprintf(stderr, "cplus: could not checksum staged module '%s'\n", plan->name);
+            unlink(stage);
+            result = 1;
+            continue;
+        }
+
+        InstalledModule *old = installed_find(&installed, plan->name);
+        if (!force) {
+            char current_checksum[17];
+            if (!old || !checksum_file(plan->installed_path, current_checksum) ||
+                strcmp(current_checksum, old->checksum) != 0) {
+                printf("Skipped %s (local modifications detected; use --force to overwrite)\n",
+                       plan->name);
+                unlink(stage);
+                continue;
+            }
+        }
+        InstalledModules next;
+        if (!installed_copy(&installed, &next) ||
+            !installed_set(&next, plan->name, plan->latest.version,
+                           plan->latest.commit, new_checksum)) {
+            fprintf(stderr, "cplus: could not update module manifest in memory\n");
+            installed_modules_free(&next);
+            unlink(stage);
+            result = 1;
+            continue;
+        }
+        if (update_staged_module(stage, plan->installed_path, manifest_path,
+                                 &next, module_dir, plan->name)) {
+            installed_modules_free(&installed);
+            installed = next;
+            printf("Updated %s %s -> %s\n", plan->name,
+                   plan->old_version, plan->latest.version);
+        } else {
+            installed_modules_free(&next);
+            result = 1;
+        }
+    }
+
+    free(doc);
+    remove_tree(temp);
+    free(plans);
+    installed_modules_free(&installed);
+    return result;
 }

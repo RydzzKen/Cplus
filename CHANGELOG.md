@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- `crypto.hmac_sha256` dan `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) saat build dengan OpenSSL.
+- Modul bawaan `secret` dengan `secret.read([prompt])` untuk membaca input terminal tanpa echo.
+- `cplus update [MODULE...]` untuk memperbarui modul registry terpasang, dengan konfirmasi, manifest,
+  perlindungan perubahan lokal, serta `--yes` dan `--force`.
+
 ## [0.4] - 2026-12-09
 
 ### Added

@@ -178,12 +178,15 @@ static void usage(FILE *out) {
         "Usage:\n"
         "  cplus                      start the REPL\n"
         "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
+        "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "  cplus --check FILE         check syntax without running the script\n"
         "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
         "\n"
         "Options:\n"
+        "  -y, --yes         skip update confirmation\n"
+        "  --force           overwrite modules with local modifications\n"
         "  -e, --eval CODE   run CODE instead of a file\n"
         "  --check FILE      parse a file without evaluating it\n"
         "  --check-stdin NAME  parse stdin without evaluating it\n"
@@ -203,6 +206,36 @@ int main(int argc, char **argv) {
             if (status != 0 && result == 0) result = status;
         }
         return result;
+    }
+    if (argc >= 2 && strcmp(argv[1], "update") == 0) {
+        char **names = calloc((size_t)(argc > 2 ? argc - 2 : 1), sizeof *names);
+        if (!names) {
+            fprintf(stderr, "cplus: out of memory parsing update arguments\n");
+            return 1;
+        }
+        int name_count = 0, yes = 0, force = 0;
+        for (int j = 2; j < argc; j++) {
+            if (!strcmp(argv[j], "-y") || !strcmp(argv[j], "--yes")) yes = 1;
+            else if (!strcmp(argv[j], "--force")) force = 1;
+            else if (!strcmp(argv[j], "-h") || !strcmp(argv[j], "--help")) {
+                fprintf(stdout,
+                        "Usage: cplus update [--yes] [--force] [MODULE...]\n"
+                        "Without MODULE, update all tracked registry modules.\n"
+                        "  -y, --yes  skip confirmation\n"
+                        "  --force    overwrite modules with local modifications\n");
+                free(names);
+                return 0;
+            } else if (argv[j][0] == '-') {
+                fprintf(stderr, "cplus: unknown update option '%s'\n", argv[j]);
+                free(names);
+                return 2;
+            } else {
+                names[name_count++] = argv[j];
+            }
+        }
+        int status = package_update(name_count, names, yes, force);
+        free(names);
+        return status;
     }
 
     const char *code = NULL;

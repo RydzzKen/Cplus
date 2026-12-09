@@ -8,6 +8,7 @@
 #include "net.h"
 #include "fs.h"
 #include "crypto.h"
+#include "secret.h"
 #include "sqlite.h"
 #include "error.h"
 #include "context.h"
@@ -716,6 +717,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "net") == 0)   r = net_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "fs") == 0)    r = fs_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "crypto") == 0) r = crypto_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "secret") == 0) r = secret_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);

@@ -12,9 +12,11 @@
 
 #ifdef HAVE_OPENSSL
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #endif
 
 #define CRYPTO_MAX_RANDOM (1024 * 1024)   /* 1 MiB per permintaan */
+#define CRYPTO_MAX_DERIVED (1024 * 1024)  /* 1 MiB hasil PBKDF2 */
 
 static int fn_is(const char *fn, int fnlen, const char *s) {
     return fnlen == (int)strlen(s) && strncmp(fn, s, (size_t)fnlen) == 0;
@@ -47,6 +49,59 @@ static int need_int(int line, const char *name, Value v, const char *what) {
     }
     return v.ival;
 }
+
+#ifdef HAVE_OPENSSL
+typedef struct {
+    unsigned char *data;
+    size_t len;
+} CryptoSecret;
+
+static void crypto_secret_clear(void *arg) {
+    CryptoSecret *secret = arg;
+    if (!secret || !secret->data) return;
+    volatile unsigned char *p = secret->data;
+    for (size_t i = 0; i < secret->len; i++) p[i] = 0;
+    free(secret->data);
+    secret->data = NULL;
+    secret->len = 0;
+}
+
+static Value crypto_secret_hex(int line, const char *name,
+                               const unsigned char *data, int len) {
+    static const char HEX[] = "0123456789abcdef";
+    if (len > INT_MAX / 2) {
+        cp_report("Error line %d: crypto.%s() output is too large\n", line, name);
+        cp_abort();
+    }
+    size_t encoded_len = (size_t)len * 2;
+    CryptoSecret encoded = {
+        .data = malloc(encoded_len + 1),
+        .len = encoded_len + 1
+    };
+    if (!encoded.data) {
+        cp_report("Error line %d: crypto.%s() out of memory\n", line, name);
+        cp_abort();
+    }
+    cp_cleanup_push(crypto_secret_clear, &encoded);
+    for (int i = 0; i < len; i++) {
+        unsigned char c = data[i];
+        encoded.data[i * 2] = (unsigned char)HEX[c >> 4];
+        encoded.data[i * 2 + 1] = (unsigned char)HEX[c & 15];
+    }
+    encoded.data[encoded_len] = '\0';
+    Value result = value_string((const char *)encoded.data, (int)encoded_len);
+    cp_cleanup_pop(1);
+    return result;
+}
+#endif
+
+#ifndef HAVE_OPENSSL
+static void crypto_unavailable(int line, const char *name) {
+    cp_report("Error line %d: crypto.%s() is unavailable: this C+ was built "
+              "without OpenSSL support\n", line, name);
+    cp_abort();
+}
+#endif
 
 /* ---------------------------------------------------------------- random */
 
@@ -445,9 +500,94 @@ static Value crypto_hash(int line, const char *name, Value *args, int argc,
     (void)data;
     (void)len;
     (void)algorithm;
-    cp_report("Error line %d: crypto.%s() is unavailable: this C+ was built "
-              "without OpenSSL support\n", line, name);
-    cp_abort();
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_hmac_sha256(int line, Value *args, int argc) {
+    const char *name = "hmac_sha256";
+    need_count(line, name, argc, 2);
+    int key_len = 0, data_len = 0;
+    const char *key = need_string(line, name, args[0], &key_len, "key");
+    const char *data = need_string(line, name, args[1], &data_len, "data");
+
+#ifdef HAVE_OPENSSL
+    CryptoSecret digest = {
+        .data = malloc(EVP_MAX_MD_SIZE),
+        .len = EVP_MAX_MD_SIZE
+    };
+    if (!digest.data) {
+        cp_report("Error line %d: crypto.%s() out of memory\n", line, name);
+        cp_abort();
+    }
+    cp_cleanup_push(crypto_secret_clear, &digest);
+
+    unsigned int digest_len = 0;
+    if (!HMAC(EVP_sha256(), key, key_len, (const unsigned char *)data,
+              (size_t)data_len, digest.data, &digest_len) || digest_len != 32) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    Value result = crypto_secret_hex(line, name, digest.data, (int)digest_len);
+    cp_cleanup_pop(1);
+    return result;
+#else
+    (void)key;
+    (void)key_len;
+    (void)data;
+    (void)data_len;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_pbkdf2(int line, Value *args, int argc) {
+    const char *name = "pbkdf2";
+    need_count(line, name, argc, 4);
+    int password_len = 0, salt_len = 0;
+    const char *password = need_string(line, name, args[0], &password_len, "password");
+    const char *salt = need_string(line, name, args[1], &salt_len, "salt");
+    int iterations = need_int(line, name, args[2], "iterations");
+    int derived_len = need_int(line, name, args[3], "len");
+
+    if (iterations <= 0) {
+        cp_report("Error line %d: crypto.%s() requires iterations > 0\n", line, name);
+        cp_abort();
+    }
+    if (derived_len < 1 || derived_len > CRYPTO_MAX_DERIVED) {
+        cp_report("Error line %d: crypto.%s() requires 1 <= len <= %d\n",
+                  line, name, CRYPTO_MAX_DERIVED);
+        cp_abort();
+    }
+
+#ifdef HAVE_OPENSSL
+    CryptoSecret derived = {
+        .data = malloc((size_t)derived_len),
+        .len = (size_t)derived_len
+    };
+    if (!derived.data) {
+        cp_report("Error line %d: crypto.%s() out of memory\n", line, name);
+        cp_abort();
+    }
+    cp_cleanup_push(crypto_secret_clear, &derived);
+
+    if (PKCS5_PBKDF2_HMAC(password, password_len,
+                          (const unsigned char *)salt, salt_len,
+                          iterations, EVP_sha256(), derived_len,
+                          derived.data) != 1) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    Value result = crypto_secret_hex(line, name, derived.data, derived_len);
+    cp_cleanup_pop(1);
+    return result;
+#else
+    (void)password;
+    (void)password_len;
+    (void)salt;
+    (void)salt_len;
+    crypto_unavailable(line, name);
     return value_nil();
 #endif
 }
@@ -492,6 +632,8 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "random_bytes")) return crypto_random_bytes(line, args, argc);
     if (fn_is(fn, fnlen, "random_hex"))   return crypto_random_hex(line, args, argc);
     if (fn_is(fn, fnlen, "random_int"))   return crypto_random_int(line, args, argc);
+    if (fn_is(fn, fnlen, "hmac_sha256")) return crypto_hmac_sha256(line, args, argc);
+    if (fn_is(fn, fnlen, "pbkdf2"))      return crypto_pbkdf2(line, args, argc);
     if (fn_is(fn, fnlen, "md5"))    return crypto_hash(line, "md5", args, argc, 0);
     if (fn_is(fn, fnlen, "sha1"))   return crypto_hash(line, "sha1", args, argc, 1);
     if (fn_is(fn, fnlen, "sha256")) return crypto_hash(line, "sha256", args, argc, 2);

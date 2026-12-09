@@ -11,6 +11,7 @@
  *   url_encode(s), url_decode(s)
  *   random_bytes(n), random_hex(n), random_int(min, max)
  *   timing_safe_equal(a, b)
+ *   hmac_sha256(key, data), pbkdf2(password, salt, iterations, len)
  *   is_md5(s), is_sha1(s), is_sha256(s)
  *   md5(s), sha1(s), sha256(s), sha512(s)
  *
@@ -18,8 +19,8 @@
  * jadi hasil decode boleh berisi byte NUL. Fungsi decode mengembalikan nil
  * kalau input tidak valid. Sumber acak: /dev/urandom.
  *
- * Fungsi hash memakai OpenSSL EVP bila tersedia saat build. Tanpa OpenSSL,
- * fungsi hash memberi error jelas; fungsi lain tetap dapat digunakan. */
+ * Hash, HMAC, dan PBKDF2 memakai OpenSSL bila tersedia saat build. Tanpa
+ * OpenSSL, fungsi-fungsi itu memberi error jelas; fungsi lain tetap dapat digunakan. */
 Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc);
 
 #endif

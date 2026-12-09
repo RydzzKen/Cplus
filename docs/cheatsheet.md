@@ -574,6 +574,9 @@ print(crypto.base64_decode(encoded))
 print(crypto.hex_encode("hi"))                 # 6869
 print(crypto.url_encode("a b+c"))              # a%20b%2Bc
 print(crypto.timing_safe_equal(token, token))  # true
+print(crypto.hmac_sha256("key", "message"))    # HMAC-SHA256, hex
+let salt = crypto.random_bytes(16)              # simpan salt bersama hasilnya
+let derived = crypto.pbkdf2("password", salt, 600000, 32)
 print(crypto.sha256("abc"))                    # ba7816bf...
 
 let binary = crypto.base64_decode("AAECAw==")
@@ -585,6 +588,9 @@ print(len(binary))                             # 4, termasuk byte NUL
 - `url_encode/decode` memakai percent-encoding; decode juga mengubah `+` menjadi spasi.
 - `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
   karakter. `random_int(min, max)` memakai batas inklusif.
+- `hmac_sha256(key, data)` menghasilkan HMAC-SHA256 dalam hex. `pbkdf2(password, salt, iterations, len)`
+  menghasilkan PBKDF2-HMAC-SHA256 (`len`: 1–1 MiB byte) dalam hex; keduanya memerlukan OpenSSL.
+  PBKDF2 berjalan sinkron dan dapat menahan evaluator selama perhitungan.
 - `is_md5`, `is_sha1`, dan `is_sha256` hanya memeriksa bentuk hex, bukan menghitung atau memvalidasi
   hash.
 - `md5`, `sha1`, `sha256`, dan `sha512` menghitung digest byte dan mengembalikan hex huruf kecil.
@@ -593,6 +599,18 @@ print(len(binary))                             # 4, termasuk byte NUL
 - MD5 dan SHA-1 lemah untuk keamanan modern. Hash biasa bukan password hash; jangan gunakan langsung
   untuk menyimpan password.
 - Contoh empat algoritma hash tersedia di `examples/crypto-hash.cp` (memerlukan build dengan OpenSSL).
+
+## Modul secret
+
+```cplus
+import "secret"
+let password = secret.read("Password: ")
+```
+
+`secret.read([prompt])` membaca satu baris dari controlling terminal tanpa echo. Prompt default-nya
+`Password: `. Fungsi ini butuh terminal interaktif dan memulihkan echo terminal setelah selesai atau
+saat mendapat sinyal interupsi. Lihat `examples/secret.cp`; contoh HMAC/PBKDF2 ada di
+`examples/crypto-kdf.cp` (memerlukan OpenSSL).
 
 ## Waktu dan tanggal
 
