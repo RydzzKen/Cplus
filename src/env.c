@@ -271,6 +271,15 @@ static void env_grave_flush(void) {
     }
 }
 
+void env_thread_cleanup(void) {
+    if (g_release_depth == 0 && g_grave_n > 0) env_grave_flush();
+    if (g_release_depth == 0 && g_grave_n == 0) {
+        free(g_grave);
+        g_grave = NULL;
+        g_grave_cap = 0;
+    }
+}
+
 static void env_unref_one(Env *e) {
     if (e->refs > 0 && --e->refs == 0) {
         e->refs = -1;                /* sudah mati: jangan diturunkan lagi */

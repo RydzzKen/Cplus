@@ -13,7 +13,17 @@ static CP_TLS int     g_armed = 0;
 
 #define MAX_TRY 256
 static CP_TLS jmp_buf *g_try[MAX_TRY];
+static CP_TLS int      g_try_cleanup[MAX_TRY];
 static CP_TLS int      g_try_top = 0;
+
+typedef struct {
+    CPCleanupFn fn;
+    void *arg;
+} CPCleanup;
+
+static CP_TLS CPCleanup *g_cleanups = NULL;
+static CP_TLS int g_cleanup_count = 0;
+static CP_TLS int g_cleanup_cap = 0;
 
 static CP_TLS char g_msg[1024];
 static CP_TLS int  g_msg_len = 0;
@@ -95,11 +105,47 @@ void cp_try_push(jmp_buf *jb) {
         cp_abort();
     }
     if (g_try_top == 0) { g_msg_len = 0; g_msg[0] = '\0'; }
+    g_try_cleanup[g_try_top] = g_cleanup_count;
     g_try[g_try_top++] = jb;
 }
 
 void cp_try_pop(void)   { if (g_try_top > 0) g_try_top--; }
 void cp_try_reset(void) { g_try_top = 0; g_msg_len = 0; g_msg[0] = '\0'; }
+
+void cp_cleanup_push(CPCleanupFn fn, void *arg) {
+    if (g_cleanup_count >= g_cleanup_cap) {
+        int next_cap = g_cleanup_cap ? g_cleanup_cap * 2 : 16;
+        CPCleanup *next = realloc(g_cleanups, sizeof(CPCleanup) * (size_t)next_cap);
+        if (!next) {
+            fputs("Error: out of memory tracking evaluator scopes\n", stderr);
+            exit(1);
+        }
+        g_cleanups = next;
+        g_cleanup_cap = next_cap;
+    }
+    g_cleanups[g_cleanup_count++] = (CPCleanup){ .fn = fn, .arg = arg };
+}
+
+void cp_cleanup_pop(int run) {
+    if (g_cleanup_count <= 0) return;
+    CPCleanup cleanup = g_cleanups[--g_cleanup_count];
+    if (run && cleanup.fn) cleanup.fn(cleanup.arg);
+}
+
+void cp_cleanup_unwind(int depth) {
+    if (depth < 0) depth = 0;
+    while (g_cleanup_count > depth) cp_cleanup_pop(1);
+}
+
+int cp_cleanup_depth(void) { return g_cleanup_count; }
+
+void cp_cleanup_thread_cleanup(void) {
+    cp_cleanup_unwind(0);
+    free(g_cleanups);
+    g_cleanups = NULL;
+    g_cleanup_count = 0;
+    g_cleanup_cap = 0;
+}
 
 const char *cp_last_error(void) {
     static CP_TLS char out[1024];
@@ -112,10 +158,13 @@ const char *cp_last_error(void) {
 
 void cp_abort(void) {
     if (g_try_top > 0) {             /* ada try di atas: lompat ke catch-nya */
-        jmp_buf *jb = g_try[--g_try_top];
+        int index = --g_try_top;
+        jmp_buf *jb = g_try[index];
+        cp_cleanup_unwind(g_try_cleanup[index]);
         longjmp(*jb, 1);
     }
     fflush(stdout);
+    cp_cleanup_unwind(0);
     if (g_armed) longjmp(g_jmp, 1);
     exit(1);
 }

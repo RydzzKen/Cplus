@@ -1116,6 +1116,11 @@ while j < 5 {
   j = j + 1
 }
 print(total, sum)' 2>&1)"
+if [ -n "${CPLUS_CO_TEST:-}" ]; then
+    expect_eq "1000 coroutines / run token" "coroutines 1000 sockets 1000 done
+nested 41 recursion 1000 imports 992 done
+failed true failed detached 1" "$("$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
+fi
 
 echo
 echo "$pass lulus, $fail gagal"

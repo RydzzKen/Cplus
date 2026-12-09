@@ -4,6 +4,7 @@
 #include "parser.h"
 #include "eval.h"
 #include "context.h"
+#include "coroutine.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,6 +159,11 @@ static char *read_all(const char *path) {
     return buf;
 }
 
+static void module_checkpoint_resume(void *unused) {
+    (void)unused;
+    cp_co_checkpoint_resume();
+}
+
 void module_import(Node *n, Env *into) {
     cur_dir_ensure();
     char spec[PATH_MAX];
@@ -209,7 +215,13 @@ void module_import(Node *n, Env *into) {
         char saved[PATH_MAX];
         snprintf(saved, sizeof(saved), "%s", g_cur_dir);
         dir_of(path, g_cur_dir, sizeof(g_cur_dir));
+        /* Module cache/env are process-shared. Keep module initialization
+         * atomic with respect to coroutine checkpoints, even though ordinary
+         * script evaluation is cooperatively scheduled. */
+        cp_co_checkpoint_suspend();
+        cp_cleanup_push(module_checkpoint_resume, NULL);
         eval_program(prog, g_mods[idx].env);
+        cp_cleanup_pop(1);
         cp_error_source_restore(&previous_source);
         snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
 

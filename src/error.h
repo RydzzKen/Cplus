@@ -3,6 +3,8 @@
 
 #include <setjmp.h>
 
+typedef void (*CPCleanupFn)(void *arg);
+
 typedef struct {
     char path[4096];
     const char *text;
@@ -33,6 +35,14 @@ void        cp_try_push(jmp_buf *jb);
 void        cp_try_pop(void);
 void        cp_try_reset(void);      /* REPL: kosongkan tumpukan setelah error */
 const char *cp_last_error(void);     /* pesan terakhir, tanpa newline di ujung */
+
+/* Scope cleanup untuk resource lokal yang harus dilepas saat cp_abort longjmp.
+ * Push/pop harus berpasangan LIFO; cp_try_push memulihkan kedalaman saat ini. */
+void cp_cleanup_push(CPCleanupFn fn, void *arg);
+void cp_cleanup_pop(int run);
+void cp_cleanup_unwind(int depth);
+int  cp_cleanup_depth(void);
+void cp_cleanup_thread_cleanup(void);
 
 /* REPL: pasang titik kembali. Pemakaian:
  *   cp_error_arm(1);

@@ -73,6 +73,7 @@ void  env_release(Env *e);   /* lepas satu referensi milik pemanggil */
 void  env_uncapture(Env *e); /* lepas referensi dari env_capture() (closure/modul) */
 void  env_force_free(Env *e);/* bebas paksa env akar (putus siklus env<->closure) */
 void  env_capture(Env *e);   /* tambah satu referensi ke env + seluruh parent */
+void  env_thread_cleanup(void); /* bebaskan buffer TLS deferred-free saat thread selesai */
 void  env_define(Env *e, const char *name, int len, Value v);
 Value *env_get(Env *e, const char *name, int len);
 Value *env_get_local(Env *e, const char *name, int len);  /* hanya scope ini */

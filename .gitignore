@@ -3,6 +3,10 @@
 /cplus-asan
 /cplus-ubsan
 /cplus-tsan
+/cplus-coroutine-test
+/cplus-asan-coroutine-test
+/cplus-ubsan-coroutine-test
+/cplus-tsan-coroutine-test
 /.prefix
 *.o
 *.dSYM/

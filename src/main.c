@@ -7,6 +7,7 @@
 #include "module.h"
 #include "package.h"
 #include "error.h"
+#include "coroutine.h"
 #include <errno.h>
 
 #define CPLUS_VERSION "0.3"
@@ -113,6 +114,10 @@ static void repl(void) {
                 if (first) {                      /* Ctrl+D di prompt utama: keluar */
                     printf("\nbye!\n");
                     cp_error_arm(0);
+                    cp_co_shutdown();
+                    cp_cleanup_thread_cleanup();
+                    env_force_free(env);
+                    env_thread_cleanup();
                     return;
                 }
                 printf("\n");                     /* Ctrl+D saat blok: batalkan blok */
@@ -122,6 +127,10 @@ static void repl(void) {
             if (first && (line_is(line, "exit") || line_is(line, "quit"))) {
                 printf("bye!\n");
                 cp_error_arm(0);
+                cp_co_shutdown();
+                cp_cleanup_thread_cleanup();
+                env_force_free(env);
+                env_thread_cleanup();
                 return;
             }
             scan_line(line, &depth, &quote);
@@ -249,7 +258,10 @@ int main(int argc, char **argv) {
         Env *env = env_new(NULL);
         Node *prog = parse(code);
         eval_program(prog, env);
+        cp_co_shutdown();
+        cp_cleanup_thread_cleanup();
         env_force_free(env);
+        env_thread_cleanup();
         return 0;
     }
 
@@ -262,7 +274,10 @@ int main(int argc, char **argv) {
         Env *env = env_new(NULL);
         Node *prog = parse(src);
         eval_program(prog, env);
+        cp_co_shutdown();
+        cp_cleanup_thread_cleanup();
         env_force_free(env);
+        env_thread_cleanup();
         free(src);
         return 0;
     }

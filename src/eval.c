@@ -11,6 +11,7 @@
 #include "sqlite.h"
 #include "error.h"
 #include "context.h"
+#include "coroutine.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,46 @@ static Value builtin_print(Node *call, Env *env);
 static Value builtin_push(Node *call, Env *env);
 static Value builtin_keys(Node *call, Env *env);
 static Value builtin_chr(Node *call, Env *env);
+#ifdef CPLUS_TESTING
+static Value builtin_test_spawn(Node *call, Env *env);
+static Value builtin_test_await(Node *call, Env *env);
+static Value builtin_test_task_status(Node *call, Env *env);
+#endif
+
+static void cleanup_env_release(void *arg) {
+    env_release((Env *)arg);
+}
+
+static void cleanup_value_free(void *arg) {
+    Value *value = (Value *)arg;
+    value_free(*value);
+    *value = value_nil();
+}
+
+typedef struct {
+    Value *values;
+    int count;
+} ValueArgsCleanup;
+
+static void cleanup_value_args(void *arg) {
+    ValueArgsCleanup *cleanup = (ValueArgsCleanup *)arg;
+    for (int i = 0; i < cleanup->count; i++)
+        value_free(cleanup->values[i]);
+    free(cleanup->values);
+    cleanup->values = NULL;
+    cleanup->count = 0;
+}
+
+static Env *eval_scope_new(Env *parent) {
+    Env *scope = env_new(parent);
+    cp_cleanup_push(cleanup_env_release, scope);
+    return scope;
+}
+
+static void eval_scope_release(Env *scope) {
+    (void)scope;
+    cp_cleanup_pop(1);
+}
 
 static void use_node_source(Node *n) {
     if (n && n->source) cp_error_source_set(n->source->path, n->source->text);
@@ -231,14 +272,17 @@ static Value call_function(Node *call, Value f, Env *env) {
             cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
                     call->line, required, fn->arg_count, call->arg_count);
         }
+        value_free(f);
         cp_abort();
     }
     if (g_depth >= MAX_DEPTH) {
         cp_report("Error line %d: recursion too deep (max %d)\n", call->line, MAX_DEPTH);
+        value_free(f);
         cp_abort();
     }
 
-    Env *scope = env_new(f.env);   /* scope fungsi, induknya = tempat fungsi dibuat */
+    cp_cleanup_push(cleanup_value_free, &f);
+    Env *scope = eval_scope_new(f.env);   /* scope fungsi, induknya = tempat fungsi dibuat */
     for (int i = 0; i < fn->arg_count; i++) {
         /* Argumen eksplisit dihitung di scope pemanggil. Default dihitung di
          * scope fungsi, sehingga bisa memakai parameter sebelumnya. */
@@ -254,12 +298,73 @@ static Value call_function(Node *call, Value f, Env *env) {
         int sig = eval_stmt(fn->then_branch->stmts[i], scope);
         if (sig == SIG_RETURN) { result = g_ret; g_ret = value_nil(); break; }
         if (sig != SIG_NONE) {
-            cp_report("Error line %d: break/continue outside while\n", fn->then_branch->stmts[i]->line);
+            cp_report("Error line %d: break/continue outside while\n",
+                      fn->then_branch->stmts[i]->line);
             cp_abort();
         }
+        cp_co_checkpoint();
     }
     g_depth--;
-    env_release(scope);   /* tidak di-free kalau ada closure yang menangkapnya */
+    eval_scope_release(scope);
+    cp_cleanup_pop(1);
+    return result;
+}
+
+/* Panggil Value fungsi dari scheduler / C. Argumen dipinjam (caller tetap
+ * memilikinya); binding parameter mengambil salinan Value. */
+Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
+    if (fn_value.type != VAL_FUNC || !fn_value.fn) {
+        cp_report("Error: coroutine target must be a function (got %s)\n",
+                  value_type_name(fn_value));
+        cp_abort();
+    }
+    Node *fn = fn_value.fn;
+    int required = fn->arg_count;
+    while (required > 0 && fn->args[required - 1]->value) required--;
+    if (nargs < required || nargs > fn->arg_count) {
+        if (required == fn->arg_count) {
+            cp_report("Error line %d: function expects %d argument(s), got %d\n",
+                      line, fn->arg_count, nargs);
+        } else {
+            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
+                      line, required, fn->arg_count, nargs);
+        }
+        cp_abort();
+    }
+    if (g_depth >= MAX_DEPTH) {
+        cp_report("Error line %d: recursion too deep (max %d)\n", line, MAX_DEPTH);
+        cp_abort();
+    }
+
+    Value f = value_copy(fn_value);
+    cp_cleanup_push(cleanup_value_free, &f);
+    Env *scope = eval_scope_new(f.env);
+    for (int i = 0; i < fn->arg_count; i++) {
+        Value a = i < nargs
+            ? value_copy(args[i])
+            : eval_expr(fn->args[i]->value, scope);
+        env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
+    }
+
+    Value result = value_nil();
+    g_depth++;
+    for (int i = 0; i < fn->then_branch->stmt_count; i++) {
+        int sig = eval_stmt(fn->then_branch->stmts[i], scope);
+        if (sig == SIG_RETURN) {
+            result = g_ret;
+            g_ret = value_nil();
+            break;
+        }
+        if (sig != SIG_NONE) {
+            cp_report("Error line %d: break/continue outside while\n",
+                      fn->then_branch->stmts[i]->line);
+            cp_abort();
+        }
+        cp_co_checkpoint();
+    }
+    g_depth--;
+    eval_scope_release(scope);
+    cp_cleanup_pop(1);
     return result;
 }
 
@@ -471,6 +576,71 @@ static Value builtin_chr(Node *call, Env *env) {
     return value_string(buf, 1);
 }
 
+#ifdef CPLUS_TESTING
+/* These builtins exist only in the coroutine harness binary. B5 deliberately
+ * keeps the language surface private until the async/await syntax batch. */
+static Value builtin_test_spawn(Node *call, Env *env) {
+    if (call->arg_count < 1) {
+        cp_report("Error line %d: spawn() requires a function\n", call->line);
+        cp_abort();
+    }
+    Value fn = eval_expr(call->args[0], env);
+    if (fn.type != VAL_FUNC) {
+        const char *got = value_type_name(fn);
+        value_free(fn);
+        cp_report("Error line %d: spawn() requires a function, got %s\n",
+                  call->line, got);
+        cp_abort();
+    }
+    int nargs = call->arg_count - 1;
+    Value *args = malloc(sizeof(Value) * (size_t)(nargs ? nargs : 1));
+    if (!args) {
+        value_free(fn);
+        cp_report("Error line %d: spawn() out of memory\n", call->line);
+        cp_abort();
+    }
+    for (int i = 0; i < nargs; i++)
+        args[i] = eval_expr(call->args[i + 1], env);
+    int id = cp_co_spawn(fn, args, nargs);
+    if (id < 0) {
+        cp_report("Error line %d: spawn() could not create coroutine\n", call->line);
+        cp_abort();
+    }
+    return value_number(id);
+}
+
+static Value builtin_test_await(Node *call, Env *env) {
+    need_args(call, "await", 1);
+    Value id = eval_expr(call->args[0], env);
+    if (id.type != VAL_NUMBER || id.ival < 1) {
+        const char *got = value_type_name(id);
+        value_free(id);
+        cp_report("Error line %d: await() requires a coroutine handle number, got %s\n",
+                  call->line, got);
+        cp_abort();
+    }
+    Value result = cp_co_await(id.ival);
+    value_free(id);
+    return result;
+}
+
+static Value builtin_test_task_status(Node *call, Env *env) {
+    need_args(call, "task_status", 1);
+    Value id = eval_expr(call->args[0], env);
+    if (id.type != VAL_NUMBER || id.ival < 1) {
+        const char *got = value_type_name(id);
+        value_free(id);
+        cp_report("Error line %d: task_status() requires a coroutine handle number, got %s\n",
+                  call->line, got);
+        cp_abort();
+    }
+    const char *status = cp_co_status(id.ival);
+    Value result = value_string(status, (int)strlen(status));
+    value_free(id);
+    return result;
+}
+#endif
+
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
 static Value member_of(Node *n, Value o) {
     if (o.type == VAL_DICT) {
@@ -549,7 +719,13 @@ static int assign_index(Node *n, Env *env) {
 static Value call_native(Node *call, Env *env, const char *mod) {
     Node *m = call->left;
     int argc = call->arg_count;
-    Value *args = malloc(sizeof(Value) * (argc ? argc : 1));
+    Value *args = calloc((size_t)(argc ? argc : 1), sizeof(Value));
+    if (!args) {
+        cp_report("Error line %d: out of memory preparing native call\n", call->line);
+        cp_abort();
+    }
+    ValueArgsCleanup cleanup = { .values = args, .count = argc };
+    cp_cleanup_push(cleanup_value_args, &cleanup);
     for (int i = 0; i < argc; i++) args[i] = eval_expr(call->args[i], env);
     Value r;
     if      (strcmp(mod, "http") == 0) r = http_call(call->line, m->name, m->name_len, args, argc);
@@ -563,8 +739,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
-    for (int i = 0; i < argc; i++) value_free(args[i]);
-    free(args);
+    cp_cleanup_pop(1);
     return r;
 }
 
@@ -584,6 +759,11 @@ static Value eval_call(Node *n, Env *env) {
         if (name_is(id, "push")) return builtin_push(n, env);
         if (name_is(id, "keys")) return builtin_keys(n, env);
         if (name_is(id, "chr")) return builtin_chr(n, env);
+#ifdef CPLUS_TESTING
+        if (name_is(id, "spawn")) return builtin_test_spawn(n, env);
+        if (name_is(id, "await")) return builtin_test_await(n, env);
+        if (name_is(id, "task_status")) return builtin_test_task_status(n, env);
+#endif
     }
 
     Value f;
@@ -600,16 +780,17 @@ static Value eval_call(Node *n, Env *env) {
         f = eval_expr(n->left, env);
     }
     if (f.type != VAL_FUNC) {
+        const char *got = value_type_name(f);
         if (n->left->type == NODE_IDENT)
             cp_report("Error line %d: '%.*s' is not a function (got %s)\n",
-                      n->line, n->left->name_len, n->left->name, value_type_name(f));
+                      n->line, n->left->name_len, n->left->name, got);
         else
             cp_report("Error line %d: not a function, cannot be called (got %s)\n",
-                      n->line, value_type_name(f));
+                      n->line, got);
+        value_free(f);
         cp_abort();
     }
     Value result = call_function(n, f, env);
-    value_free(f);   /* callee bisa memegang referensi Env (closure) */
     return result;
 }
 
@@ -711,11 +892,13 @@ static int is_truthy(Value c) {
 
 /* jalankan blok di scope anak; berhenti kalau ada break/continue/return */
 static int eval_block(Node *block, Env *env) {
-    Env *child = env_new(env);
+    Env *child = eval_scope_new(env);
     int sig = SIG_NONE;
-    for (int i = 0; i < block->stmt_count && sig == SIG_NONE; i++)
+    for (int i = 0; i < block->stmt_count && sig == SIG_NONE; i++) {
         sig = eval_stmt(block->stmts[i], child);
-    env_release(child);
+        if (sig == SIG_NONE) cp_co_checkpoint();
+    }
+    eval_scope_release(child);
     return sig;
 }
 
@@ -737,10 +920,10 @@ static CP_NOINLINE int eval_try(Node *n, Env *env) {
     g_depth = saved_depth;
     module_rollback(&mark);
     const char *msg = cp_last_error();
-    Env *scope = env_new(env);
+    Env *scope = eval_scope_new(env);
     env_define(scope, n->name, n->name_len, value_string(msg, (int)strlen(msg)));
     int sig = eval_block(n->else_branch, scope);
-    env_release(scope);
+    eval_scope_release(scope);
     return sig;
 }
 
@@ -808,10 +991,10 @@ static int eval_stmt(Node *n, Env *env) {
                 for (int i = 0; i < count; i++) {
                     Value *item = value_collection_at(items, i);
                     if (!item) break;
-                    Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
+                    Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
                     env_define(iter, n->name, n->name_len, value_copy(*item));
                     int sig = eval_block(n->then_branch, iter);
-                    env_release(iter);
+                    eval_scope_release(iter);
                     if (sig == SIG_BREAK) break;
                     if (sig == SIG_RETURN) {
                         value_free(items);
@@ -845,10 +1028,10 @@ static int eval_stmt(Node *n, Env *env) {
                 cp_abort();
             }
             for (long i = start; step > 0 ? i < stop : i > stop; i += step) {
-                Env *iter = env_new(env);   /* scope baru tiap iterasi (closure aman) */
+                Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
                 env_define(iter, n->name, n->name_len, value_number((int)i));
                 int sig = eval_block(n->then_branch, iter);
-                env_release(iter);
+                eval_scope_release(iter);
                 if (sig == SIG_BREAK) break;
                 if (sig == SIG_RETURN) return sig;
                 /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
@@ -888,6 +1071,7 @@ static void exec_top(Node *stmt, Env *env, int echo) {
         }
     }
     int sig = eval_stmt(stmt, env);
+    if (sig == SIG_NONE) cp_co_checkpoint();
     if (sig != SIG_NONE) {
         cp_report("Error line %d: %s outside %s\n", stmt->line,
                 sig == SIG_RETURN ? "return" : "break/continue",
@@ -912,4 +1096,6 @@ void eval_reset(void) {
     cp_try_reset();
     value_free(g_ret);
     g_ret = value_nil();
+    cp_cleanup_thread_cleanup();
+    env_thread_cleanup();
 }

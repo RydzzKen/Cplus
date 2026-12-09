@@ -21,7 +21,12 @@
   return `nil` with `would_block` instead of aborting on a non-blocking fd.
 - `make leaks` plus `tests/leaks.cp`/`tests/lsan.supp`: LeakSanitizer checks
   that Env, Value, string, and collection allocations return to zero; only the
-  program/module AST is allowed to live for the whole process.
+  program/module AST and its retained source buffers may live for the process.
+- Fondasi coroutine B5 (internal): thread-per-coroutine dengan stack sendiri,
+  run token eksklusif, dan scheduler checkpoint pada batas statement. API
+  `spawn`/`await` masih internal; sintaks bahasa menunggu batch B7.
+- `make tsan` kini menjalankan harness scheduler 1.000 coroutine, termasuk
+  round-robin, nested await, isolasi error, dan pengembalian Value.
 - Modul bawaan `crypto`: encoding/decoding Base64, Base64URL, hex, URL,
   data acak bytes/hex/integer yang aman, perbandingan timing-safe, dan cek bentuk hash.
 - `crypto.md5`, `crypto.sha1`, `crypto.sha256`, dan `crypto.sha512` memakai OpenSSL EVP

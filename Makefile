@@ -3,7 +3,8 @@ PREFIX ?= /usr/local
 # C11 dibutuhkan untuk _Thread_local: state runtime per-eksekusi harus
 # terpisah antar coroutine/thread (lihat src/context.h).
 CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/sqlite.c src/error.c src/main.c
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/sqlite.c src/error.c src/main.c
+CORE_SRC = $(filter-out src/main.c,$(SRC))
 TARGET  = cplus
 LDLIBS += -pthread
 
@@ -53,12 +54,12 @@ uninstall:
 	rm -f $(BINDIR)/$(TARGET)
 	rm -rf $(DESTDIR)$(PREFIX)/share/cplus
 
-test: $(TARGET)
-	sh tests/run.sh ./$(TARGET)
+test: $(TARGET) cplus-coroutine-test
+	CPLUS_CO_TEST=./cplus-coroutine-test sh tests/run.sh ./$(TARGET)
 
-# --- Build sanitizer (batch B1) -------------------------------------------
-# Jaring pengaman sebelum refactor fondasi. Binary sengaja dibuat di root repo
-# supaya <exedir>/lib tetap ditemukan, sama seperti ./cplus biasa.
+# --- Build sanitizer (B1) dan coroutine test harness (B5) -----------------
+# Binary sengaja dibuat di root repo supaya <exedir>/lib tetap ditemukan,
+# sama seperti ./cplus biasa.
 SAN_ASAN  = -fsanitize=address,undefined -fno-omit-frame-pointer \
             -fno-sanitize-recover=undefined
 SAN_UBSAN = -fsanitize=undefined -fno-omit-frame-pointer \
@@ -68,6 +69,18 @@ SAN_TSAN  = -fsanitize=thread -fno-omit-frame-pointer
 cplus-asan: $(SRC) .prefix
 	$(CC) $(CFLAGS) $(SAN_ASAN) $(SRC) -o $@ $(LDLIBS)
 
+cplus-coroutine-test: $(CORE_SRC) tests/coroutine_harness.c .prefix
+	$(CC) $(CFLAGS) -Isrc -DCPLUS_TESTING $(CORE_SRC) tests/coroutine_harness.c -o $@ $(LDLIBS)
+
+cplus-asan-coroutine-test: $(CORE_SRC) tests/coroutine_harness.c .prefix
+	$(CC) $(CFLAGS) -Isrc -DCPLUS_TESTING $(SAN_ASAN) $(CORE_SRC) tests/coroutine_harness.c -o $@ $(LDLIBS)
+
+cplus-ubsan-coroutine-test: $(CORE_SRC) tests/coroutine_harness.c .prefix
+	$(CC) $(CFLAGS) -Isrc -DCPLUS_TESTING $(SAN_UBSAN) $(CORE_SRC) tests/coroutine_harness.c -o $@ $(LDLIBS)
+
+cplus-tsan-coroutine-test: $(CORE_SRC) tests/coroutine_harness.c .prefix
+	$(CC) $(CFLAGS) -Isrc -DCPLUS_TESTING $(SAN_TSAN) $(CORE_SRC) tests/coroutine_harness.c -o $@ $(LDLIBS)
+
 cplus-ubsan: $(SRC) .prefix
 	$(CC) $(CFLAGS) $(SAN_UBSAN) $(SRC) -o $@ $(LDLIBS)
 
@@ -76,10 +89,10 @@ cplus-tsan: $(SRC) .prefix
 
 # detect_leaks=0: AST modul/program memang hidup seumur proses. Kebocoran
 # selain AST diperiksa terpisah oleh target `leaks` dengan suppressions.
-asan: cplus-asan
+asan: cplus-asan cplus-asan-coroutine-test
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-		sh tests/run.sh ./cplus-asan
+		CPLUS_CO_TEST=./cplus-asan-coroutine-test sh tests/run.sh ./cplus-asan
 
 # --- Kebocoran memori (batch B3) ------------------------------------------
 # Satu-satunya alokasi yang boleh hidup seumur proses adalah AST parser
@@ -87,22 +100,23 @@ asan: cplus-asan
 LSAN_ENV = ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
            LSAN_OPTIONS=suppressions=tests/lsan.supp
 
-leaks: cplus-asan
+leaks: cplus-asan cplus-asan-coroutine-test
 	$(LSAN_ENV) ./cplus-asan tests/stress.cp
 	$(LSAN_ENV) ./cplus-asan tests/leaks.cp
+	$(LSAN_ENV) ./cplus-asan-coroutine-test tests/coroutines.cp
 	@echo "leaks: bersih"
 
-ubsan: cplus-ubsan
+ubsan: cplus-ubsan cplus-ubsan-coroutine-test
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-		sh tests/run.sh ./cplus-ubsan
+		CPLUS_CO_TEST=./cplus-ubsan-coroutine-test sh tests/run.sh ./cplus-ubsan
 
-# TSan baru berguna setelah ada coroutine (batch B5). Target ini disiapkan
-# sekarang supaya build-nya tidak bit-rot.
-tsan: cplus-tsan
-	@echo "binary TSan siap: ./cplus-tsan (harness konkurensi menyusul di B5)"
+# Jalankan scheduler stress test di TSan setelah coroutine tersedia.
+tsan: cplus-tsan-coroutine-test
+	TSAN_OPTIONS=halt_on_error=1 ./cplus-tsan-coroutine-test tests/coroutines.cp
 
 clean:
-	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan .prefix
+	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan cplus-coroutine-test \
+		cplus-asan-coroutine-test cplus-ubsan-coroutine-test cplus-tsan-coroutine-test .prefix
 
 FORCE:
 .PHONY: all install uninstall test asan leaks ubsan tsan clean FORCE
