@@ -524,6 +524,38 @@ static int fetch_module_entry(const char *temp, const char *name,
     return 1;
 }
 
+/* Fallback for platforms where hard links are unavailable (e.g. Android/
+   Termux, where SELinux denies link() with EACCES): copies the staged file
+   to dest created with O_EXCL, so an existing module is never overwritten. */
+static int install_file_exclusive(const char *source, const char *dest) {
+    int fd = open(dest, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return 0; /* errno from open (EEXIST if dest already present) */
+    FILE *in = fopen(source, "rb");
+    FILE *out = in ? fdopen(fd, "wb") : NULL;
+    if (!out) {
+        int saved = errno;
+        if (in) fclose(in);
+        close(fd);
+        unlink(dest);
+        errno = saved;
+        return 0;
+    }
+    char buffer[8192];
+    size_t n;
+    int ok = 1;
+    while ((n = fread(buffer, 1, sizeof buffer, in)) > 0)
+        if (fwrite(buffer, 1, n, out) != n) { ok = 0; break; }
+    if (ferror(in)) ok = 0;
+    if (fclose(in) != 0) ok = 0;
+    if (fclose(out) != 0) ok = 0;
+    if (!ok) {
+        int saved = errno;
+        unlink(dest);
+        errno = saved;
+    }
+    return ok;
+}
+
 static int install_staged_module(const char *stage, const char *dest,
                                  const char *manifest_path,
                                  const InstalledModules *modules) {
@@ -534,11 +566,21 @@ static int install_staged_module(const char *stage, const char *dest,
         return 0;
     }
     if (link(stage, dest) != 0) {
-        fprintf(stderr, "cplus: failed to install module file '%s': %s\n",
-                dest, errno == EEXIST ? "already exists" : strerror(errno));
-        unlink(stage);
-        unlink(manifest_stage);
-        return 0;
+        int link_err = errno;
+        /* Hard links unavailable/restricted on this platform: fall back to
+           an exclusive-create copy (still never clobbers an existing file). */
+        int hard_link_unavailable = link_err == EACCES || link_err == EPERM ||
+            link_err == EXDEV || link_err == EMLINK || link_err == ENOSYS ||
+            link_err == EOPNOTSUPP;
+        int ok = hard_link_unavailable && install_file_exclusive(stage, dest);
+        if (!ok) {
+            int err = hard_link_unavailable ? errno : link_err;
+            fprintf(stderr, "cplus: failed to install module file '%s': %s\n",
+                    dest, err == EEXIST ? "already exists" : strerror(err));
+            unlink(stage);
+            unlink(manifest_stage);
+            return 0;
+        }
     }
     unlink(stage);
     if (rename(manifest_stage, manifest_path) != 0) {
