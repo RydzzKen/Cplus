@@ -9,6 +9,8 @@
   strings. PBKDF2-SHA256 is the default; scrypt and Argon2id are available when OpenSSL provides
   them. Verification compares in constant time and rejects malformed or oversized parameters.
 - Built-in `secret` module with `secret.read([prompt])` for reading terminal input without echo.
+- `secret.mask([prompt[, mask]])` for masked terminal input with backspace, Ctrl+U, UTF-8, and
+  signal-aware terminal restoration.
 - `cplus update [MODULE...]` to update installed registry modules, with confirmation, manifest
   tracking, local modification protection, and `--yes` / `--force` flags.
 

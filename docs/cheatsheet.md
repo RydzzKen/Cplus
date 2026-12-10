@@ -617,12 +617,19 @@ print(len(binary))                             # 4, termasuk byte NUL
 ```cplus
 import "secret"
 let password = secret.read("Password: ")
+let pin = secret.mask("PIN: ")            # tampilkan "*" per karakter
+let kode = secret.mask("Kode: ", "#")     # karakter mask custom
 ```
 
 `secret.read([prompt])` membaca satu baris dari controlling terminal tanpa echo. Prompt default-nya
 `Password: `. Fungsi ini butuh terminal interaktif dan memulihkan echo terminal setelah selesai atau
-saat mendapat sinyal interupsi. Lihat `examples/secret.cp`; contoh HMAC/PBKDF2 ada di
-`examples/crypto-kdf.cp` (memerlukan OpenSSL).
+saat mendapat sinyal interupsi.
+
+`secret.mask([prompt[, mask]])` membaca dengan menampilkan karakter mask (default `*`) sambil
+menyembunyikan karakter aslinya. Backspace, Ctrl+U (hapus baris), input UTF-8 (satu mask per
+codepoint), dan Ctrl+C didukung. `mask` harus satu karakter ASCII printable. Seperti `read`, fungsi ini
+butuh terminal interaktif dan memulihkan terminal saat selesai, error, atau menerima sinyal.
+Lihat `examples/secret.cp`; contoh HMAC/PBKDF2 ada di `examples/crypto-kdf.cp` (memerlukan OpenSSL).
 
 ## Waktu dan tanggal
 

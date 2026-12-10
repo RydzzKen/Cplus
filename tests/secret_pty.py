@@ -72,11 +72,9 @@ def echo_is_enabled(slave):
     return bool(termios.tcgetattr(slave)[3] & termios.ECHO)
 
 
-def main():
-    cplus = sys.argv[1]
-
+def require_tty(cplus, code, label):
     no_tty = subprocess.run(
-        [cplus, "-e", 'import "secret"\nsecret.read()'],
+        [cplus, "-e", code],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -84,20 +82,51 @@ def main():
         timeout=5,
     )
     if no_tty.returncode == 0 or b"requires an interactive controlling terminal" not in no_tty.stderr:
-        raise AssertionError(f"secret.read should require a TTY: {no_tty.stderr!r}")
+        raise AssertionError(f"{label} should require a TTY: {no_tty.stderr!r}")
+
+
+def run_masked(cplus, code, prompt, typed, expected):
+    proc, master, slave = start(cplus, ["-e", code])
+    output = read_until(master, proc, prompt)
+    os.write(master, typed)
+    read_remaining(master, proc, output)
+    status = proc.wait(timeout=1)
+    if status != 0:
+        raise AssertionError(f"secret.mask failed ({status}): {output!r}")
+    if expected not in output:
+        raise AssertionError(f"masked result missing: {output!r}")
+    if not echo_is_enabled(slave):
+        raise AssertionError("terminal echo was not restored after masked input")
+    os.close(master)
+    os.close(slave)
+    return output
+
+
+def main():
+    cplus = sys.argv[1]
+
+    require_tty(cplus, 'import "secret"\nsecret.read()', "secret.read")
+    require_tty(cplus, 'import "secret"\nsecret.mask()', "secret.mask")
 
     proc, master, slave = start(
         cplus,
         ["examples/secret.cp"],
     )
-    output = read_until(master, proc, b"Password: ")
+    output = read_until(master, proc, b"Password (hidden): ")
+    os.write(master, b"s3cr3t\n")
+    output += read_until(master, proc, b"Password (masked): ")
     os.write(master, b"s3cr3t\n")
     read_remaining(master, proc, output)
     status = proc.wait(timeout=1)
     if status != 0:
-        raise AssertionError(f"secret.read failed ({status}): {output!r}")
-    if b"s3cr3t" in output or b"Read 6 bytes; input was hidden." not in output:
-        raise AssertionError(f"input was echoed or result missing: {output!r}")
+        raise AssertionError(f"examples/secret.cp failed ({status}): {output!r}")
+    if b"s3cr3t" in output:
+        raise AssertionError(f"input was echoed: {output!r}")
+    if (b"Read 6 bytes; input was hidden." not in output or
+            b"Read 6 bytes; input was masked." not in output):
+        raise AssertionError(f"result missing: {output!r}")
+    if output.count(b"*") != 6:
+        raise AssertionError(f"unexpected mask output: {output!r}")
     if not echo_is_enabled(slave):
         raise AssertionError("terminal echo was not restored after reading")
     os.close(master)
@@ -116,6 +145,60 @@ def main():
         raise AssertionError("terminal echo was not restored after Ctrl+C")
     os.close(master)
     os.close(slave)
+
+    proc, master, slave = start(
+        cplus,
+        ["-e", 'import "secret"\nsecret.mask("Password: ")'],
+    )
+    read_until(master, proc, b"Password: ")
+    os.write(master, b"\x03")
+    status = proc.wait(timeout=5)
+    if status != -signal.SIGINT:
+        raise AssertionError(f"Ctrl+C mask was not propagated (status {status})")
+    if not echo_is_enabled(slave):
+        raise AssertionError("terminal echo was not restored after masked Ctrl+C")
+    os.close(master)
+    os.close(slave)
+
+    output = run_masked(
+        cplus,
+        'import "secret"\nlet s = secret.mask("Mask: ")\nprint("masked", len(s))',
+        b"Mask: ",
+        b"abc\x7f\x7fd\n",
+        b"masked 2",
+    )
+    if b"abc" in output or output.count(b"*") != 4:
+        raise AssertionError(f"backspace mask failed: {output!r}")
+
+    output = run_masked(
+        cplus,
+        'import "secret"\nlet s = secret.mask("Mask: ")\nprint("masked", len(s))',
+        b"Mask: ",
+        b"abc\x15d\n",
+        b"masked 1",
+    )
+    if b"abc" in output or output.count(b"*") != 4:
+        raise AssertionError(f"ctrl+u mask failed: {output!r}")
+
+    output = run_masked(
+        cplus,
+        'import "secret"\nlet s = secret.mask("Kode: ", "#")\nprint("masked", len(s))',
+        b"Kode: ",
+        b"ab\n",
+        b"masked 2",
+    )
+    if output.count(b"#") != 2 or b"*" in output:
+        raise AssertionError(f"custom mask failed: {output!r}")
+
+    output = run_masked(
+        cplus,
+        'import "secret"\nlet s = secret.mask("Kode: ")\nprint("len", len(s))',
+        b"Kode: ",
+        "\u00e9\n".encode("utf-8"),
+        b"len 2",
+    )
+    if "\u00e9".encode("utf-8") in output or output.count(b"*") != 1:
+        raise AssertionError(f"utf-8 mask failed: {output!r}")
 
 
 if __name__ == "__main__":

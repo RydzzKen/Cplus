@@ -723,11 +723,21 @@ expect_err "secret: terlalu banyak argumen" "requires 0 to 1 argument(s)" 1 "$CP
 secret.read("Password: ", "extra")'
 expect_err "secret: fungsi tak ada" "has no function 'getpass'" 1 "$CPLUS" -e 'import "secret"
 secret.getpass()'
+expect_err "secret: mask prompt bukan string" "requires prompt to be a string" 1 "$CPLUS" -e 'import "secret"
+secret.mask(1)'
+expect_err "secret: mask terlalu banyak argumen" "requires 0 to 2 argument(s)" 1 "$CPLUS" -e 'import "secret"
+secret.mask("Password: ", "*", "extra")'
+expect_err "secret: mask bukan string" "requires mask to be a string" 1 "$CPLUS" -e 'import "secret"
+secret.mask("Password: ", 1)'
+expect_err "secret: mask lebih dari satu karakter" "single printable ASCII" 1 "$CPLUS" -e 'import "secret"
+secret.mask("Password: ", "**")'
+expect_err "secret: mask bukan printable" "single printable ASCII" 1 "$CPLUS" -e 'import "secret"
+secret.mask("Password: ", "\n")'
 if command -v python3 >/dev/null 2>&1; then
     if python3 tests/secret_pty.py "$CPLUS"; then
-        ok "secret: input tersembunyi dan pemulihan terminal"
+        ok "secret: input tersembunyi/mask dan pemulihan terminal"
     else
-        bad "secret: input tersembunyi dan pemulihan terminal" "PTY test failed"
+        bad "secret: input tersembunyi/mask dan pemulihan terminal" "PTY test failed"
     fi
 else
     echo "  skip  secret PTY (python3 tidak ada)"

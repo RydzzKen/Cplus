@@ -680,12 +680,17 @@ dicontohkan di `examples/secret.cp`.
 ```cplus
 import "secret"
 let password = secret.read("Password: ")
+let pin = secret.mask("PIN: ")
 ```
 
 `secret.read([prompt])` membaca satu baris dari controlling terminal tanpa menampilkan karakter yang
 diketik. Tanpa prompt, teks `Password: ` digunakan. Fungsi ini memerlukan terminal interaktif; ia
 gagal dengan error jika `/dev/tty` tidak tersedia, dan memulihkan echo terminal setelah selesai atau
 ketika proses menerima sinyal interupsi.
+
+`secret.mask([prompt[, mask]])` melakukan hal yang sama tetapi menampilkan karakter mask (default
+`*`) saat mengetik. Backspace, Ctrl+U, input UTF-8, dan Ctrl+C didukung. Karakter mask harus satu
+ASCII printable, misalnya `secret.mask("Kode: ", "#")`.
 
 **`shell`** (bawaan, ditulis dalam C; POSIX). Jalankan perintah dengan output langsung atau ditangkap:
 
