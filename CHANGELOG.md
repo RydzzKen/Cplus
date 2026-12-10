@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7] - 2026-12-10
+
 ### Added
 
 - `crypto.hmac_sha256` and `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) when built with OpenSSL.

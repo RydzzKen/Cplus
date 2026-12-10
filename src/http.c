@@ -420,8 +420,8 @@ static Value do_request(int line, const char *name, const char *method,
                                    proxy ? strlen(proxy) : 0,
                                    &config.proxy_len) &&
                   http_wire_string(&wire,
-                                   user_agent ? user_agent : "cplus-http/0.4",
-                                   strlen(user_agent ? user_agent : "cplus-http/0.4"),
+                                   user_agent ? user_agent : "cplus-http/0.7",
+                                   strlen(user_agent ? user_agent : "cplus-http/0.7"),
                                    &config.user_agent_len);
     for (struct curl_slist *h = hdrs; wire_ok && h; h = h->next) {
         size_t len = strlen(h->data);

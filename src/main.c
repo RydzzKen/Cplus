@@ -11,7 +11,7 @@
 #include "async_io.h"
 #include <errno.h>
 
-#define CPLUS_VERSION "0.4"
+#define CPLUS_VERSION "0.7"
 
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)
