@@ -577,6 +577,8 @@ print(crypto.timing_safe_equal(token, token))  # true
 print(crypto.hmac_sha256("key", "message"))    # HMAC-SHA256, hex
 let salt = crypto.random_bytes(16)              # simpan salt bersama hasilnya
 let derived = crypto.pbkdf2("password", salt, 600000, 32)
+let stored = crypto.password_hash("password")   # simpan string ini saja
+print(crypto.password_verify("password", stored))  # true
 print(crypto.sha256("abc"))                    # ba7816bf...
 
 let binary = crypto.base64_decode("AAECAw==")
@@ -591,14 +593,24 @@ print(len(binary))                             # 4, termasuk byte NUL
 - `hmac_sha256(key, data)` menghasilkan HMAC-SHA256 dalam hex. `pbkdf2(password, salt, iterations, len)`
   menghasilkan PBKDF2-HMAC-SHA256 (`len`: 1–1 MiB byte) dalam hex; keduanya memerlukan OpenSSL.
   PBKDF2 berjalan sinkron dan dapat menahan evaluator selama perhitungan.
+- `password_hash(password [, options])` menghasilkan string PHC yang sudah memuat algoritma, parameter,
+  salt acak, dan hash. Default-nya PBKDF2-HMAC-SHA256 dengan 600.000 iterasi, salt 16 byte, dan hash
+  32 byte. `password_verify(password, hash)` mendeteksi algoritma dari string, menurunkan ulang, lalu
+  membandingkan secara constant-time. Hash rusak atau parameter di luar batas menghasilkan `false`.
+- Opsi `password_hash`: `algorithm` (`"pbkdf2"`, `"scrypt"`, atau `"argon2id"`), `len` (1–1024),
+  `salt_len` (8–64). Untuk PBKDF2: `iterations` (1–10.000.000). Untuk scrypt: `n` (pangkat dua,
+  2–1.048.576), `r` (1–32), `p` (1–16). Untuk Argon2id: `memory` dalam KiB (8–1.048.576),
+  `iterations` (1–64), `parallelism` (1–16). Argon2id membutuhkan OpenSSL 3.2+; scrypt membutuhkan
+  build OpenSSL dengan dukungan scrypt.
 - `is_md5`, `is_sha1`, dan `is_sha256` hanya memeriksa bentuk hex, bukan menghitung atau memvalidasi
   hash.
 - `md5`, `sha1`, `sha256`, dan `sha512` menghitung digest byte dan mengembalikan hex huruf kecil.
   Hash memakai OpenSSL EVP jika `libcrypto` tersedia saat build; tanpanya, pemanggilan fungsi hash
   memberi error, sementara fitur crypto lainnya tetap tersedia.
-- MD5 dan SHA-1 lemah untuk keamanan modern. Hash biasa bukan password hash; jangan gunakan langsung
-  untuk menyimpan password.
-- Contoh empat algoritma hash tersedia di `examples/crypto-hash.cp` (memerlukan build dengan OpenSSL).
+- MD5 dan SHA-1 lemah untuk keamanan modern. Hash biasa bukan password hash; gunakan
+  `password_hash`/`password_verify` untuk menyimpan dan memeriksa password.
+- Contoh empat algoritma hash tersedia di `examples/crypto-hash.cp`; contoh password hashing serta
+  HMAC/PBKDF2 ada di `examples/crypto-kdf.cp` (keduanya memerlukan build dengan OpenSSL).
 
 ## Modul secret
 

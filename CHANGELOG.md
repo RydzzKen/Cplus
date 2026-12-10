@@ -5,6 +5,9 @@
 ### Added
 
 - `crypto.hmac_sha256` and `crypto.pbkdf2` (PBKDF2-HMAC-SHA256) when built with OpenSSL.
+- `crypto.password_hash` and `crypto.password_verify` with PHC-encoded parameter, salt, and hash
+  strings. PBKDF2-SHA256 is the default; scrypt and Argon2id are available when OpenSSL provides
+  them. Verification compares in constant time and rejects malformed or oversized parameters.
 - Built-in `secret` module with `secret.read([prompt])` for reading terminal input without echo.
 - `cplus update [MODULE...]` to update installed registry modules, with confirmation, manifest
   tracking, local modification protection, and `--yes` / `--force` flags.

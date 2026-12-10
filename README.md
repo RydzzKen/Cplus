@@ -630,6 +630,8 @@ print(crypto.timing_safe_equal(token, token))   # true
 print(crypto.hmac_sha256("key", "message"))     # HMAC-SHA256, hex
 let salt = crypto.random_bytes(16)               # simpan salt bersama hasilnya
 let derived = crypto.pbkdf2("password", salt, 600000, 32)
+let stored = crypto.password_hash("password")    # simpan string ini saja
+print(crypto.password_verify("password", stored))  # true
 print(crypto.sha256("abc"))                     # ba7816bf...
 ```
 
@@ -645,22 +647,33 @@ print(crypto.sha256("abc"))                     # ba7816bf...
 | `crypto.timing_safe_equal(a, b)` | perbandingan constant-time |
 | `crypto.hmac_sha256(key, data)` | HMAC-SHA256, hasil hex |
 | `crypto.pbkdf2(password, salt, iterations, len)` | PBKDF2-HMAC-SHA256, `len` byte hasil (1–1 MiB), hasil hex |
+| `crypto.password_hash(password [, options])` | hash password berformat PHC (default PBKDF2-SHA256, salt acak) |
+| `crypto.password_verify(password, hash)` | verifikasi constant-time; hash rusak menghasilkan `false` |
 | `crypto.is_md5(s)` / `is_sha1(s)` / `is_sha256(s)` | cek bentuk hash hex (panjang dan karakter) |
 | `crypto.md5(s)` / `crypto.sha1(s)` / `crypto.sha256(s)` / `crypto.sha512(s)` | hash bytes, hasil hex huruf kecil |
 
 Fungsi decode mengembalikan string biner; `len`, `substr`, `==`, penggabungan, `fs`, `net.write`, dan
 `json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash menggunakan
-OpenSSL EVP; HMAC dan PBKDF2 juga memerlukan `libcrypto` saat build. Tanpa OpenSSL, fungsi-fungsi
-tersebut menampilkan error jelas sementara fungsi `crypto` lainnya tetap bekerja. PBKDF2 berjalan
-sinkron dan dapat menahan evaluator selama perhitungan berlangsung.
+OpenSSL EVP; HMAC, PBKDF2, dan password hashing juga memerlukan `libcrypto` saat build. Tanpa OpenSSL,
+fungsi-fungsi tersebut menampilkan error jelas sementara fungsi `crypto` lainnya tetap bekerja.
+PBKDF2 dan password hashing berjalan sinkron dan dapat menahan evaluator selama perhitungan
+berlangsung.
+
+`password_hash(password [, options])` menghasilkan string PHC yang memuat algoritma, parameter, salt
+acak, dan hash. Secara default fungsi ini memakai PBKDF2-HMAC-SHA256 dengan 600.000 iterasi, salt 16
+byte, dan hash 32 byte. Opsi `algorithm` dapat diisi `"pbkdf2"`, `"scrypt"`, atau `"argon2id"`;
+parameter lain mencakup `len`, `salt_len`, `iterations`, `n`/`r`/`p` (scrypt), serta
+`memory`/`iterations`/`parallelism` (Argon2id). Argon2id membutuhkan OpenSSL 3.2+ dan scrypt
+memerlukan build OpenSSL dengan dukungan scrypt. `password_verify(password, hash)` mendeteksi
+algoritma dari string dan membandingkan hasil secara constant-time; hash rusak atau parameter di luar
+batas menghasilkan `false`.
 
 MD5 dan SHA-1 sudah lemah untuk keamanan modern; gunakan hanya untuk kompatibilitas atau cek format
 lama. Hash biasa bukan password hash—jangan simpan password sebagai `md5`/`sha*` langsung. Untuk
-password, gunakan PBKDF2 dengan salt acak yang berbeda untuk setiap password dan bandingkan hasil
-menggunakan `crypto.timing_safe_equal`.
+password, gunakan `password_hash`/`password_verify`.
 Contoh pemanggilan keempat fungsi hash ada di `examples/crypto-hash.cp` dan memerlukan OpenSSL.
-Contoh PBKDF2/HMAC ada di `examples/crypto-kdf.cp`; input tanpa echo dicontohkan di
-`examples/secret.cp`.
+Contoh password hashing serta PBKDF2/HMAC ada di `examples/crypto-kdf.cp`; input tanpa echo
+dicontohkan di `examples/secret.cp`.
 
 **`secret`** (bawaan, input terminal tersembunyi):
 

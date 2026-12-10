@@ -653,6 +653,56 @@ sha1: a9993e364706816aba3e25717850c26c9cd0d89d
 sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 sha512: ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" \
         "$("$CPLUS" examples/crypto-hash.cp)"
+    expect_eq "crypto: password hash PBKDF2" "true false true true" "$("$CPLUS" -e 'import "crypto"
+let a = crypto.password_hash("rahasia", {"iterations": 1000, "len": 32})
+let b = crypto.password_hash("rahasia", {"iterations": 1000, "len": 32})
+print(crypto.password_verify("rahasia", a), crypto.password_verify("salah", a), a != b, substr(a, 0, 14) == "$pbkdf2-sha256")')"
+    expect_eq "crypto: password hash menolak hash rusak" "false false false false" "$("$CPLUS" -e 'import "crypto"
+let a = crypto.password_hash("rahasia", {"iterations": 1000})
+print(crypto.password_verify("rahasia", ""), crypto.password_verify("rahasia", "bukan-hash"), crypto.password_verify("rahasia", a + "x"), crypto.password_verify("rahasia", "$pbkdf2-sha256$i=0$AAAAAAAAAAA$AAAAAAAAAAA"))')"
+    expect_eq "crypto: password verify vektor PBKDF2 eksternal" "true false" "$("$CPLUS" -e 'import "crypto"
+let h = "$pbkdf2-sha256$i=1000$MTIzNDU2Nzg$6W6zZWJXJvZBAldl3eTY4ZT64o1Q97yLy2Zl2tnmG0Q"
+print(crypto.password_verify("rahasia", h), crypto.password_verify("salah", h))')"
+    if "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"algorithm": "scrypt", "n": 2, "len": 16})' >/dev/null 2>&1; then
+        expect_eq "crypto: password hash scrypt" "true false true" "$("$CPLUS" -e 'import "crypto"
+let a = crypto.password_hash("rahasia", {"algorithm": "scrypt", "n": 1024, "r": 8, "p": 1, "len": 16})
+print(crypto.password_verify("rahasia", a), crypto.password_verify("salah", a), substr(a, 0, 7) == "$scrypt")')"
+        expect_eq "crypto: password verify vektor scrypt eksternal" "true false" "$("$CPLUS" -e 'import "crypto"
+let h = "$scrypt$ln=10,r=8,p=1$MTIzNDU2Nzg$5Xnd1pLpLab92XkuGktV9Q"
+print(crypto.password_verify("rahasia", h), crypto.password_verify("salah", h))')"
+    else
+        echo "  skip  crypto: password hash scrypt (tidak tersedia)"
+    fi
+    if "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"algorithm": "argon2id", "memory": 8, "iterations": 1})' >/dev/null 2>&1; then
+        expect_eq "crypto: password hash argon2id" "true false true" "$("$CPLUS" -e 'import "crypto"
+let a = crypto.password_hash("rahasia", {"algorithm": "argon2id", "memory": 8192, "iterations": 1, "parallelism": 2, "len": 16})
+print(crypto.password_verify("rahasia", a), crypto.password_verify("salah", a), substr(a, 0, 9) == "$argon2id")')"
+        expect_eq "crypto: password verify vektor argon2id eksternal" "true false" "$("$CPLUS" -e 'import "crypto"
+let h = "$argon2id$v=19$m=8192,t=2,p=1$MTIzNDU2Nzg$lKGtdsJAeJzijbfAGY/R8A"
+print(crypto.password_verify("rahasia", h), crypto.password_verify("salah", h))')"
+    else
+        echo "  skip  crypto: password hash argon2id (tidak tersedia)"
+    fi
+    expect_err "crypto: password_hash jumlah argumen" "requires 1 or 2 argument(s)" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash()'
+    expect_err "crypto: password_hash opsi bukan dictionary" "option argument must be a dictionary" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", 1)'
+    expect_err "crypto: password_hash algoritma tidak dikenal" "option 'algorithm' must be" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"algorithm": "bcrypt"})'
+    expect_err "crypto: password_hash len invalid" "1 <= len <= 1024" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"len": 0})'
+    expect_err "crypto: password_hash salt_len invalid" "8 <= salt_len <= 64" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"salt_len": 4})'
+    expect_err "crypto: password_hash iterasi invalid" "1 <= iterations <= 10000000" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"iterations": 0})'
+    expect_err "crypto: password_hash scrypt n bukan pangkat dua" "must be a power of two" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"algorithm": "scrypt", "n": 1000})'
+    expect_err "crypto: password_hash argon2 memory invalid" "8 <= memory <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("x", {"algorithm": "argon2id", "memory": 4})'
+    expect_err "crypto: password_verify jumlah argumen" "requires 2 argument(s)" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_verify("x")'
 else
     expect_err "crypto: hash fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
 crypto.sha256("")'
@@ -660,6 +710,10 @@ crypto.sha256("")'
 crypto.hmac_sha256("key", "data")'
     expect_err "crypto: PBKDF2 fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
 crypto.pbkdf2("password", "salt", 1, 32)'
+    expect_err "crypto: password_hash fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_hash("password")'
+    expect_err "crypto: password_verify fallback tanpa OpenSSL" "without OpenSSL support" 1 "$CPLUS" -e 'import "crypto"
+crypto.password_verify("password", "hash")'
 fi
 
 echo "== modul secret"

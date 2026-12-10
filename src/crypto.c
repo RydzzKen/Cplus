@@ -13,6 +13,22 @@
 #ifdef HAVE_OPENSSL
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#include <openssl/core_names.h>
+#include <openssl/kdf.h>
+#include <openssl/params.h>
+#endif
+/* Nama parameter Argon2id baru tersedia di header OpenSSL yang lebih baru. */
+#ifndef OSSL_KDF_PARAM_ARGON2_MEMCOST
+#define OSSL_KDF_PARAM_ARGON2_MEMCOST "memcost"
+#endif
+#ifndef OSSL_KDF_PARAM_ARGON2_LANES
+#define OSSL_KDF_PARAM_ARGON2_LANES "lanes"
+#endif
+#ifndef OSSL_KDF_PARAM_ARGON2_VERSION
+#define OSSL_KDF_PARAM_ARGON2_VERSION "version"
+#endif
 #endif
 
 #define CRYPTO_MAX_RANDOM (1024 * 1024)   /* 1 MiB per permintaan */
@@ -592,6 +608,611 @@ static Value crypto_pbkdf2(int line, Value *args, int argc) {
 #endif
 }
 
+/* -------------------------------------------------------- password hashes */
+
+#define PWHASH_MIN_SALT      8
+#define PWHASH_MAX_SALT      64
+#define PWHASH_MAX_LEN       1024
+#define PWHASH_MAX_ITER      10000000
+#define PWHASH_MAX_MEM_KIB   (1024 * 1024)          /* 1 GiB */
+#define PWHASH_MAX_SCRYPT_N  (1 << 20)
+#define PWHASH_MAX_SCRYPT_R  32
+#define PWHASH_MAX_SCRYPT_P  16
+#define PWHASH_MAX_ARGON2_T  64
+#define PWHASH_MAX_ARGON2_P  16
+#define PWHASH_MAX_TEXT      4096
+#define PWHASH_SCRYPT_MAXMEM (2ULL * 1024 * 1024 * 1024)
+
+#ifdef HAVE_OPENSSL
+
+typedef struct {
+    int algorithm;      /* 0 = pbkdf2-sha256, 1 = scrypt, 2 = argon2id */
+    int len;
+    int salt_len;
+    int iterations;     /* PBKDF2 atau Argon2id */
+    int memory;         /* Argon2id, KiB */
+    int parallelism;    /* Argon2id */
+    int scrypt_n;
+    int scrypt_r;
+    int scrypt_p;
+} PwOptions;
+
+typedef struct {
+    const char *key;
+    int key_len;
+    long value;
+} PwParam;
+
+static void secure_wipe(void *p, size_t n) {
+    volatile unsigned char *v = p;
+    for (size_t i = 0; i < n; i++) v[i] = 0;
+}
+
+static void pw_check_int(int line, const char *fn, const char *what,
+                         int value, int lo, int hi) {
+    if (value < lo || value > hi) {
+        cp_report("Error line %d: crypto.%s() requires %d <= %s <= %d\n",
+                  line, fn, lo, what, hi);
+        cp_abort();
+    }
+}
+
+static Value *pw_opt(Value opts, const char *name) {
+    return opts.type == VAL_DICT
+        ? value_dict_get(opts, name, (int)strlen(name)) : NULL;
+}
+
+static int pw_opt_int(int line, Value opts, const char *fn,
+                      const char *name, int fallback) {
+    Value *v = pw_opt(opts, name);
+    if (!v) return fallback;
+    if (v->type != VAL_NUMBER) {
+        cp_report("Error line %d: crypto.%s() option '%s' must be a number\n",
+                  line, fn, name);
+        cp_abort();
+    }
+    return v->ival;
+}
+
+static const char *pw_opt_string(int line, Value opts, const char *fn,
+                                 const char *name) {
+    Value *v = pw_opt(opts, name);
+    if (!v) return NULL;
+    if (v->type != VAL_STRING) {
+        cp_report("Error line %d: crypto.%s() option '%s' must be a string\n",
+                  line, fn, name);
+        cp_abort();
+    }
+    if (v->sval && memchr(v->sval, '\0', (size_t)v->slen)) {
+        cp_report("Error line %d: crypto.%s() option '%s' must not contain "
+                  "NUL bytes\n", line, fn, name);
+        cp_abort();
+    }
+    return v->sval ? v->sval : "";
+}
+
+static PwOptions pw_parse_options(int line, const char *fn, Value opts) {
+    PwOptions o = {
+        .algorithm = 0,
+        .len = 32,
+        .salt_len = 16,
+        .iterations = 600000,
+        .memory = 65536,
+        .parallelism = 1,
+        .scrypt_n = 16384,
+        .scrypt_r = 8,
+        .scrypt_p = 1
+    };
+
+    const char *algorithm = pw_opt_string(line, opts, fn, "algorithm");
+    if (algorithm) {
+        if (strcmp(algorithm, "pbkdf2") == 0 ||
+            strcmp(algorithm, "pbkdf2-sha256") == 0) {
+            o.algorithm = 0;
+        } else if (strcmp(algorithm, "scrypt") == 0) {
+            o.algorithm = 1;
+        } else if (strcmp(algorithm, "argon2id") == 0) {
+            o.algorithm = 2;
+        } else {
+            cp_report("Error line %d: crypto.%s() option 'algorithm' must be "
+                      "\"pbkdf2\", \"scrypt\", or \"argon2id\"\n", line, fn);
+            cp_abort();
+        }
+    }
+
+    o.len = pw_opt_int(line, opts, fn, "len", o.len);
+    pw_check_int(line, fn, "len", o.len, 1, PWHASH_MAX_LEN);
+    o.salt_len = pw_opt_int(line, opts, fn, "salt_len", o.salt_len);
+    pw_check_int(line, fn, "salt_len", o.salt_len,
+                 PWHASH_MIN_SALT, PWHASH_MAX_SALT);
+
+    if (o.algorithm == 0) {
+        o.iterations = pw_opt_int(line, opts, fn, "iterations", o.iterations);
+        pw_check_int(line, fn, "iterations", o.iterations, 1, PWHASH_MAX_ITER);
+    } else if (o.algorithm == 1) {
+        o.scrypt_n = pw_opt_int(line, opts, fn, "n", o.scrypt_n);
+        o.scrypt_r = pw_opt_int(line, opts, fn, "r", o.scrypt_r);
+        o.scrypt_p = pw_opt_int(line, opts, fn, "p", o.scrypt_p);
+        pw_check_int(line, fn, "n", o.scrypt_n, 2, PWHASH_MAX_SCRYPT_N);
+        if ((o.scrypt_n & (o.scrypt_n - 1)) != 0) {
+            cp_report("Error line %d: crypto.%s() option 'n' must be a power "
+                      "of two\n", line, fn);
+            cp_abort();
+        }
+        pw_check_int(line, fn, "r", o.scrypt_r, 1, PWHASH_MAX_SCRYPT_R);
+        pw_check_int(line, fn, "p", o.scrypt_p, 1, PWHASH_MAX_SCRYPT_P);
+        uint64_t mem = (uint64_t)o.scrypt_n * (uint64_t)o.scrypt_r * 128ULL;
+        if (mem > 1073741824ULL) {
+            cp_report("Error line %d: crypto.%s() scrypt parameters need more "
+                      "than 1 GiB of memory\n", line, fn);
+            cp_abort();
+        }
+    } else {
+        o.memory = pw_opt_int(line, opts, fn, "memory", o.memory);
+        o.iterations = pw_opt_int(line, opts, fn, "iterations", o.iterations);
+        o.parallelism = pw_opt_int(line, opts, fn, "parallelism", o.parallelism);
+        pw_check_int(line, fn, "memory", o.memory, 8, PWHASH_MAX_MEM_KIB);
+        pw_check_int(line, fn, "iterations", o.iterations, 1, PWHASH_MAX_ARGON2_T);
+        pw_check_int(line, fn, "parallelism", o.parallelism, 1,
+                     PWHASH_MAX_ARGON2_P);
+    }
+    return o;
+}
+
+static void pw_derive_pbkdf2(int line, const char *fn, const char *password,
+                             int password_len, const unsigned char *salt,
+                             int salt_len, int iterations,
+                             unsigned char *out, int out_len) {
+    if (PKCS5_PBKDF2_HMAC(password, password_len, salt, salt_len, iterations,
+                          EVP_sha256(), out_len, out) != 1) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, fn);
+        cp_abort();
+    }
+}
+
+static void pw_derive_scrypt(int line, const char *fn, const char *password,
+                             int password_len, const unsigned char *salt,
+                             int salt_len, int n, int r, int p,
+                             unsigned char *out, int out_len) {
+#if !defined(OPENSSL_NO_SCRYPT) && OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (EVP_PBE_scrypt(password, (size_t)password_len, salt, (size_t)salt_len,
+                       (uint64_t)n, (uint64_t)r, (uint64_t)p,
+                       PWHASH_SCRYPT_MAXMEM, out, (size_t)out_len) != 1) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, fn);
+        cp_abort();
+    }
+#else
+    (void)password;
+    (void)password_len;
+    (void)salt;
+    (void)salt_len;
+    (void)n;
+    (void)r;
+    (void)p;
+    (void)out;
+    (void)out_len;
+    cp_report("Error line %d: crypto.%s() is unavailable: this build has no "
+              "scrypt support\n", line, fn);
+    cp_abort();
+#endif
+}
+
+static void pw_derive_argon2id(int line, const char *fn, const char *password,
+                               int password_len, const unsigned char *salt,
+                               int salt_len, int memory, int iterations,
+                               int parallelism, unsigned char *out,
+                               int out_len) {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "ARGON2ID", NULL);
+    if (!kdf) {
+        cp_report("Error line %d: crypto.%s() is unavailable: this OpenSSL "
+                  "build has no Argon2id support\n", line, fn);
+        cp_abort();
+    }
+    EVP_KDF_CTX *ctx = EVP_KDF_CTX_new(kdf);
+    EVP_KDF_free(kdf);
+    if (!ctx) {
+        cp_report("Error line %d: crypto.%s() could not allocate an OpenSSL "
+                  "KDF context\n", line, fn);
+        cp_abort();
+    }
+
+    unsigned int mem = (unsigned int)memory;
+    unsigned int iter = (unsigned int)iterations;
+    unsigned int lanes = (unsigned int)parallelism;
+    unsigned int version = 19;
+    OSSL_PARAM params[7];
+    int n = 0;
+    params[n++] = OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_PASSWORD, (void *)password, (size_t)password_len);
+    params[n++] = OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_SALT, (void *)salt, (size_t)salt_len);
+    params[n++] = OSSL_PARAM_construct_uint(
+        OSSL_KDF_PARAM_ARGON2_MEMCOST, &mem);
+    params[n++] = OSSL_PARAM_construct_uint(OSSL_KDF_PARAM_ITER, &iter);
+    /* Lanes memengaruhi hasil; threads tidak. Biarkan OpenSSL memakai satu
+     * thread agar tidak perlu mengaktifkan dukungan thread global. */
+    params[n++] = OSSL_PARAM_construct_uint(
+        OSSL_KDF_PARAM_ARGON2_LANES, &lanes);
+    params[n++] = OSSL_PARAM_construct_uint(
+        OSSL_KDF_PARAM_ARGON2_VERSION, &version);
+    params[n] = OSSL_PARAM_construct_end();
+
+    int ok = EVP_KDF_derive(ctx, out, (size_t)out_len, params);
+    EVP_KDF_CTX_free(ctx);
+    if (ok != 1) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, fn);
+        cp_abort();
+    }
+#else
+    (void)password;
+    (void)password_len;
+    (void)salt;
+    (void)salt_len;
+    (void)memory;
+    (void)iterations;
+    (void)parallelism;
+    (void)out;
+    (void)out_len;
+    cp_report("Error line %d: crypto.%s() requires OpenSSL 3.0 or newer\n",
+              line, fn);
+    cp_abort();
+#endif
+}
+
+static int pw_b64_encode(const unsigned char *data, int len,
+                         char *out, size_t cap) {
+    size_t need = ((size_t)len + 2) / 3 * 4 + 1;
+    if (need > cap) return 0;
+    size_t o = 0;
+    for (int i = 0; i < len; i += 3) {
+        unsigned a = data[i];
+        unsigned b = i + 1 < len ? data[i + 1] : 0;
+        unsigned c = i + 2 < len ? data[i + 2] : 0;
+        out[o++] = B64_STD[a >> 2];
+        out[o++] = B64_STD[((a & 3) << 4) | (b >> 4)];
+        if (i + 1 < len) out[o++] = B64_STD[((b & 15) << 2) | (c >> 6)];
+        if (i + 2 < len) out[o++] = B64_STD[c & 63];
+    }
+    out[o] = '\0';
+    return (int)o;
+}
+
+static int pw_b64_decode(const char *s, int len, unsigned char *out,
+                         int cap, int *out_len) {
+    if (len < 0 || (size_t)len > ((size_t)cap + 2) / 3 * 4) return 0;
+    Value v = base64_decode(s, len, 0);
+    if (v.type != VAL_STRING) return 0;
+    int ok = v.slen <= cap;
+    if (ok) {
+        memcpy(out, v.sval, (size_t)v.slen);
+        *out_len = v.slen;
+    }
+    secure_wipe(v.sval, (size_t)v.slen);
+    value_free(v);
+    return ok;
+}
+
+static int pw_parse_uint(const char *s, int len, long *out) {
+    if (len < 1 || len > 9) return 0;
+    long v = 0;
+    for (int i = 0; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        v = v * 10 + (s[i] - '0');
+        if (v > 2147483647L) return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+/* Format parameter PHC: "k=v,k=v,...". Urutan bebas, kunci unik. */
+static int pw_parse_params(const char *s, int len, PwParam *out, int max,
+                           int *count) {
+    int n = 0;
+    int pos = 0;
+    while (pos < len) {
+        int start = pos;
+        while (pos < len && s[pos] != ',') pos++;
+        int tok_len = pos - start;
+        if (tok_len <= 0) return 0;
+        int eq = -1;
+        for (int i = 0; i < tok_len; i++) {
+            if (s[start + i] == '=') { eq = i; break; }
+        }
+        if (eq <= 0 || eq >= tok_len - 1 || eq > 15) return 0;
+        for (int i = 0; i < n; i++) {
+            if (out[i].key_len == eq &&
+                strncmp(out[i].key, s + start, (size_t)eq) == 0) return 0;
+        }
+        if (n >= max) return 0;
+        long value = 0;
+        if (!pw_parse_uint(s + start + eq + 1, tok_len - eq - 1, &value))
+            return 0;
+        out[n].key = s + start;
+        out[n].key_len = eq;
+        out[n].value = value;
+        n++;
+        if (pos < len) {
+            pos++;                      /* lewati koma */
+            if (pos == len) return 0;   /* koma di akhir */
+        }
+    }
+    *count = n;
+    return 1;
+}
+
+static int pw_param(const PwParam *ps, int n, const char *key, long *out) {
+    int klen = (int)strlen(key);
+    for (int i = 0; i < n; i++) {
+        if (ps[i].key_len == klen &&
+            strncmp(ps[i].key, key, (size_t)klen) == 0) {
+            *out = ps[i].value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int pw_params_known(const PwParam *ps, int n,
+                           const char *const *keys) {
+    for (int i = 0; i < n; i++) {
+        int found = 0;
+        for (int k = 0; keys[k]; k++) {
+            if (ps[i].key_len == (int)strlen(keys[k]) &&
+                strncmp(ps[i].key, keys[k], (size_t)ps[i].key_len) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* Pisahkan "$skema$parameter$salt$hash" menjadi field. */
+static int pw_split(const char *s, int len, const char **field, int *field_len,
+                    int max) {
+    if (len <= 0 || s[0] != '$') return -1;
+    int n = 0;
+    int pos = 0;
+    for (;;) {
+        if (n >= max) return -1;
+        int start = pos;
+        while (pos < len && s[pos] != '$') pos++;
+        field[n] = s + start;
+        field_len[n] = pos - start;
+        n++;
+        if (pos >= len) break;
+        pos++;                          /* lewati '$' */
+    }
+    return n;
+}
+
+static int pw_bytes_equal(const unsigned char *a, const unsigned char *b,
+                          int len) {
+    volatile unsigned int diff = 0;
+    for (int i = 0; i < len; i++) diff |= (unsigned int)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+static int pw_scheme_is(const char *s, int len, const char *want) {
+    return len == (int)strlen(want) && strncmp(s, want, (size_t)len) == 0;
+}
+
+static Value crypto_password_hash(int line, Value *args, int argc) {
+    const char *name = "password_hash";
+    if (argc != 1 && argc != 2) {
+        cp_report("Error line %d: crypto.%s() requires 1 or 2 argument(s)\n",
+                  line, name);
+        cp_abort();
+    }
+    int password_len = 0;
+    const char *password = need_string(line, name, args[0], &password_len,
+                                       "password");
+    Value opts = argc == 2 ? args[1] : value_nil();
+    if (argc == 2 && opts.type != VAL_DICT) {
+        cp_report("Error line %d: crypto.%s() option argument must be a "
+                  "dictionary\n", line, name);
+        cp_abort();
+    }
+    PwOptions o = pw_parse_options(line, name, opts);
+
+    unsigned char salt[PWHASH_MAX_SALT];
+    unsigned char derived[PWHASH_MAX_LEN];
+    char salt_b64[128];
+    char hash_b64[1400];
+    char params[128];
+    char encoded[2048];
+    const char *scheme = NULL;
+
+    random_fill(line, salt, (size_t)o.salt_len);
+    if (o.algorithm == 0) {
+        pw_derive_pbkdf2(line, name, password, password_len, salt, o.salt_len,
+                         o.iterations, derived, o.len);
+        snprintf(params, sizeof params, "i=%d", o.iterations);
+        scheme = "pbkdf2-sha256";
+    } else if (o.algorithm == 1) {
+        pw_derive_scrypt(line, name, password, password_len, salt, o.salt_len,
+                         o.scrypt_n, o.scrypt_r, o.scrypt_p, derived, o.len);
+        int ln = 1;
+        while ((1 << ln) < o.scrypt_n) ln++;
+        snprintf(params, sizeof params, "ln=%d,r=%d,p=%d",
+                 ln, o.scrypt_r, o.scrypt_p);
+        scheme = "scrypt";
+    } else {
+        pw_derive_argon2id(line, name, password, password_len, salt,
+                           o.salt_len, o.memory, o.iterations, o.parallelism,
+                           derived, o.len);
+        scheme = "argon2id";
+    }
+
+    if (!pw_b64_encode(salt, o.salt_len, salt_b64, sizeof salt_b64) ||
+        !pw_b64_encode(derived, o.len, hash_b64, sizeof hash_b64)) {
+        cp_report("Error line %d: crypto.%s() encoded value is too large\n",
+                  line, name);
+        cp_abort();
+    }
+    int n;
+    if (o.algorithm == 2) {
+        /* Format PHC Argon2id: versi berada di field tersendiri. */
+        n = snprintf(encoded, sizeof encoded, "$%s$v=19$m=%d,t=%d,p=%d$%s$%s",
+                     scheme, o.memory, o.iterations, o.parallelism,
+                     salt_b64, hash_b64);
+    } else {
+        n = snprintf(encoded, sizeof encoded, "$%s$%s$%s$%s",
+                     scheme, params, salt_b64, hash_b64);
+    }
+    if (n < 0 || (size_t)n >= sizeof encoded) {
+        cp_report("Error line %d: crypto.%s() encoded value is too large\n",
+                  line, name);
+        cp_abort();
+    }
+
+    Value result = value_string(encoded, n);
+    secure_wipe(salt, sizeof salt);
+    secure_wipe(derived, sizeof derived);
+    secure_wipe(encoded, sizeof encoded);
+    return result;
+}
+
+/* Parse parameter hash, lalu turunkan ulang dan bandingkan constant-time.
+ * Hash yang rusak/tidak didukung menghasilkan false, bukan error. */
+static Value crypto_password_verify(int line, Value *args, int argc) {
+    const char *name = "password_verify";
+    need_count(line, name, argc, 2);
+    int password_len = 0, encoded_len = 0;
+    const char *password = need_string(line, name, args[0], &password_len,
+                                       "password");
+    const char *encoded = need_string(line, name, args[1], &encoded_len,
+                                      "hash");
+
+    if (encoded_len <= 0 || encoded_len > PWHASH_MAX_TEXT) return value_bool(0);
+    if (memchr(encoded, '\0', (size_t)encoded_len)) return value_bool(0);
+
+    const char *field[7];
+    int field_len[7];
+    int nf = pw_split(encoded, encoded_len, field, field_len, 7);
+    if (nf < 5) return value_bool(0);
+
+    int algorithm;
+    if (pw_scheme_is(field[1], field_len[1], "pbkdf2-sha256")) algorithm = 0;
+    else if (pw_scheme_is(field[1], field_len[1], "scrypt")) algorithm = 1;
+    else if (pw_scheme_is(field[1], field_len[1], "argon2id")) algorithm = 2;
+    else return value_bool(0);
+
+    /* Argon2id standar memakai field versi tersendiri: $argon2id$v=19$... */
+    const char *params_field;
+    int params_len;
+    const char *salt_field;
+    int salt_field_len;
+    const char *hash_field;
+    int hash_field_len;
+    if (algorithm == 2) {
+        if (nf != 6 || !pw_scheme_is(field[2], field_len[2], "v=19"))
+            return value_bool(0);
+        params_field = field[3];
+        params_len = field_len[3];
+        salt_field = field[4];
+        salt_field_len = field_len[4];
+        hash_field = field[5];
+        hash_field_len = field_len[5];
+    } else {
+        if (nf != 5) return value_bool(0);
+        params_field = field[2];
+        params_len = field_len[2];
+        salt_field = field[3];
+        salt_field_len = field_len[3];
+        hash_field = field[4];
+        hash_field_len = field_len[4];
+    }
+
+    PwParam ps[8];
+    int np = 0;
+    if (!pw_parse_params(params_field, params_len, ps, 8, &np))
+        return value_bool(0);
+
+    unsigned char salt[PWHASH_MAX_SALT];
+    unsigned char expected[PWHASH_MAX_LEN];
+    unsigned char derived[PWHASH_MAX_LEN];
+    int salt_len = 0;
+    int expected_len = 0;
+    long v1 = 0, v2 = 0, v3 = 0;
+
+    if (algorithm == 0) {
+        static const char *const keys[] = { "i", NULL };
+        if (!pw_params_known(ps, np, keys) ||
+            !pw_param(ps, np, "i", &v1) ||
+            v1 < 1 || v1 > PWHASH_MAX_ITER) return value_bool(0);
+    } else if (algorithm == 1) {
+        static const char *const keys[] = { "ln", "r", "p", NULL };
+        if (!pw_params_known(ps, np, keys) ||
+            !pw_param(ps, np, "ln", &v1) ||
+            !pw_param(ps, np, "r", &v2) ||
+            !pw_param(ps, np, "p", &v3) ||
+            v1 < 1 || v1 > 20 ||
+            v2 < 1 || v2 > PWHASH_MAX_SCRYPT_R ||
+            v3 < 1 || v3 > PWHASH_MAX_SCRYPT_P) return value_bool(0);
+        if (((uint64_t)1 << v1) * (uint64_t)v2 * 128ULL > 1073741824ULL)
+            return value_bool(0);
+    } else {
+        static const char *const keys[] = { "m", "t", "p", NULL };
+        long mem = 0, iter = 0, par = 0;
+        if (!pw_params_known(ps, np, keys) ||
+            !pw_param(ps, np, "m", &mem) ||
+            !pw_param(ps, np, "t", &iter) ||
+            !pw_param(ps, np, "p", &par) ||
+            mem < 8 || mem > PWHASH_MAX_MEM_KIB ||
+            iter < 1 || iter > PWHASH_MAX_ARGON2_T ||
+            par < 1 || par > PWHASH_MAX_ARGON2_P) return value_bool(0);
+        v1 = mem; v2 = iter; v3 = par;
+    }
+
+    if (!pw_b64_decode(salt_field, salt_field_len, salt, (int)sizeof salt,
+                       &salt_len) ||
+        !pw_b64_decode(hash_field, hash_field_len, expected,
+                       (int)sizeof expected, &expected_len))
+        return value_bool(0);
+    if (salt_len < PWHASH_MIN_SALT || salt_len > PWHASH_MAX_SALT ||
+        expected_len < 1 || expected_len > PWHASH_MAX_LEN)
+        return value_bool(0);
+
+    if (algorithm == 0) {
+        pw_derive_pbkdf2(line, name, password, password_len, salt, salt_len,
+                         (int)v1, derived, expected_len);
+    } else if (algorithm == 1) {
+        pw_derive_scrypt(line, name, password, password_len, salt, salt_len,
+                         (int)(1L << v1), (int)v2, (int)v3, derived,
+                         expected_len);
+    } else {
+        pw_derive_argon2id(line, name, password, password_len, salt, salt_len,
+                           (int)v1, (int)v2, (int)v3, derived, expected_len);
+    }
+
+    Value result = value_bool(pw_bytes_equal(derived, expected, expected_len));
+    secure_wipe(salt, sizeof salt);
+    secure_wipe(expected, sizeof expected);
+    secure_wipe(derived, sizeof derived);
+    return result;
+}
+
+#else
+
+static Value crypto_password_hash(int line, Value *args, int argc) {
+    (void)args;
+    (void)argc;
+    crypto_unavailable(line, "password_hash");
+    return value_nil();
+}
+
+static Value crypto_password_verify(int line, Value *args, int argc) {
+    (void)args;
+    (void)argc;
+    crypto_unavailable(line, "password_verify");
+    return value_nil();
+}
+
+#endif
+
 Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "base64_encode") || fn_is(fn, fnlen, "base64_decode") ||
         fn_is(fn, fnlen, "base64url_encode") || fn_is(fn, fnlen, "base64url_decode")) {
@@ -634,6 +1255,10 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "random_int"))   return crypto_random_int(line, args, argc);
     if (fn_is(fn, fnlen, "hmac_sha256")) return crypto_hmac_sha256(line, args, argc);
     if (fn_is(fn, fnlen, "pbkdf2"))      return crypto_pbkdf2(line, args, argc);
+    if (fn_is(fn, fnlen, "password_hash"))
+        return crypto_password_hash(line, args, argc);
+    if (fn_is(fn, fnlen, "password_verify"))
+        return crypto_password_verify(line, args, argc);
     if (fn_is(fn, fnlen, "md5"))    return crypto_hash(line, "md5", args, argc, 0);
     if (fn_is(fn, fnlen, "sha1"))   return crypto_hash(line, "sha1", args, argc, 1);
     if (fn_is(fn, fnlen, "sha256")) return crypto_hash(line, "sha256", args, argc, 2);

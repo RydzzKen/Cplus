@@ -12,6 +12,7 @@
  *   random_bytes(n), random_hex(n), random_int(min, max)
  *   timing_safe_equal(a, b)
  *   hmac_sha256(key, data), pbkdf2(password, salt, iterations, len)
+ *   password_hash(password [, options]), password_verify(password, hash)
  *   is_md5(s), is_sha1(s), is_sha256(s)
  *   md5(s), sha1(s), sha256(s), sha512(s)
  *

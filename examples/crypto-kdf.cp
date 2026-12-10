@@ -9,3 +9,9 @@ let salt = crypto.random_bytes(16)
 let derived = crypto.pbkdf2("example password", salt, 600000, 32)
 print("Salt:", crypto.hex_encode(salt))
 print("PBKDF2-HMAC-SHA256:", derived)
+
+# Simpan hanya string ini; salt dan parameter sudah ikut terenkode.
+let stored = crypto.password_hash("example password", {"iterations": 100000})
+let valid = crypto.password_verify("example password", stored)
+let invalid = crypto.password_verify("wrong password", stored)
+print("Password verify:", valid, invalid)
