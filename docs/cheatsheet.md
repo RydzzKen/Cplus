@@ -419,7 +419,14 @@ net.close(server)
 - `net.set_nonblock(fd [, on])` / `net.is_nonblock(fd)` mengatur mode non-blocking. Saat tidak ada
   data, `net.accept`/`net.read` mengembalikan `nil` dan `net.last_error()` menjadi `"would_block"`;
   `net.write` mengembalikan jumlah byte yang sudah terkirim. Nilai `net.last_error()` lain:
-  `"none"`, `"timeout"`, `"closed"`, `"error"`.
+  `"none"`, `"timeout"`, `"closed"`, `"error"`, `"resolve_error"`, `"connection_refused"`.
+- Primitif tingkat fd untuk facade external `socket` (`cplus install socket`): `net.socket(family, type)`
+  (`AF_INET`=2, `SOCK_STREAM`=1, `SOCK_DGRAM`=2), `net.bind(fd, host, port)`, `net.listen_fd(fd [, backlog])`,
+  `net.connect_fd(fd, host, port [, timeout_ms])`, `net.accept_addr(fd)` → `[fd, [host, port]]`,
+  `net.sendto(fd, data, host, port)`, `net.recvfrom(fd [, max])` → `[data, [host, port]]`,
+  `net.getsockname(fd)` / `net.getpeername(fd)` → `[host, port]`, dan `net.shutdown(fd, how)`.
+  Kegagalan primitif ini mengembalikan `nil` (bukan abort), termasuk timeout/refused pada `connect_fd`;
+  `timeout_ms` `-1` = blocking. Untuk API `socket.socket(...)` ala Python, pakai modul `socket`.
 - Socket default tetap blocking per operasi; tidak ada TLS. String C+ menyimpan panjang eksplisit,
   jadi byte `\x00` aman dikirim lewat `net.write` dan dibaca lewat `net.read`.
 

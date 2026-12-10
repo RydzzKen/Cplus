@@ -20,6 +20,23 @@
  *          langsung kembali. Memungkinkan event loop banyak koneksi tanpa
  *          thread, mis. di modul harbor.
  *
+ * Primitif tingkat fd (dipakai facade external `socket`):
+ *   net.socket(family, type) -> fd                  family hanya AF_INET (2);
+ *       type SOCK_STREAM (1) atau SOCK_DGRAM (2). nil bila gagal.
+ *   net.bind(fd, host, port) -> true                host "*" = semua interface.
+ *   net.listen_fd(fd [, backlog]) -> true
+ *   net.connect_fd(fd, host, port [, timeout_ms]) -> true
+ *       timeout_ms -1 (default) = blocking; gagal/timeout/refused -> nil,
+ *       beda dari net.connect yang abort.
+ *   net.accept_addr(fd) -> [fd_client, [host, port]]
+ *   net.sendto(fd, data, host, port) -> byte terkirim
+ *   net.recvfrom(fd [, max]) -> [data, [host, port]]
+ *   net.getsockname(fd) / net.getpeername(fd) -> [host, port]
+ *   net.shutdown(fd, how) -> true                   how 0/1/2 = RD/WR/RDWR
+ *   Kegagalan primitif ini mengembalikan nil dengan net.last_error()
+ *   ("timeout", "connection_refused", "resolve_error", "would_block",
+ *   "closed", "error"); kesalahan pemakaian (tipe/jumlah argumen) tetap abort.
+ *
  * Socket diwakili nomor file descriptor (number). Operasi baca/tulis tetap
  * blocking; gunakan net.select untuk menunggu fd siap sebelum membaca.
  *

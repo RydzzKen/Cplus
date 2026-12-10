@@ -1013,6 +1013,92 @@ print(net.read(c, 16))
 net.close(c)
 net.close(a)
 net.close(s)')"
+expect_eq "net primitif fd: TCP" "true
+true
+127.0.0.1
+true
+true
+true
+none
+true
+true
+true
+halo
+balas
+true
+true closed" "$("$CPLUS" -e 'import "net"
+let srv = net.socket(2, 1)
+print(srv >= 0)
+print(net.bind(srv, "127.0.0.1", 0))
+let name = net.getsockname(srv)
+print(name[0])
+print(name[1] > 0)
+let port = name[1]
+print(net.listen_fd(srv))
+let cli = net.socket(2, 1)
+print(net.connect_fd(cli, "127.0.0.1", port, 2000))
+print(net.last_error())
+print(net.getpeername(cli)[1] == port)
+let acc = net.accept_addr(srv)
+print(acc[1][0] == "127.0.0.1")
+print(net.getsockname(acc[0])[1] == port)
+net.write(cli, "halo")
+print(net.read(acc[0], 64))
+net.write(acc[0], "balas")
+print(net.read(cli, 64))
+print(net.shutdown(cli, 1))
+let eof = net.read(acc[0], 64)
+print(eof == nil, net.last_error())
+net.close(cli)
+net.close(acc[0])
+net.close(srv)')"
+expect_eq "net primitif fd: UDP" "true
+true
+true would_block
+8
+dari-udp 127.0.0.1 true" "$("$CPLUS" -e 'import "net"
+let rx = net.socket(2, 2)
+print(net.bind(rx, "127.0.0.1", 0))
+let rport = net.getsockname(rx)[1]
+print(rport > 0)
+net.set_nonblock(rx)
+let none = net.recvfrom(rx, 64)
+print(none == nil, net.last_error())
+net.set_nonblock(rx, 0)
+let tx = net.socket(2, 2)
+print(net.sendto(tx, "dari-udp", "127.0.0.1", rport))
+let got = net.recvfrom(rx, 64)
+print(got[0], got[1][0], got[1][1] > 0)
+net.close(tx)
+net.close(rx)')"
+expect_eq "net primitif fd: refused + resolve" "true connection_refused
+true resolve_error" "$("$CPLUS" -e 'import "net"
+let probe = net.socket(2, 1)
+net.bind(probe, "127.0.0.1", 0)
+let cport = net.getsockname(probe)[1]
+net.close(probe)
+let c1 = net.socket(2, 1)
+let r1 = net.connect_fd(c1, "127.0.0.1", cport, 3000)
+print(r1 == nil, net.last_error())
+net.close(c1)
+let c2 = net.socket(2, 1)
+let r2 = net.connect_fd(c2, "tidak-ada-host-xyz.invalid", 80, 2000)
+print(r2 == nil, net.last_error())
+net.close(c2)')"
+expect_eq "net primitif fd: connect timeout" "true true" "$(timeout 15 "$CPLUS" -e 'import "net"
+let c = net.socket(2, 1)
+let r = net.connect_fd(c, "10.255.255.1", 65000, 300)
+let e = net.last_error()
+print(r == nil, e == "timeout" or e == "error" or e == "connection_refused")
+net.close(c)')"
+expect_eq "net primitif fd: getpeername UDP belum connect" "true error" "$("$CPLUS" -e 'import "net"
+let u = net.socket(2, 2)
+print(net.getpeername(u) == nil, net.last_error())
+net.close(u)')"
+expect_err "net.socket family salah" "only supports AF_INET" 1 "$CPLUS" -e 'import "net"
+net.socket(99, 1)'
+expect_err "net.socket tipe salah" "type must be SOCK_STREAM" 1 "$CPLUS" -e 'import "net"
+net.socket(2, 99)'
 
 echo "== modul harbor (external)"
 harbor_src=${CPLUS_HARBOR:-}

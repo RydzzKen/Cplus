@@ -11,6 +11,14 @@
 - Built-in `secret` module with `secret.read([prompt])` for reading terminal input without echo.
 - `secret.mask([prompt[, mask]])` for masked terminal input with backspace, Ctrl+U, UTF-8, and
   signal-aware terminal restoration.
+- fd-level `net` primitives for the external `socket` module: `net.socket(family, type)`,
+  `net.bind(fd, host, port)`, `net.listen_fd(fd [, backlog])`,
+  `net.connect_fd(fd, host, port [, timeout_ms])`, `net.accept_addr(fd)`,
+  `net.sendto(fd, data, host, port)`, `net.recvfrom(fd [, max])`,
+  `net.getsockname(fd)`, `net.getpeername(fd)`, and `net.shutdown(fd, how)`.
+  Operational failures return `nil` with `net.last_error()` (`"timeout"`,
+  `"connection_refused"`, `"resolve_error"`, `"would_block"`, `"closed"`, `"error"`)
+  instead of aborting, unlike `net.connect`/`net.listen`.
 - `cplus update [MODULE...]` to update installed registry modules, with confirmation, manifest
   tracking, local modification protection, and `--yes` / `--force` flags.
 
