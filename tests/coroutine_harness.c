@@ -149,6 +149,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    Value *park_result = env_get_local(root, "park_ok", 7);
+    int park_tests_ok = park_result && park_result->type == VAL_NUMBER &&
+                        park_result->ival == 1;
+
     int *ids = malloc(sizeof(int) * TASK_COUNT);
     int *sockets = malloc(sizeof(int) * TASK_COUNT);
     if (!ids || !sockets) return 2;
@@ -459,20 +463,23 @@ int main(int argc, char **argv) {
     if (!fair || total != TASK_COUNT || !nested_ok || !recursion_ok ||
         import_total != 992 || !failure_ok || !quick_ok || !fs_ok || !shell_ok ||
         !http_result_ok || !timeout_done || !cancel_done || !wait_timeout ||
-        !blockers_ok || !queued_timeout || !restarted || !async_error_ok) {
+        !blockers_ok || !queued_timeout || !restarted || !async_error_ok ||
+        !park_tests_ok) {
         fprintf(stderr, "harness failed: fair=%d nested=%d recursion=%d imports=%d "
                 "errors=%d quick=%d fs=%d shell=%d http=%d timeout=%d cancel=%d "
                 "wait_timeout=%d blockers=%d queued_timeout=%d restart=%d "
-                "async_error=%d\n",
+                "async_error=%d park=%d\n",
                 fair, nested_ok, recursion_ok, import_total, failure_ok, quick_ok,
                 fs_ok, shell_ok, http_result_ok, timeout_done, cancel_done,
-                wait_timeout, blockers_ok, queued_timeout, restarted, async_error_ok);
+                wait_timeout, blockers_ok, queued_timeout, restarted, async_error_ok,
+                park_tests_ok);
         return 1;
     }
     printf("coroutines %d sockets %d done\n", TASK_COUNT, total);
     printf("nested 41 recursion 1000 imports 992 done\n");
     printf("failed true failed detached %d\n", detached_id > 0);
     printf("async error caught done\n");
+    printf("park wake timeout done\n");
     printf("pool fs shell http quick timeout cancel restart done\n");
     return failed ? 1 : 0;
 }

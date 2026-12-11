@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.9] - 2026-12-11
+
+### Added
+
+- Threading built on the internal park/wake wait queues with monotonic timeouts: every
+  blocking primitive releases the run token FIFO-style while waiting.
+- `threading` thread objects: `thread_new(fn [, args [, name [, daemon]]])`,
+  `thread_start`, `thread_join(t [, timeout_ms])` returning a bool (thread errors are
+  stored and read via `thread_error`, never thrown by join), `thread_is_alive`,
+  `thread_name`, `thread_error`, `thread_ident`, `thread_native_id`, `thread_daemon`,
+  `thread_set_daemon` (before start only), `current_thread`, `main_thread`,
+  `active_count`, and `thread_enumerate`.
+- Synchronization primitives: `event_*`, `lock_*`/`rlock_*` (FIFO with handoff),
+  `semaphore_*`/`bounded_semaphore_new`, `condition_*` bound to an explicit lock, and
+  `barrier_*`. All waits accept an optional `timeout_ms` (`-1` or omitted means no
+  limit) and return `false` on timeout; misuse such as releasing an unheld lock,
+  starting a thread twice, or over-releasing a bounded semaphore is a hard error.
+- `timer_new(ms, fn [, args])` with `timer_start`/`timer_cancel`, and per-coroutine
+  `local_new`/`local_set`/`local_get` storage cleaned up when the coroutine finishes.
+- GIL-style preemption: `threading.switch_interval([ms])` (default 5 ms, `0` switches
+  at every checkpoint) limits how long a thread keeps the run token between
+  checkpoints. JSON parsing/encoding loops now checkpoint periodically so large
+  documents do not starve other threads.
+- Exit semantics: non-daemon threads are drained at program exit; daemon threads are
+  cancelled at their next checkpoint/park and their work is not awaited.
+
+### Changed
+
+- Checkpoint scheduling is interval-gated by default (5 ms slices instead of switching
+  at every statement when another thread is ready). Explicit `yield`, `await`, and
+  blocking operations still switch immediately.
+
 ## [0.8] - 2026-12-11
 
 ### Added

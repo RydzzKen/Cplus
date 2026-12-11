@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v0.8. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v0.9. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -683,14 +683,86 @@ threading.sleep(50)            # tidur 50 ms tanpa menahan run token
 print(await t)
 ```
 
-- Evaluator C+ tetap kooperatif: hanya satu coroutine yang menjalankan interpreter pada satu waktu,
-  jadi modul ini bukan API evaluasi paralel. Setiap coroutine memakai pthread sendiri, sehingga
-  `thread_id()` bisa berbeda antar-coroutine.
+- Modelnya GIL-style: implementasi menjalankan satu thread pada satu waktu dengan preemption
+  di checkpoint evaluator setelah interval `threading.switch_interval(ms)` habis (default 5 ms;
+  `0` = saklar di tiap checkpoint). Jadi modul ini **bukan** paralelisme multicore. Setiap
+  coroutine/thread memakai pthread sendiri, sehingga `thread_id()` bisa berbeda antar-coroutine.
 - `threading.cpu_count()` mengembalikan jumlah CPU logis (minimal `1`).
 - `threading.thread_id()` mengembalikan id thread OS tempat coroutine aktif berjalan (number).
 - `threading.yield()` memberi kesempatan coroutine lain yang siap untuk berjalan.
 - `threading.sleep(ms)` tidur selama `ms` milidetik sambil melepas run token, sehingga coroutine
   lain dapat berjalan selama menunggu. `time.sleep` justru menahan run token.
+- `threading.switch_interval()` membaca interval saklar (ms); `threading.switch_interval(ms)`
+  menyetel dan mengembalikan nilai lama.
+
+Thread (gaya fungsi, bukan method titik):
+
+```cplus
+async fn kerja(n) { return n * 2 }
+let t = threading.thread_new(kerja, [21], "pekerja", false)  # fn, args array, nama, daemon
+threading.thread_start(t)                 # start dua kali = error keras
+threading.thread_join(t, 1000)            # bool; error thread tidak dilempar dari join
+threading.thread_error(t)                 # pesan error thread, atau nil
+threading.thread_is_alive(t)
+threading.thread_name(t)                  # default "Thread-<n>"
+threading.thread_ident(t)                 # id coroutine (nil sebelum start)
+threading.thread_native_id(t)             # id thread OS (nil sebelum start)
+threading.thread_daemon(t)
+threading.thread_set_daemon(t, true)      # hanya sebelum start
+threading.current_thread()                # handle thread yang sedang berjalan
+threading.main_thread()
+threading.active_count()                  # thread hidup, termasuk main
+threading.thread_enumerate()              # array handle thread hidup
+```
+
+- Saat program berakhir: thread non-daemon ditunggu selesai; thread daemon dibatalkan dan
+  tidak ditunggu. Join pada thread yang belum pernah start atau sudah selesai langsung `true`.
+  Join thread sendiri adalah error keras.
+- Semua operasi tunggu menerima `timeout_ms` opsional (`-1` atau tanpa argumen = tanpa batas)
+  dan mengembalikan `false` bila tenggat habis, kecuali `barrier_wait` yang error keras.
+
+Primitif sinkronisasi (handle integer):
+
+```cplus
+let e = threading.event_new()
+threading.event_set(e); threading.event_clear(e); threading.event_is_set(e)
+threading.event_wait(e, 100)              # bool
+
+let l = threading.lock_new()
+threading.lock_acquire(l, 100)            # bool, antrean FIFO
+threading.lock_release(l)                 # error bila tak dipegang pemanggil
+threading.lock_locked(l)
+let r = threading.rlock_new()             # pasangan rlock_acquire/release/locked, boleh masuk ulang
+
+let s = threading.semaphore_new(2)        # bounded_semaphore_new(n): release berlebih = error
+threading.semaphore_acquire(s, 100)       # bool
+threading.semaphore_release(s)
+
+let c = threading.condition_new(l)        # lock wajib eksplisit
+threading.condition_wait(c, 100)          # melepas lock l, menunggu, ambil ulang sebelum kembali
+threading.condition_notify(c)             # wajib pegang l; kembalikan bool ada waiter
+threading.condition_notify_all(c)         # wajib pegang l; kembalikan jumlah waiter
+
+let b = threading.barrier_new(3)
+threading.barrier_wait(b, 100)            # indeks kedatangan 0..parties-1
+threading.barrier_parties(b); threading.barrier_n_waiting(b)
+threading.barrier_broken(b); threading.barrier_abort(b); threading.barrier_reset(b)
+```
+
+Timer dan storage per-thread:
+
+```cplus
+let tm = threading.timer_new(50, fn() { return 1 })   # timer_new(ms, fn [, args array])
+threading.timer_start(tm)
+threading.timer_cancel(tm)                # true bila timer belum menembak
+
+let loc = threading.local_new()
+threading.local_set(loc, "kunci", 42)
+threading.local_get(loc, "kunci")         # per coroutine pemanggil; nil bila belum diset
+```
+
+Pemakaian salah (start dua kali, release lock tak dipegang, bounded semaphore release
+berlebih, notify tanpa pegang lock, join diri sendiri) adalah error keras berbahasa Inggris.
 
 ## Argumen skrip
 

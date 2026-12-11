@@ -2,3 +2,7 @@ cpu >= 1: true
 thread berbeda: true
 yield menjalankan coroutine lain: true
 sleep selesai: true
+counter dengan lock: 2000
+event membangunkan: true
+condition mengirim: 42
+barrier semua lolos: 3

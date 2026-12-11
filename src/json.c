@@ -1,5 +1,6 @@
 #include "json.h"
 #include "error.h"
+#include "coroutine.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -313,6 +314,7 @@ static int parse_json_value(const char **cursor, int depth, Value *out) {
             *out = dict;
             return 1;
         }
+        int since_checkpoint = 0;
         for (;;) {
             if (*p != '"') { value_free(dict); return 0; }
             const char *key_end = skip_string(p);
@@ -331,6 +333,10 @@ static int parse_json_value(const char **cursor, int depth, Value *out) {
             }
             value_dict_set(&dict, key, key_len, child);
             free(key);
+            if (++since_checkpoint >= 64) {
+                since_checkpoint = 0;
+                cp_co_checkpoint();
+            }
 
             p = ws(*cursor);
             if (*p == ',') {
@@ -355,6 +361,7 @@ static int parse_json_value(const char **cursor, int depth, Value *out) {
             *out = array;
             return 1;
         }
+        int since_checkpoint = 0;
         for (;;) {
             Value child = value_nil();
             *cursor = p;
@@ -363,6 +370,10 @@ static int parse_json_value(const char **cursor, int depth, Value *out) {
                 return 0;
             }
             value_array_push(&array, child);
+            if (++since_checkpoint >= 64) {
+                since_checkpoint = 0;
+                cp_co_checkpoint();
+            }
             p = ws(*cursor);
             if (*p == ',') {
                 p = ws(p + 1);
@@ -459,6 +470,7 @@ static Value json_quote(const char *s, int len) {
     char *o = out;
     *o++ = '"';
     for (int i = 0; i < len; i++) {
+        if (i > 0 && i % 4096 == 0) cp_co_checkpoint();
         unsigned char ch = (unsigned char)s[i];
         switch (ch) {
             case '"':  *o++ = '\\'; *o++ = '"';  break;
@@ -523,6 +535,7 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
             char close = v.type == VAL_ARRAY ? ']' : '}';
             jb_add(b, &open, 1);
             for (int i = 0; i < count; i++) {
+                if (i > 0 && i % 64 == 0) cp_co_checkpoint();
                 if (i) jb_add(b, ",", 1);
                 if (v.type == VAL_DICT) {
                     Value key = value_string(value_collection_key(v, i),

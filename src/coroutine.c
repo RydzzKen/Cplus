@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "coroutine.h"
 #include "context.h"
@@ -5,10 +6,15 @@
 #include "eval.h"
 #include "env.h"
 #include <pthread.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <stdint.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 /* Samakan dengan stack POSIX default supaya kedalaman evaluator/ASan tidak
  * berubah saat fungsi berpindah ke coroutine. Pages stack tetap demand-paged. */
@@ -20,8 +26,15 @@ enum {
     CO_READY,
     CO_RUNNING,
     CO_WAITING,
+    CO_PARKED,
     CO_DONE,
     CO_CANCELLED
+};
+
+struct CpCoWaitQueue {
+    struct CpCo *head;
+    struct CpCo *tail;
+    int count;
 };
 
 typedef struct CpCo {
@@ -32,6 +45,7 @@ typedef struct CpCo {
     int started;
     int cancel;
     int joined;
+    int daemon;
     pthread_t thread;
     int thread_valid;
     pthread_cond_t cv;
@@ -39,11 +53,18 @@ typedef struct CpCo {
     Value fn;
     Value *args;
     int nargs;
+    CpCoNativeEntry native_entry;
+    void *native_arg;
+    int native_id;
     Value result;
     char error[1024];
 
     struct CpCo *registry_next;
     struct CpCo *ready_next;
+    struct CpCo *park_next;
+    CpCoWaitQueue *park_queue;
+    struct timespec park_deadline;
+    int park_has_deadline;
 } CpCo;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -56,11 +77,33 @@ static int g_next_id = 1;
 static int g_active = 0;
 static int g_shutdown = 0;
 static int g_inited = 0;
+static CpCoFinishHook g_finish_hook = NULL;
 
 /* Coroutine pemilik thread ini (main thread ikut sebagai coroutine 0). */
 static CP_TLS CpCo *tls_co = NULL;
 static CP_TLS int tls_checkpoint_suppression = 0;
 static CP_TLS int tls_blocked = 0;
+static CP_TLS struct timespec tls_slice_start;
+static CP_TLS int tls_slice_started = 0;
+static int g_switch_interval_ms = 5;
+
+/* Waktu slice token coroutine ini mulai dihitung ulang setiap kali ia
+ * mengambil run token sebagai coroutine berjalan. */
+static void co_slice_reset(void) {
+    clock_gettime(CLOCK_MONOTONIC, &tls_slice_start);
+    tls_slice_started = 1;
+}
+
+static int co_slice_elapsed_ms(void) {
+    if (!tls_slice_started) return INT_MAX;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t diff_ns = (int64_t)(now.tv_sec - tls_slice_start.tv_sec) * 1000000000LL +
+                      (now.tv_nsec - tls_slice_start.tv_nsec);
+    if (diff_ns <= 0) return 0;
+    int64_t ms = diff_ns / 1000000LL;
+    return ms > INT_MAX ? INT_MAX : (int)ms;
+}
 static void ready_push(CpCo *co) {
     co->ready_next = NULL;
     if (g_ready_tail) g_ready_tail->ready_next = co;
@@ -89,6 +132,73 @@ static void pick_next_locked(void) {
     pthread_cond_signal(&next->cv);
 }
 
+/* Semua condvar coroutine memakai jam monotonik supaya tenggat park tidak
+ * ikut lompatan jam dinding. */
+static int co_cond_init(pthread_cond_t *cv) {
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) return pthread_cond_init(cv, NULL);
+    int rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (rc == 0) rc = pthread_cond_init(cv, &attr);
+    pthread_condattr_destroy(&attr);
+    if (rc == 0) return 0;
+    return pthread_cond_init(cv, NULL);
+}
+
+static int co_current_native_id(void) {
+#ifdef SYS_gettid
+    return (int)syscall(SYS_gettid);
+#else
+    return (int)(uintptr_t)pthread_self();
+#endif
+}
+
+static void park_enqueue_locked(CpCoWaitQueue *queue, CpCo *co) {
+    co->park_next = NULL;
+    co->park_queue = queue;
+    if (queue->tail) queue->tail->park_next = co;
+    else queue->head = co;
+    queue->tail = co;
+    queue->count++;
+}
+
+static void park_remove_locked(CpCoWaitQueue *queue, CpCo *co) {
+    CpCo *prev = NULL;
+    for (CpCo *it = queue->head; it; it = it->park_next) {
+        if (it == co) {
+            if (prev) prev->park_next = co->park_next;
+            else queue->head = co->park_next;
+            if (queue->tail == co) queue->tail = prev;
+            queue->count--;
+            break;
+        }
+        prev = it;
+    }
+    co->park_next = NULL;
+    co->park_queue = NULL;
+    co->park_has_deadline = 0;
+}
+
+static CpCo *park_pop_head_locked(CpCoWaitQueue *queue) {
+    CpCo *co = queue->head;
+    if (!co) return NULL;
+    queue->head = co->park_next;
+    if (!queue->head) queue->tail = NULL;
+    queue->count--;
+    co->park_next = NULL;
+    co->park_queue = NULL;
+    co->park_has_deadline = 0;
+    return co;
+}
+
+/* Pindahkan satu coroutine yang keluar dari park ke ready queue. Pemanggil
+ * memegang g_mu. Sinyal nudge membangunkan thread yang sedang menunggu di
+ * condvar miliknya supaya ia pindah ke fase menunggu giliran token. */
+static void park_to_ready_locked(CpCo *co) {
+    co->state = CO_READY;
+    ready_push(co);
+    pthread_cond_signal(&co->cv);
+}
+
 static CpCo *co_find_locked(int id) {
     for (CpCo *co = g_list; co; co = co->registry_next)
         if (co->id == id) return co;
@@ -102,12 +212,13 @@ void cp_co_init(void) {
         fprintf(stderr, "cplus: out of memory creating main coroutine\n");
         exit(1);
     }
-    if (pthread_cond_init(&main_co->cv, NULL) != 0) {
+    if (co_cond_init(&main_co->cv) != 0) {
         free(main_co);
         fprintf(stderr, "cplus: could not initialize main coroutine\n");
         exit(1);
     }
     main_co->id = 0;
+    main_co->native_id = co_current_native_id();
     main_co->state = CO_RUNNING;
     main_co->result = value_nil();
     main_co->fn = value_nil();
@@ -118,11 +229,16 @@ void cp_co_init(void) {
     tls_co = main_co;
     tls_checkpoint_suppression = 0;
     tls_blocked = 0;
+    g_switch_interval_ms = 5;
+    co_slice_reset();
     g_shutdown = 0;
     g_inited = 1;
 }
 
 static void co_entry_cleanup(CpCo *co) {
+    free(co->native_arg);
+    co->native_arg = NULL;
+    co->native_entry = NULL;
     value_free(co->fn);
     co->fn = value_nil();
     for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
@@ -141,11 +257,13 @@ static void co_finish(CpCo *co) {
     if (g_current == co) g_current = NULL;
     if (!g_shutdown) pick_next_locked();
     pthread_mutex_unlock(&g_mu);
+    if (g_finish_hook) g_finish_hook(co->id);
 }
 
 static void *co_entry(void *arg) {
     CpCo *co = (CpCo *)arg;
     tls_co = co;
+    co->native_id = co_current_native_id();
 
     pthread_mutex_lock(&g_mu);
     while (g_current != co && !g_shutdown)
@@ -162,6 +280,7 @@ static void *co_entry(void *arg) {
     co->state = CO_RUNNING;
     co->started = 1;
     pthread_mutex_unlock(&g_mu);
+    co_slice_reset();
 
     /* Error tak tertangkap hanya membunuh coroutine ini, bukan proses. */
     cp_try_reset();
@@ -169,7 +288,15 @@ static void *co_entry(void *arg) {
     cp_error_arm(1);
     co->cancel = 0;
     if (setjmp(*cp_error_jmp()) == 0) {
-        Value r = eval_call_value(co->fn, co->args, co->nargs, 0);
+        Value r;
+        if (co->native_entry) {
+            r = co->native_entry(co->native_arg);
+            free(co->native_arg);
+            co->native_arg = NULL;
+            co->native_entry = NULL;
+        } else {
+            r = eval_call_value(co->fn, co->args, co->nargs, 0);
+        }
         co->result = r;
         co->failed = 0;
     } else {
@@ -190,12 +317,14 @@ static void *co_entry(void *arg) {
     return NULL;
 }
 
-int cp_co_spawn(Value fn, Value *args, int nargs) {
+static int cp_co_spawn_common(Value fn, Value *args, int nargs,
+                              CpCoNativeEntry entry, void *arg) {
     if (!g_inited) cp_co_init();
 
     if (nargs < 0 || (nargs > 0 && !args)) {
         value_free(fn);
         free(args);
+        free(arg);
         return -1;
     }
     CpCo *co = calloc(1, sizeof(CpCo));
@@ -203,18 +332,22 @@ int cp_co_spawn(Value fn, Value *args, int nargs) {
         value_free(fn);
         for (int i = 0; i < nargs; i++) value_free(args[i]);
         free(args);
+        free(arg);
         return -1;
     }
-    if (pthread_cond_init(&co->cv, NULL) != 0) {
+    if (co_cond_init(&co->cv) != 0) {
         value_free(fn);
         for (int i = 0; i < nargs; i++) value_free(args[i]);
         free(args);
+        free(arg);
         free(co);
         return -1;
     }
     co->fn = fn;
     co->args = args;
     co->nargs = nargs;
+    co->native_entry = entry;
+    co->native_arg = arg;
     co->result = value_nil();
     co->state = CO_NEW;
 
@@ -279,6 +412,86 @@ int cp_co_spawn(Value fn, Value *args, int nargs) {
     return co->id;
 }
 
+int cp_co_spawn(Value fn, Value *args, int nargs) {
+    return cp_co_spawn_common(fn, args, nargs, NULL, NULL);
+}
+
+int cp_co_spawn_native(CpCoNativeEntry entry, void *arg) {
+    if (!entry) {
+        free(arg);
+        return -1;
+    }
+    return cp_co_spawn_common(value_nil(), NULL, 0, entry, arg);
+}
+
+void cp_co_set_finish_hook(CpCoFinishHook hook) {
+    pthread_mutex_lock(&g_mu);
+    g_finish_hook = hook;
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cp_co_is_done(int id) {
+    if (!g_inited) return -1;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    if (!co) {
+        pthread_mutex_unlock(&g_mu);
+        return -1;
+    }
+    int done = co->done;
+    pthread_mutex_unlock(&g_mu);
+    return done ? 1 : 0;
+}
+
+int cp_co_failed(int id) {
+    if (!g_inited) return -1;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    int failed = co ? co->failed : -1;
+    pthread_mutex_unlock(&g_mu);
+    return failed;
+}
+
+void cp_co_error_copy(int id, char *buf, size_t size) {
+    if (!buf || size == 0) return;
+    buf[0] = '\0';
+    if (!g_inited) return;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    if (co) snprintf(buf, size, "%s", co->error);
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cp_co_native_id(int id) {
+    if (!g_inited) return -1;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    int native_id = co ? co->native_id : -1;
+    pthread_mutex_unlock(&g_mu);
+    return native_id ? native_id : -1;
+}
+
+void cp_co_set_daemon(int id, int daemon) {
+    if (!g_inited) return;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    if (co && co != g_main) co->daemon = daemon ? 1 : 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cp_co_is_daemon(int id) {
+    if (!g_inited) return -1;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    int daemon = co ? co->daemon : -1;
+    pthread_mutex_unlock(&g_mu);
+    return daemon;
+}
+
+int cp_co_self_id(void) {
+    return tls_co ? tls_co->id : -1;
+}
+
 void cp_co_yield(void) {
     CpCo *self = tls_co;
     if (!self) return;
@@ -299,15 +512,46 @@ void cp_co_yield(void) {
         return;
     }
     self->state = CO_RUNNING;
+    co_slice_reset();
     pthread_mutex_unlock(&g_mu);
 }
 
 void cp_co_checkpoint(void) {
     if (!tls_co || tls_checkpoint_suppression > 0) return;
     pthread_mutex_lock(&g_mu);
-    int has_ready = g_current == tls_co && g_ready_head != NULL;
+    int shutting_down = g_shutdown && tls_co != g_main;
     pthread_mutex_unlock(&g_mu);
-    if (has_ready) cp_co_yield();
+    if (shutting_down) {
+        /* Batalkan coroutine ini di checkpoint pertama sesudah shutdown:
+         * keluar lewat jalur error yang sama, tanpa ditandai failed. */
+        tls_co->cancel = 1;
+        cp_abort();
+    }
+    pthread_mutex_lock(&g_mu);
+    int has_ready = g_current == tls_co && g_ready_head != NULL;
+    int interval_ms = g_switch_interval_ms;
+    pthread_mutex_unlock(&g_mu);
+    if (!has_ready) return;
+    /* Interval saklar: coroutine berjalan meneruskan slice sampai interval
+     * habis, kecuali interval 0 yang menyerahkan token di setiap checkpoint
+     * yang punya coroutine ready lain. Yield/await/block tetap langsung. */
+    if (interval_ms > 0 && co_slice_elapsed_ms() < interval_ms) return;
+    cp_co_yield();
+}
+
+int cp_co_set_switch_interval(int ms) {
+    pthread_mutex_lock(&g_mu);
+    int old = g_switch_interval_ms;
+    g_switch_interval_ms = ms;
+    pthread_mutex_unlock(&g_mu);
+    return old;
+}
+
+int cp_co_switch_interval(void) {
+    pthread_mutex_lock(&g_mu);
+    int interval_ms = g_switch_interval_ms;
+    pthread_mutex_unlock(&g_mu);
+    return interval_ms;
 }
 
 void cp_co_checkpoint_suspend(void) {
@@ -342,10 +586,136 @@ void cp_co_block_end(void) {
         if (!g_current) pick_next_locked();
         while (g_current != self && !g_shutdown)
             pthread_cond_wait(&self->cv, &g_mu);
-        if (!g_shutdown || g_current == self) self->state = CO_RUNNING;
+        if (!g_shutdown || g_current == self) {
+            self->state = CO_RUNNING;
+            co_slice_reset();
+        }
     }
     tls_blocked = 0;
     pthread_mutex_unlock(&g_mu);
+}
+
+CpCoWaitQueue *cp_co_wait_queue_new(void) {
+    CpCoWaitQueue *queue = calloc(1, sizeof(*queue));
+    return queue;
+}
+
+void cp_co_wait_queue_free(CpCoWaitQueue *queue) {
+    if (!queue) return;
+    cp_co_wake_all(queue);
+    free(queue);
+}
+
+int cp_co_wake_one(CpCoWaitQueue *queue) {
+    if (!queue) return 0;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = park_pop_head_locked(queue);
+    if (!co) {
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    park_to_ready_locked(co);
+    if (!g_current) pick_next_locked();
+    pthread_mutex_unlock(&g_mu);
+    return 1;
+}
+
+int cp_co_wake_all(CpCoWaitQueue *queue) {
+    if (!queue) return 0;
+    pthread_mutex_lock(&g_mu);
+    int woken = 0;
+    CpCo *co;
+    while ((co = park_pop_head_locked(queue)) != NULL) {
+        park_to_ready_locked(co);
+        woken++;
+    }
+    if (woken > 0 && !g_current) pick_next_locked();
+    pthread_mutex_unlock(&g_mu);
+    return woken;
+}
+
+/* Park hanya boleh dipanggil pemegang run token. Urutan token mengikuti jalur
+ * block yang sudah ada: coroutine melepas token saat park, lalu menunggu
+ * giliran lagi di ready queue setelah dibangunkan atau tenggatnya habis.
+ * Setiap penunggu menunggu di condvar miliknya sampai tenggatnya sendiri,
+ * jadi skema semua coroutine park tetap hidup lewat timeout masing-masing. */
+int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
+    if (!g_inited) cp_co_init();
+    CpCo *self = tls_co;
+    if (!queue || !self) return CP_CO_PARK_INVALID;
+    if (timeout_ms == 0) return CP_CO_PARK_TIMEOUT;
+
+    struct timespec deadline;
+    int has_deadline = timeout_ms > 0;
+    if (has_deadline) {
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+    }
+
+    pthread_mutex_lock(&g_mu);
+    if (g_shutdown) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
+    if (g_current != self || self->state != CO_RUNNING) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_INVALID;
+    }
+
+    self->state = CO_PARKED;
+    self->park_has_deadline = has_deadline;
+    if (has_deadline) self->park_deadline = deadline;
+    park_enqueue_locked(queue, self);
+    g_current = NULL;
+    pick_next_locked();
+
+    int result = CP_CO_PARK_WOKEN;
+    for (;;) {
+        if (self->state != CO_PARKED) {
+            result = CP_CO_PARK_WOKEN;
+            break;
+        }
+        if (g_shutdown) {
+            park_remove_locked(queue, self);
+            self->cancel = 1;
+            result = CP_CO_PARK_CANCELLED;
+            break;
+        }
+        if (self->park_has_deadline) {
+            int rc = pthread_cond_timedwait(&self->cv, &g_mu,
+                                             &self->park_deadline);
+            if (rc == ETIMEDOUT && self->state == CO_PARKED && !g_shutdown) {
+                park_remove_locked(queue, self);
+                park_to_ready_locked(self);
+                result = CP_CO_PARK_TIMEOUT;
+                break;
+            }
+        } else {
+            pthread_cond_wait(&self->cv, &g_mu);
+        }
+    }
+    if (result == CP_CO_PARK_CANCELLED) {
+        pthread_mutex_unlock(&g_mu);
+        return result;
+    }
+
+    if (!g_current) pick_next_locked();
+    while (!g_shutdown && g_current != self)
+        pthread_cond_wait(&self->cv, &g_mu);
+    if (g_current == self) {
+        self->state = CO_RUNNING;
+        co_slice_reset();
+        pthread_mutex_unlock(&g_mu);
+        return result;
+    }
+    self->cancel = 1;
+    pthread_mutex_unlock(&g_mu);
+    return CP_CO_PARK_CANCELLED;
 }
 
 int cp_co_await_checked(int id, Value *result,
@@ -423,6 +793,7 @@ const char *cp_co_status(int id) {
             case CO_READY:     s = "ready"; break;
             case CO_RUNNING:   s = "running"; break;
             case CO_WAITING:   s = "waiting"; break;
+            case CO_PARKED:    s = "parked"; break;
             case CO_DONE:      s = "done"; break;
             case CO_CANCELLED: s = "cancelled"; break;
             default:           s = "unknown"; break;
@@ -436,9 +807,26 @@ void cp_co_drain(void) {
     if (!g_inited) return;
     for (;;) {
         int id = -1;
+        int only_parked_forever = 1;
         pthread_mutex_lock(&g_mu);
         for (CpCo *co = g_list; co; co = co->registry_next) {
-            if (co != g_main && !co->done) { id = co->id; break; }
+            /* Drain hanya menunggu coroutine non-daemon; daemon dibatalkan
+             * pada fase shutdown sesudah drain dan tidak ditunggu selesai. */
+            if (co != g_main && !co->done && !co->daemon) {
+                if (id < 0) id = co->id;
+                if (!(co->state == CO_PARKED && !co->park_has_deadline))
+                    only_parked_forever = 0;
+            }
+        }
+        if (id >= 0 && only_parked_forever) {
+            /* Semua yang tersisa park tanpa tenggat: tidak ada yang bisa
+             * membangunkan mereka. Tandai shutdown agar park kembali dengan
+             * hasil cancelled alih-alih menggantung drain. */
+            g_shutdown = 1;
+            for (CpCo *co = g_list; co; co = co->registry_next)
+                if (co->state == CO_PARKED) pthread_cond_signal(&co->cv);
+            pthread_mutex_unlock(&g_mu);
+            break;
         }
         pthread_mutex_unlock(&g_mu);
         if (id < 0) break;

@@ -45,11 +45,11 @@ done
 echo "== flag interpreter"
 if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
 expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
-expect_eq "--version"  "C+ v0.8" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.8" "$("$CPLUS" -v)"
+expect_eq "--version"  "C+ v0.9" "$("$CPLUS" --version)"
+expect_eq "-v"         "C+ v0.9" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.8" "$("$CPLUS" --help | head -1)"
-expect_eq "warna prompt REPL" "C+ v0.8 - type 'exit' or press Ctrl+D to quit
+expect_eq "--help"     "C+ v0.9" "$("$CPLUS" --help | head -1)"
+expect_eq "warna prompt REPL" "C+ v0.9 - type 'exit' or press Ctrl+D to quit
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
@@ -173,6 +173,509 @@ expect_err "threading unknown function" "has no function" 1 "$CPLUS" -e 'import 
 threading.nope()'
 expect_err "threading sleep negative" "non-negative" 1 "$CPLUS" -e 'import "threading"
 threading.sleep(-1)'
+expect_eq "event dasar dan timeout" "false false
+true true
+false" "$("$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+print(threading.event_is_set(e), threading.event_wait(e, 0))
+threading.event_set(e)
+print(threading.event_wait(e, 0), threading.event_is_set(e))
+threading.event_clear(e)
+print(threading.event_wait(e, 30))')"
+expect_eq "event wait dibangunkan coroutine lain" "true" "$("$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+let gate = {"started": false}
+async fn waiter() {
+  gate["started"] = true
+  return threading.event_wait(e)
+}
+let t = waiter()
+while not gate["started"] { threading.yield() }
+threading.yield()
+threading.event_set(e)
+print(await t)')"
+expect_eq "lock antrian FIFO dan handoff" "true
+false
+satu dua false" "$("$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+let gate = {"started": 0}
+let trace = []
+async fn contender(tag) {
+  gate["started"] = gate["started"] + 1
+  let ok = threading.lock_acquire(l)
+  push(trace, tag)
+  if ok { threading.lock_release(l) }
+  return ok
+}
+print(threading.lock_acquire(l))
+let first = contender("satu")
+let second = contender("dua")
+print(threading.lock_acquire(l, 0))
+while gate["started"] < 2 { threading.yield() }
+threading.yield()
+threading.lock_release(l)
+await first
+await second
+print(trace[0], trace[1], threading.lock_locked(l))')"
+expect_eq "lock acquire timeout" "false" "$("$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+async fn contender() { return threading.lock_acquire(l, 40) }
+threading.lock_acquire(l)
+let t = contender()
+let ok = await t
+threading.lock_release(l)
+print(ok)')"
+expect_eq "rlock reacquire berhitung" "true true
+true
+false" "$("$CPLUS" -e 'import "threading"
+let r = threading.rlock_new()
+print(threading.rlock_acquire(r), threading.rlock_acquire(r, 0))
+threading.rlock_release(r)
+print(threading.rlock_locked(r))
+threading.rlock_release(r)
+print(threading.rlock_locked(r))')"
+expect_eq "rlock release bukan pemilik ditangkap" "true" "$("$CPLUS" -e 'import "threading"
+import "text"
+let r = threading.rlock_new()
+async fn intruder() {
+  try {
+    threading.rlock_release(r)
+    return "no error"
+  } catch e {
+    return text.contains(e, "non-owner")
+  }
+}
+threading.rlock_acquire(r)
+let t = intruder()
+print(await t)
+threading.rlock_release(r)')"
+expect_err "lock release unlocked" "unlocked lock" 1 "$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+threading.lock_release(l)'
+expect_err "lock handle jenis salah" "valid lock handle" 1 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+threading.lock_acquire(e)'
+expect_err "lock timeout negatif" "timeout_ms >= -1" 1 "$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+threading.lock_acquire(l, -2)'
+expect_eq "semaphore dasar" "true
+true
+false
+true" "$("$CPLUS" -e 'import "threading"
+let s = threading.semaphore_new(2)
+print(threading.semaphore_acquire(s, 0))
+print(threading.semaphore_acquire(s, 0))
+print(threading.semaphore_acquire(s, 0))
+threading.semaphore_release(s)
+print(threading.semaphore_acquire(s, 0))')"
+expect_eq "semaphore acquire dibangunkan release" "true" "$("$CPLUS" -e 'import "threading"
+let s = threading.semaphore_new(0)
+let gate = {"started": false}
+async fn waiter() {
+  gate["started"] = true
+  return threading.semaphore_acquire(s)
+}
+let t = waiter()
+while not gate["started"] { threading.yield() }
+threading.yield()
+threading.semaphore_release(s)
+print(await t)')"
+expect_eq "semaphore acquire timeout" "false" "$("$CPLUS" -e 'import "threading"
+let s = threading.semaphore_new(0)
+print(threading.semaphore_acquire(s, 40))')"
+expect_eq "semaphore biasa boleh release berlebih" "true" "$("$CPLUS" -e 'import "threading"
+let s = threading.semaphore_new(0)
+threading.semaphore_release(s)
+threading.semaphore_release(s)
+print(threading.semaphore_acquire(s, 0))')"
+expect_err "bounded semaphore release berlebih" "beyond its initial value" 1 "$CPLUS" -e 'import "threading"
+let s = threading.bounded_semaphore_new(1)
+threading.semaphore_release(s)'
+expect_err "semaphore initial negatif" "non-negative" 1 "$CPLUS" -e 'import "threading"
+let s = threading.semaphore_new(-1)'
+expect_eq "condition notify dan reacquire" "42" "$("$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+let c = threading.condition_new(l)
+let gate = {"inside": false}
+let data = {"v": 0}
+async fn consumer() {
+  threading.lock_acquire(l)
+  gate["inside"] = true
+  while data["v"] == 0 { threading.condition_wait(c) }
+  let v = data["v"]
+  threading.lock_release(l)
+  return v
+}
+let t = consumer()
+while not gate["inside"] { threading.yield() }
+threading.yield()
+threading.lock_acquire(l)
+data["v"] = 42
+threading.condition_notify(c)
+threading.lock_release(l)
+print(await t)')"
+expect_eq "condition wait timeout tetap pegang lock" "false true
+false 0" "$("$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+let c = threading.condition_new(l)
+threading.lock_acquire(l)
+let woken = threading.condition_wait(c, 40)
+print(woken, threading.lock_locked(l))
+print(threading.condition_notify(c), threading.condition_notify_all(c))
+threading.lock_release(l)')"
+expect_eq "condition notify_all dua waiter" "2" "$("$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+let c = threading.condition_new(l)
+let gate = {"inside": 0}
+async fn waiter() {
+  threading.lock_acquire(l)
+  gate["inside"] = gate["inside"] + 1
+  threading.condition_wait(c)
+  threading.lock_release(l)
+  return true
+}
+let first = waiter()
+let second = waiter()
+while gate["inside"] < 2 { threading.yield() }
+threading.yield()
+threading.lock_acquire(l)
+let all = threading.condition_notify_all(c)
+threading.lock_release(l)
+await first
+await second
+print(all)')"
+expect_err "condition wait tanpa lock" "bound lock" 1 "$CPLUS" -e 'import "threading"
+let c = threading.condition_new(threading.lock_new())
+threading.condition_wait(c, 0)'
+expect_err "condition notify tanpa lock" "bound lock" 1 "$CPLUS" -e 'import "threading"
+let l = threading.lock_new()
+let c = threading.condition_new(l)
+threading.condition_notify(c)'
+expect_err "condition lock jenis salah" "valid lock handle" 1 "$CPLUS" -e 'import "threading"
+let c = threading.condition_new(threading.event_new())'
+expect_eq "barrier trip semua pihak" "3 2
+0 1 2" "$("$CPLUS" -e 'import "threading"
+let b = threading.barrier_new(3)
+let gate = {"started": 0}
+let trace = []
+async fn party() {
+  gate["started"] = gate["started"] + 1
+  let idx = threading.barrier_wait(b)
+  push(trace, idx)
+  return idx
+}
+let first = party()
+let second = party()
+while gate["started"] < 2 { threading.yield() }
+threading.yield()
+print(threading.barrier_parties(b), threading.barrier_n_waiting(b))
+let mine = threading.barrier_wait(b)
+await first
+await second
+print(trace[0], trace[1], mine)')"
+expect_eq "barrier dipakai ulang dua siklus" "1 1 true" "$("$CPLUS" -e 'import "threading"
+let b = threading.barrier_new(2)
+let trace = []
+async fn party() {
+  for i in range(2) { push(trace, threading.barrier_wait(b)) }
+}
+let t = party()
+let first = threading.barrier_wait(b)
+let second = threading.barrier_wait(b)
+await t
+print(first + second, trace[0] + trace[1], first != second)')"
+expect_eq "barrier satu pihak langsung lolos" "0" "$("$CPLUS" -e 'import "threading"
+print(threading.barrier_wait(threading.barrier_new(1)))')"
+expect_eq "barrier abort dan reset" "true
+true
+false" "$("$CPLUS" -e 'import "threading"
+import "text"
+let b = threading.barrier_new(2)
+let gate = {"started": false}
+async fn party() {
+  gate["started"] = true
+  try {
+    threading.barrier_wait(b)
+    return false
+  } catch e {
+    return text.contains(e, "broken barrier")
+  }
+}
+let t = party()
+while not gate["started"] { threading.yield() }
+threading.yield()
+threading.barrier_abort(b)
+print(threading.barrier_broken(b))
+print(await t)
+threading.barrier_reset(b)
+print(threading.barrier_broken(b))')"
+expect_err "barrier wait timeout" "broken barrier" 1 "$CPLUS" -e 'import "threading"
+let b = threading.barrier_new(2)
+threading.barrier_wait(b, 40)'
+expect_err "barrier parties tidak positif" "positive number" 1 "$CPLUS" -e 'import "threading"
+let b = threading.barrier_new(0)'
+expect_eq "thread dasar start join" "w1 false nil
+true false true nil" "$("$CPLUS" -e 'import "threading"
+fn worker(x) { return x + 1 }
+let t = threading.thread_new(worker, [41], "w1", false)
+print(threading.thread_name(t), threading.thread_is_alive(t), threading.thread_ident(t))
+threading.thread_start(t)
+print(threading.thread_join(t, 1000), threading.thread_is_alive(t), threading.thread_ident(t) > 0, threading.thread_error(t))')"
+expect_eq "thread join timeout lalu selesai" "false
+true" "$("$CPLUS" -e 'import "threading"
+async fn worker() { threading.sleep(60); return 1 }
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+print(threading.thread_join(t, 5))
+print(threading.thread_join(t))')"
+expect_eq "thread error tersimpan" "true false
+true true
+true" "$("$CPLUS" -e 'import "threading"
+import "text"
+async fn bad() { let l = threading.lock_new(); threading.lock_release(l) }
+let t = threading.thread_new(bad)
+threading.thread_start(t)
+print(threading.thread_join(t), threading.thread_is_alive(t))
+let e = threading.thread_error(t)
+print(e != nil, text.contains(e, "unlocked lock"))
+print(threading.thread_join(t))')"
+expect_eq "thread current main enumerate" "true true 2 true true true" "$("$CPLUS" -e 'import "threading"
+let seen = {}
+async fn worker() {
+  seen["cur"] = threading.current_thread()
+  seen["n"] = threading.active_count()
+  seen["has_main"] = false
+  for h in threading.thread_enumerate() { if h == threading.main_thread() { seen["has_main"] = true } }
+  seen["self_native"] = threading.thread_native_id(threading.current_thread()) == threading.thread_id()
+  seen["has_self"] = false
+  for h in threading.thread_enumerate() { if h == threading.current_thread() { seen["has_self"] = true } }
+}
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+print(seen["cur"] != threading.main_thread(), seen["cur"] == t, seen["n"], seen["has_main"], seen["self_native"], seen["has_self"])')"
+expect_eq "thread start dua kali ditangkap" "true" "$("$CPLUS" -e 'import "threading"
+import "text"
+async fn worker() { return 1 }
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+try {
+  threading.thread_start(t)
+  print(false)
+} catch e {
+  print(text.contains(e, "already started"))
+}')"
+expect_eq "thread join diri sendiri ditangkap" "true" "$("$CPLUS" -e 'import "threading"
+import "text"
+let seen = {}
+async fn worker() {
+  try {
+    threading.thread_join(threading.current_thread(), 0)
+    seen["err"] = false
+  } catch e {
+    seen["err"] = text.contains(e, "current thread")
+  }
+}
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+print(seen["err"])')"
+expect_eq "thread belum start join langsung true" "true false nil" "$("$CPLUS" -e 'import "threading"
+async fn worker() { return 1 }
+let t = threading.thread_new(worker)
+print(threading.thread_join(t, 0), threading.thread_is_alive(t), threading.thread_error(t))')"
+expect_err "thread target bukan fungsi" "requires a function" 1 "$CPLUS" -e 'import "threading"
+let t = threading.thread_new(42)'
+expect_err "thread args bukan array" "args to be an array" 1 "$CPLUS" -e 'import "threading"
+async fn worker(x) { return x }
+let t = threading.thread_new(worker, 42)'
+expect_err "thread handle jenis salah" "valid thread handle" 1 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+threading.thread_start(e)'
+expect_eq "timer jalan setelah interval" "ok false" "$("$CPLUS" -e 'import "threading"
+let trace = []
+fn fire(v) { push(trace, v) }
+let tm = threading.timer_new(30, fire, ["ok"])
+threading.timer_start(tm)
+threading.sleep(90)
+threading.yield()
+print(trace[0], threading.timer_cancel(tm))')"
+expect_eq "timer cancel setelah start" "true
+0" "$("$CPLUS" -e 'import "threading"
+let trace = []
+fn fire(v) { push(trace, v) }
+let tm = threading.timer_new(30, fire, ["no"])
+threading.timer_start(tm)
+print(threading.timer_cancel(tm))
+threading.sleep(90)
+threading.yield()
+print(len(trace))')"
+expect_eq "timer cancel sebelum start" "true
+0" "$("$CPLUS" -e 'import "threading"
+let trace = []
+fn fire(v) { push(trace, v) }
+let tm = threading.timer_new(30, fire, ["no"])
+print(threading.timer_cancel(tm))
+threading.timer_start(tm)
+threading.sleep(90)
+threading.yield()
+print(len(trace))')"
+expect_err "timer start dua kali" "already started" 1 "$CPLUS" -e 'import "threading"
+fn fire() { return 1 }
+let tm = threading.timer_new(5000, fire)
+threading.timer_start(tm)
+threading.timer_start(tm)'
+expect_err "timer interval negatif" "non-negative" 1 "$CPLUS" -e 'import "threading"
+fn fire() { return 1 }
+let tm = threading.timer_new(-1, fire)'
+expect_eq "local per coroutine terisolasi" "true 7 3 nil" "$("$CPLUS" -e 'import "threading"
+let loc = threading.local_new()
+let trace = []
+async fn worker() {
+  threading.local_set(loc, "x", 7)
+  push(trace, threading.local_get(loc, "x"))
+  threading.sleep(40)
+}
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.local_set(loc, "x", 3)
+threading.thread_join(t)
+print(trace[0] == 7, trace[0], threading.local_get(loc, "x"), threading.local_get(loc, "missing"))')"
+expect_eq "local anak mulai kosong" "nil" "$("$CPLUS" -e 'import "threading"
+let loc = threading.local_new()
+threading.local_set(loc, "x", 3)
+async fn worker() { return threading.local_get(loc, "x") }
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+let seen = {}
+async fn probe() { seen["v"] = threading.local_get(loc, "x") }
+let p = probe()
+await p
+print(seen["v"])')"
+expect_err "local handle jenis salah" "valid local handle" 1 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+threading.local_get(e, "x")'
+expect_err "local key bukan string" "key to be a string" 1 "$CPLUS" -e 'import "threading"
+let loc = threading.local_new()
+threading.local_set(loc, 42, 1)'
+expect_eq "exit men-drain thread non-daemon" "main done
+worker done" "$("$CPLUS" -e 'import "threading"
+async fn slow() { threading.sleep(60); print("worker done") }
+let t = threading.thread_new(slow)
+threading.thread_start(t)
+print("main done")')"
+expect_eq "exit daemon park tidak ditunggu" "main done
+exited:0" "$(timeout 15 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+async fn daemon_worker() { threading.event_wait(e); print("daemon ran") }
+let d = threading.thread_new(daemon_worker, [], "d", true)
+threading.thread_start(d)
+threading.yield()
+print("main done")' ; echo "exited:$?")"
+expect_eq "exit daemon komputasi dibatalkan" "main done
+exited:0" "$(timeout 15 "$CPLUS" -e 'import "threading"
+async fn busy() { let x = 0; while true { x = x + 1 } }
+let d = threading.thread_new(busy, [], "d", true)
+threading.thread_start(d)
+threading.yield()
+print("main done")' ; echo "exited:$?")"
+expect_eq "exit campuran daemon dan non-daemon" "main done
+worker done
+exited:0" "$(timeout 15 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+async fn daemon_worker() { threading.event_wait(e); print("daemon ran") }
+async fn slow() { threading.sleep(50); print("worker done") }
+let d = threading.thread_new(daemon_worker, [], "d", true)
+let t = threading.thread_new(slow)
+threading.thread_start(d)
+threading.thread_start(t)
+threading.yield()
+print("main done")' ; echo "exited:$?")"
+expect_eq "exit non-daemon park selamanya tidak menggantung" "main done
+exited:0" "$(timeout 15 "$CPLUS" -e 'import "threading"
+let e = threading.event_new()
+async fn stuck() { threading.event_wait(e); print("stuck ran") }
+let t = threading.thread_new(stuck)
+threading.thread_start(t)
+threading.yield()
+print("main done")' ; echo "exited:$?")"
+expect_eq "daemon getter setter sebelum start" "false
+true
+false
+true" "$("$CPLUS" -e 'import "threading"
+import "text"
+async fn worker() { return 1 }
+let t = threading.thread_new(worker)
+print(threading.thread_daemon(t))
+threading.thread_set_daemon(t, true)
+print(threading.thread_daemon(t))
+threading.thread_set_daemon(t, false)
+print(threading.thread_daemon(t))
+threading.thread_start(t)
+try { threading.thread_set_daemon(t, true); print(false) } catch e { print(text.contains(e, "already started")) }
+threading.thread_join(t)')"
+expect_eq "switch_interval default dan set" "5
+5 0
+0 123" "$("$CPLUS" -e 'import "threading"
+print(threading.switch_interval())
+print(threading.switch_interval(0), threading.switch_interval())
+print(threading.switch_interval(123), threading.switch_interval(5))')"
+expect_err "switch_interval negatif" "non-negative" 1 "$CPLUS" -e 'import "threading"
+threading.switch_interval(-1)'
+expect_eq "interval besar menahan saklar checkpoint" "false 5000
+200000" "$("$CPLUS" -e 'import "threading"
+let gate = {"started": false, "n": 0}
+async fn worker() {
+  gate["started"] = true
+  let i = 0
+  while i < 200000 { i = i + 1 }
+  gate["n"] = i
+}
+threading.switch_interval(60000)
+let t = worker()
+let x = 0
+while x < 5000 { x = x + 1 }
+print(gate["started"], x)
+await t
+threading.switch_interval(5)
+print(gate["n"])')"
+expect_eq "dua loop cpu bergantian tanpa kelaparan" "1 2 1 2 12" "$("$CPLUS" -e 'import "threading"
+threading.switch_interval(0)
+let trace = []
+async fn spinner(id) {
+  for i in range(6) {
+    let k = 0
+    while k < 30000 { k = k + 1 }
+    push(trace, id)
+  }
+}
+let a = spinner(1)
+let b = spinner(2)
+await a
+await b
+print(trace[0], trace[1], trace[2], trace[3], len(trace))')"
+expect_eq "loop native json menyerahkan token" "200000 true 1" "$("$CPLUS" -e 'import "threading"
+import "json"
+threading.switch_interval(0)
+let gate = {"built": false}
+let trace = []
+async fn worker() {
+  let arr = []
+  for i in range(200000) { push(arr, 12345) }
+  gate["built"] = true
+  let text = json.stringify(arr)
+  let doc = json.parse(text)
+  push(trace, len(doc))
+}
+let t = worker()
+while not gate["built"] { threading.yield() }
+threading.yield()
+let count = 0
+while len(trace) == 0 { count = count + 1 }
+await t
+print(trace[0], count > 0, len(trace))')"
 expect_eq "else if"     "B"     "$("$CPLUS" -e 'let n = 85
 if n >= 90 { print("A") } else if n >= 80 { print("B") } else { print("C") }')"
 expect_eq "modulo"      "2"     "$("$CPLUS" -e 'print(17 % 5)')"
@@ -1430,7 +1933,8 @@ if [ -n "${CPLUS_CO_TEST:-}" ]; then
 nested 41 recursion 1000 imports 992 done
 failed true failed detached 1
 async error caught done
-pool fs shell http quick timeout cancel restart done" "$("$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
+park wake timeout done
+pool fs shell http quick timeout cancel restart done" "$(timeout 60 "$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
 fi
 
 echo

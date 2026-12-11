@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 0.8](https://img.shields.io/badge/version-0.8-orange.svg)
+![Version: 0.9](https://img.shields.io/badge/version-0.9-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -31,7 +31,7 @@ for i in range(10) {
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
-- Modul `threading` untuk info CPU/thread, `yield`, dan `sleep` kooperatif
+- Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, dan `switch_interval`
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
@@ -772,7 +772,7 @@ Untuk web server siap pakai (routing, query, JSON, header), pasang modul externa
 registry (`cplus install harbor`); dokumentasinya ada di
 [`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
 
-**`threading`** (bawaan, ditulis dalam C). Informasi dan operasi untuk model coroutine C+:
+**`threading`** (bawaan, ditulis dalam C). Thread sebagai objek, primitif sinkronisasi, timer, dan storage per-thread untuk model coroutine C+:
 
 ```cplus
 import "threading"
@@ -793,12 +793,61 @@ print(await t)
 | `threading.thread_id()` | id thread OS tempat coroutine aktif berjalan |
 | `threading.yield()` | beri kesempatan coroutine lain yang siap berjalan |
 | `threading.sleep(ms)` | tidur `ms` milidetik sambil melepas run token |
+| `threading.switch_interval([ms])` | baca interval saklar antar-thread (ms); dengan argumen, set dan kembalikan nilai lama. Default 5 ms, `0` = saklar di setiap checkpoint |
 
-Evaluasi tetap kooperatif: hanya satu coroutine yang menjalankan interpreter pada satu waktu, jadi
-modul ini **bukan** API evaluasi paralel. Setiap coroutine memang memakai pthread sendiri (karena itu
-`thread_id()` bisa berbeda), tetapi `Value`/`Env` tidak perlu mutex. `threading.sleep(ms)` melepas run
-token sehingga coroutine lain dapat berjalan selama menunggu; `time.sleep` tidak melakukan itu.
+Thread dibuat sebagai handle, lalu dijalankan eksplisit — gaya fungsi, bukan method titik:
+
+```cplus
+async fn kerja(n) { return n * 2 }
+let t = threading.thread_new(kerja, [21], "pekerja")   # fn, args (array), nama opsional
+threading.thread_start(t)                              # start dua kali = error
+print(threading.thread_join(t, 1000))                  # bool: selesai dalam timeout?
+print(threading.thread_is_alive(t), threading.thread_name(t), threading.thread_error(t))
+```
+
+| Fungsi thread | Keterangan |
+|---|---|
+| `threading.thread_new(fn [, args [, name [, daemon]]])` | handle thread baru; args berupa array dan disalin saat dibuat |
+| `threading.thread_start(t)` / `threading.thread_join(t [, timeout_ms])` | mulai thread / tunggu selesai, kembalikan bool |
+| `threading.thread_is_alive(t)`, `threading.thread_name(t)`, `threading.thread_ident(t)`, `threading.thread_native_id(t)` | status, nama (`Thread-<n>` default), id coroutine, id thread OS |
+| `threading.thread_error(t)` | pesan error tak tertangkap di thread itu, atau `nil` |
+| `threading.thread_daemon(t)` / `threading.thread_set_daemon(t, bool)` | baca/set daemon (set hanya sebelum start) |
+| `threading.current_thread()`, `threading.main_thread()`, `threading.active_count()`, `threading.thread_enumerate()` | handle thread aktif/main (termasuk main), jumlah & daftar thread hidup |
+
+Primitif sinkronisasi (semua operasi tunggu menerima `timeout_ms` opsional; `-1`/tanpa argumen
+= tanpa batas, dan mengembalikan `false` bila tenggat habis kecuali disebut lain):
+
+| Primitif | Fungsi |
+|---|---|
+| Event | `event_new()`, `event_set(e)`, `event_clear(e)`, `event_is_set(e)`, `event_wait(e [, ms])` |
+| Lock / RLock | `lock_new()`, `rlock_new()`, `lock_acquire(l [, ms])`, `lock_release(l)`, `lock_locked(l)` (dan pasangan `rlock_*`) |
+| Semaphore | `semaphore_new(n)`, `bounded_semaphore_new(n)`, `semaphore_acquire(s [, ms])`, `semaphore_release(s)` |
+| Condition | `condition_new(lock)`, `condition_wait(c [, ms])`, `condition_notify(c)`, `condition_notify_all(c)` |
+| Barrier | `barrier_new(parties)`, `barrier_wait(b [, ms])` → indeks kedatangan, `barrier_abort(b)`, `barrier_reset(b)`, `barrier_broken(b)`, `barrier_parties(b)`, `barrier_n_waiting(b)` |
+| Timer | `timer_new(ms, fn [, args])`, `timer_start(t)`, `timer_cancel(t)` |
+| Local | `local_new()`, `local_set(l, key, value)`, `local_get(l, key)` (`nil` bila belum diset) |
+
+Model eksekusinya GIL-style: implementasi saat ini menjalankan **satu thread pada satu waktu**
+(preemption terjadi di checkpoint evaluator setelah interval
+`switch_interval` habis), jadi API ini **bukan** paralelisme
+multicore. Setiap coroutine/thread tetap memakai pthread sendiri (karena itu `thread_id()` bisa
+berbeda), tetapi `Value`/`Env` tidak perlu mutex. `threading.sleep(ms)` melepas giliran sehingga
+coroutine lain dapat berjalan selama menunggu; `time.sleep` tidak melakukan itu.
 `threading.yield()` hanya berpindah kalau ada coroutine lain yang siap.
+
+Perbedaan yang disengaja dari API `threading` bahasa lain:
+
+- **Gaya fungsi**: `threading.thread_start(t)`, bukan method terikat `t.start()`. Semua modul
+  bawaan C+ memakai gaya yang sama.
+- **`thread_join` tidak melempar error thread**: ia mengembalikan bool selesai; pesan errornya
+  dibaca lewat `threading.thread_error(t)`. (Berbeda dengan `await` task, yang tetap melempar.)
+- **Daemon**: saat program berakhir, thread non-daemon ditunggu sampai selesai; thread daemon
+  dibatalkan dan tidak ditunggu pekerjaannya.
+- Timeout selalu dalam **milidetik** (integer), mengikuti `threading.sleep(ms)`.
+- `Condition` selalu terikat lock eksplisit lewat `condition_new(lock)`; `condition_wait`
+  melepas lock itu, menunggu, lalu mengakuisisi ulang sebelum kembali.
+- Pemakaian salah (start dua kali, release lock yang tidak dipegang, release semaphore
+  berlebih pada bounded, join thread sendiri) adalah error keras, bukan nilai balik.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
@@ -907,8 +956,8 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
 - Driver SQLite belum mendukung data biner/BLOB.
-- Evaluator tetap menjalankan satu coroutine pada satu waktu; modul `threading` tidak menyediakan
-  evaluasi paralel.
+- Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
+  `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
 - Baru diuji di Linux.
 
@@ -923,4 +972,4 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
 - [x] Modul `crypto` fase 1–3 (encoding, random, utilitas, hashing, dan verifikasi)
-- [x] Modul `threading` (info CPU/thread, `yield`, dan `sleep` kooperatif)
+- [x] Modul `threading` (thread sebagai objek, lock/event/condition/barrier/semaphore, timer, local, dan `switch_interval`)
