@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v0.7. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v0.8. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -22,6 +22,7 @@ Ringkasan sintaks dan fitur C+ v0.7. Untuk penjelasan lebih panjang dan contoh p
 - [Web server dengan net dan harbor](#web-server-dengan-net-dan-harbor)
 - [HTTP dan JSON](#http-dan-json)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
+- [Threading](#threading)
 - [Argumen skrip](#argumen-skrip)
 - [Batasan penting](#batasan-penting)
 
@@ -413,9 +414,11 @@ net.close(server)
   `net.timeout(fd, ms)`, dan `net.close(fd)` melengkapi API. Socket berupa nomor fd (number).
 - `net.select(read_fds, write_fds, timeout_ms)` menunggu fd siap dan mengembalikan dictionary
   `{"read": [...], "write": [...], "error": [...]}`. Gunakan ini untuk event loop banyak koneksi
-  tanpa thread; `timeout_ms` `0` = langsung kembali, `nil` tidak berlaku.
+  tanpa thread; `timeout_ms` `0` = langsung kembali, `nil` tidak berlaku. Selama menunggu, run
+  token dilepas sehingga coroutine lain tetap bisa berjalan.
 - `net.poll(read_fds, write_fds, timeout_ms)` sama seperti `select` tetapi memakai `poll(2)`, jadi
-  tidak dibatasi `FD_SETSIZE`; `timeout_ms` `-1` menunggu terus.
+  tidak dibatasi `FD_SETSIZE`; `timeout_ms` `-1` menunggu terus. Run token juga dilepas selama
+  menunggu.
 - `net.set_nonblock(fd [, on])` / `net.is_nonblock(fd)` mengatur mode non-blocking. Saat tidak ada
   data, `net.accept`/`net.read` mengembalikan `nil` dan `net.last_error()` menjadi `"would_block"`;
   `net.write` mengembalikan jumlah byte yang sudah terkirim. Nilai `net.last_error()` lain:
@@ -664,6 +667,30 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
   tidak valid. `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` mengurai tanggal; format atau tanggal salah
   menghasilkan `nil`.
 - Timestamp integer 32-bit hanya mencakup sampai Januari 2038.
+
+## Threading
+
+```cplus
+import "threading"
+
+print(threading.cpu_count())   # jumlah CPU logis
+print(threading.thread_id())   # id thread OS coroutine aktif
+
+async fn kerja() { return 42 }
+let t = kerja()
+threading.yield()              # beri coroutine lain kesempatan jalan
+threading.sleep(50)            # tidur 50 ms tanpa menahan run token
+print(await t)
+```
+
+- Evaluator C+ tetap kooperatif: hanya satu coroutine yang menjalankan interpreter pada satu waktu,
+  jadi modul ini bukan API evaluasi paralel. Setiap coroutine memakai pthread sendiri, sehingga
+  `thread_id()` bisa berbeda antar-coroutine.
+- `threading.cpu_count()` mengembalikan jumlah CPU logis (minimal `1`).
+- `threading.thread_id()` mengembalikan id thread OS tempat coroutine aktif berjalan (number).
+- `threading.yield()` memberi kesempatan coroutine lain yang siap untuk berjalan.
+- `threading.sleep(ms)` tidur selama `ms` milidetik sambil melepas run token, sehingga coroutine
+  lain dapat berjalan selama menunggu. `time.sleep` justru menahan run token.
 
 ## Argumen skrip
 

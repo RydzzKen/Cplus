@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 0.7](https://img.shields.io/badge/version-0.7-orange.svg)
+![Version: 0.8](https://img.shields.io/badge/version-0.8-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -31,6 +31,7 @@ for i in range(10) {
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
+- Modul `threading` untuk info CPU/thread, `yield`, dan `sleep` kooperatif
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
@@ -762,12 +763,42 @@ Socket diwakili nomor file descriptor (number). `net.accept`/`net.read` bisa dib
 operasi yang tidak bisa langsung selesai mengembalikan `nil` dan menyetel `net.last_error()` menjadi
 `"would_block"`, sehingga event loop bisa memakai `net.poll` sebelum mencoba lagi. `net.write` pada
 fd non-blocking mengembalikan jumlah byte yang sudah terkirim (bisa kurang dari panjang data) dan
-menyetel `would_block`; panggil lagi dengan sisanya. Status ini thread-local, sama seperti state
-evaluasi lain. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread di modul ini.
+menyetel `would_block`; panggil lagi dengan sisanya. `net.select` dan `net.poll` melepas run token
+selama menunggu, jadi coroutine lain (misalnya worker server) tetap bisa berjalan. Status ini
+thread-local, sama seperti state evaluasi lain. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread
+di modul ini.
 
 Untuk web server siap pakai (routing, query, JSON, header), pasang modul external `harbor` dari
 registry (`cplus install harbor`); dokumentasinya ada di
 [`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
+
+**`threading`** (bawaan, ditulis dalam C). Informasi dan operasi untuk model coroutine C+:
+
+```cplus
+import "threading"
+
+print(threading.cpu_count())    # jumlah CPU logis
+print(threading.thread_id())    # id thread OS coroutine aktif
+
+async fn tugas() { return 42 }
+let t = tugas()
+threading.yield()               # beri coroutine lain kesempatan jalan
+threading.sleep(100)            # tidur 100 ms tanpa menahan run token
+print(await t)
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `threading.cpu_count()` | jumlah CPU logis yang tersedia (minimal `1`) |
+| `threading.thread_id()` | id thread OS tempat coroutine aktif berjalan |
+| `threading.yield()` | beri kesempatan coroutine lain yang siap berjalan |
+| `threading.sleep(ms)` | tidur `ms` milidetik sambil melepas run token |
+
+Evaluasi tetap kooperatif: hanya satu coroutine yang menjalankan interpreter pada satu waktu, jadi
+modul ini **bukan** API evaluasi paralel. Setiap coroutine memang memakai pthread sendiri (karena itu
+`thread_id()` bisa berbeda), tetapi `Value`/`Env` tidak perlu mutex. `threading.sleep(ms)` melepas run
+token sehingga coroutine lain dapat berjalan selama menunggu; `time.sleep` tidak melakukan itu.
+`threading.yield()` hanya berpindah kalau ada coroutine lain yang siap.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
@@ -876,6 +907,8 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
 - Driver SQLite belum mendukung data biner/BLOB.
+- Evaluator tetap menjalankan satu coroutine pada satu waktu; modul `threading` tidak menyediakan
+  evaluasi paralel.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
 - Baru diuji di Linux.
 
@@ -890,3 +923,4 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
 - [x] Modul `crypto` fase 1–3 (encoding, random, utilitas, hashing, dan verifikasi)
+- [x] Modul `threading` (info CPU/thread, `yield`, dan `sleep` kooperatif)

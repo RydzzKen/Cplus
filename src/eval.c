@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "secret.h"
 #include "sqlite.h"
+#include "threading.h"
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
@@ -720,6 +721,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "secret") == 0) r = secret_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "threading") == 0)
+        r = threading_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     cp_cleanup_pop(1);
     return r;

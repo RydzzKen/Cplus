@@ -45,11 +45,11 @@ done
 echo "== flag interpreter"
 if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
 expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
-expect_eq "--version"  "C+ v0.7" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.7" "$("$CPLUS" -v)"
+expect_eq "--version"  "C+ v0.8" "$("$CPLUS" --version)"
+expect_eq "-v"         "C+ v0.8" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.7" "$("$CPLUS" --help | head -1)"
-expect_eq "warna prompt REPL" "C+ v0.7 - type 'exit' or press Ctrl+D to quit
+expect_eq "--help"     "C+ v0.8" "$("$CPLUS" --help | head -1)"
+expect_eq "warna prompt REPL" "C+ v0.8 - type 'exit' or press Ctrl+D to quit
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
@@ -150,6 +150,29 @@ expect_err "async error propagates from await" "awaited task failed" 1 \
 await broken()'
 expect_eq "async fn in REPL" "42" "$(printf 'async fn answer() { return 42 }\nlet task = answer()\nawait task\nexit\n' |
     "$CPLUS" | sed -E 's/\x1B\[[0-9;]*m//g; s/c\+> //g' | grep '^42$')"
+expect_eq "threading cpu_count" "true" "$("$CPLUS" -e 'import "threading"
+print(threading.cpu_count() > 0)')"
+expect_eq "threading thread_id per coroutine" "true" "$("$CPLUS" -e 'import "threading"
+let main_id = threading.thread_id()
+async fn who() { return threading.thread_id() }
+let t = who()
+print(main_id != await t)')"
+expect_eq "threading yield runs other coroutine" "true nil" "$("$CPLUS" -e 'import "threading"
+let done = false
+async fn worker() { done = true }
+let t = worker()
+threading.yield()
+print(done, await t)')"
+expect_eq "threading sleep releases run token" "true nil" "$("$CPLUS" -e 'import "threading"
+let done = false
+async fn worker() { done = true }
+let t = worker()
+threading.sleep(50)
+print(done, await t)')"
+expect_err "threading unknown function" "has no function" 1 "$CPLUS" -e 'import "threading"
+threading.nope()'
+expect_err "threading sleep negative" "non-negative" 1 "$CPLUS" -e 'import "threading"
+threading.sleep(-1)'
 expect_eq "else if"     "B"     "$("$CPLUS" -e 'let n = 85
 if n >= 90 { print("A") } else if n >= 80 { print("B") } else { print("C") }')"
 expect_eq "modulo"      "2"     "$("$CPLUS" -e 'print(17 % 5)')"
@@ -1013,6 +1036,16 @@ print(net.read(c, 16))
 net.close(c)
 net.close(a)
 net.close(s)')"
+expect_eq "net: select tidak menahan run token" "done" "$("$CPLUS" -e 'import "net"
+import "threading"
+let out = {"v": "belum"}
+async fn kerja() {
+  threading.sleep(10)
+  out["v"] = "done"
+}
+let t = kerja()
+net.select([], [], 60)
+print(out["v"])')"
 expect_eq "net primitif fd: TCP" "true
 true
 127.0.0.1
@@ -1121,7 +1154,9 @@ else
 import "harbor"
 import "net"
 import "json"
+import "threading"
 
+let gate = {"started": false, "open": false}
 let app = harbor.new()
 app.get("/", fn(req) { return "home" })
 app.get("/hello/:name", fn(req) { return "hello " + req.params.name })
@@ -1136,6 +1171,21 @@ app.get("/boom", fn(req) { return 1 / 0 })
 app.get("/teapot", fn(req) { return harbor.status(418, "teapot") })
 app.get("/go", fn(req) { return harbor.redirect("/hello/dunia") })
 app.post("/echo", fn(req) { return req.body })
+app.get("/async", async fn(req) { return "async ok" })
+app.get("/slow", async fn(req) {
+    threading.sleep(120)
+    return "slow done"
+})
+app.get("/wait", async fn(req) {
+    gate["started"] = true
+    while not gate["open"] { threading.sleep(5) }
+    return "opened"
+})
+app.get("/open", fn(req) {
+    if not gate["started"] { return "too early" }
+    gate["open"] = true
+    return "opened-by-peer"
+})
 app.fallback(fn(req) { return harbor.status(404, "custom " + req.path) })
 
 let server = app.bind(0)
@@ -1283,6 +1333,29 @@ let got = read_all(b)
 net.close(a)
 net.close(b)
 print(text.contains(got, \"hello dua\"))")"
+        expect_eq "harbor: async handler" "async ok" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/async\").text)")"
+        expect_eq "harbor: slow async handler" "slow done" "$("$CPLUS" -e "import \"http\"
+print(http.get(\"$H/slow\").text)")"
+        expect_eq "harbor: async handler does not block event loop" "opened-by-peer opened" "$("$CPLUS" -e "import \"http\"
+import \"threading\"
+async fn wait_req() { return http.get(\"$H/wait\", {\"timeout\": 3}).text }
+let t = wait_req()
+let open = \"\"
+let i = 0
+while i < 400 {
+  let r = http.get(\"$H/open\", {\"timeout\": 3})
+  open = r.text
+  if open != \"too early\" { break }
+  threading.sleep(5)
+  i = i + 1
+}
+print(open, await t)")"
+        expect_eq "harbor: slow handler overlaps with fast request" "async ok slow done" "$("$CPLUS" -e "import \"http\"
+async fn slow_req() { return http.get(\"$H/slow\", {\"timeout\": 3}).text }
+let slow = slow_req()
+let fast = http.get(\"$H/async\", {\"timeout\": 3}).text
+print(fast, await slow)")"
 
         listen_port=$(python3 -c 'import socket
 s = socket.socket()

@@ -1,0 +1,3 @@
+# Header di repo ini adalah C murni. Tanpa aturan ini GitHub linguist
+# kadang menghitung sebagian header .h sebagai C++.
+*.h linguist-language=C

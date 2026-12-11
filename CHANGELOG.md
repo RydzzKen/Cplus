@@ -1,6 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [0.8] - 2026-12-11
+
+### Added
+
+- Built-in `threading` module: `threading.cpu_count()`, `threading.thread_id()`,
+  `threading.yield()`, and cooperative `threading.sleep(ms)` that releases the run
+  token so other coroutines can run while waiting.
+- `.gitattributes` marks `*.h` as C so GitHub linguist no longer counts project
+  headers as C++.
+
+### Changed
+
+- `net.select` and `net.poll` release the run token while waiting, so other
+  coroutines keep running during the wait. This makes coroutine-based servers
+  (for example the external `harbor` module) able to serve other connections
+  while a request waits for I/O.
 
 ## [0.7] - 2026-12-10
 

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "net.h"
 #include "context.h"
+#include "coroutine.h"
 #include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -808,9 +809,15 @@ static Value do_select(int line, Value *args, int argc) {
     tv.tv_sec = timeout / 1000;
     tv.tv_usec = (timeout % 1000) * 1000;
     int rc;
+    /* Tunggu tanpa menahan run token: coroutine lain tetap bisa jalan selama
+     * select menunggu, misalnya server yang melayani koneksi lain. Timeout 0
+     * tidak benar-benar menunggu, jadi jangan memaksa context switch. */
+    int blocking = timeout > 0;
+    if (blocking) cp_co_block_begin();
     do {
         rc = select(maxfd + 1, &rset, &wset, &eset, &tv);
     } while (rc < 0 && errno == EINTR);
+    if (blocking) cp_co_block_end();
     if (rc < 0) {
         cp_report("Error line %d: net.select() failed: %s\n", line, strerror(errno));
         cp_abort();
@@ -909,9 +916,13 @@ static Value do_poll(int line, Value *args, int argc) {
     }
 
     int rc;
+    /* Sama seperti select: jangan menahan run token selama menunggu. */
+    int blocking = timeout != 0;
+    if (blocking) cp_co_block_begin();
     do {
         rc = poll(pfds, (nfds_t)total, timeout);
     } while (rc < 0 && errno == EINTR);
+    if (blocking) cp_co_block_end();
     if (rc < 0) {
         free(rfds);
         free(wfds);
