@@ -647,7 +647,7 @@ Path bisa disusun dengan interpolasi, mis. `json.get(teks, "items.${i}.title")` 
 `json.parse` dan `json.read` menimbulkan error jika JSON tidak valid; file JSON dibatasi 64 MiB.
 
 `json.quote` dipakai untuk menyusun body JSON dari teks bebas, supaya tanda kutip dan baris baru di dalamnya tidak
-merusak JSON. Simpan hasilnya ke variabel dulu (string di dalam `${...}` belum bisa):
+merusak JSON. Simpan hasilnya ke variabel dulu:
 
 ```
 let teks = json.quote(user)
@@ -1046,8 +1046,10 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 
 ## Batasan saat ini
 
-- Integer tetap 32-bit dan overflow tidak dicek. Float memakai presisi `double`.
-- Array dan dictionary mendukung pembacaan serta assignment elemen; belum ada loop langsung `for ... in` pada koleksi.
+- Integer tetap 32-bit; literal di luar rentang ditolak saat parse, tetapi overflow aritmetika
+  tidak dicek (hasilnya wrap). Float memakai presisi `double`.
+- Array dan dictionary mendukung pembacaan serta assignment elemen; `for ... in` hanya mengiterasi
+  array (dan `range(...)`), belum dictionary atau string.
 - Ekspresi yang berisi literal dict di dalam `${...}` belum didukung; hitung dulu dan simpan ke
   variabel. String di dalam `${...}` boleh memakai kutip apa saja — termasuk sama dengan kutip
   luar, mis. `"${f("x")}"` — dan boleh berisi `}`. Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak
@@ -1058,7 +1060,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
   `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
-- Baru diuji di Linux.
+- Baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.
 
 ## Rencana
 

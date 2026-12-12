@@ -823,9 +823,10 @@ setelah nama file, argumen diteruskan ke skrip.
 
 ## Batasan penting
 
-- Integer 32-bit; overflow tidak diperiksa. Float memakai presisi `double`.
-- Belum ada iterasi langsung atas array/dictionary dengan `for`.
+- Integer 32-bit; literal di luar rentang ditolak saat parse, tetapi overflow aritmetika tidak
+  diperiksa (wrap). Float memakai presisi `double`.
+- `for` hanya mengiterasi array (dan `range(...)`); dictionary dan string belum bisa diiterasi langsung.
 - Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
 - Fungsi bawaan seperti `print` belum dapat dipakai sebagai nilai fungsi.
 - Tidak ada operator pangkat; gunakan `math.pow`.
-- C+ saat ini baru diuji di Linux.
+- C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.
