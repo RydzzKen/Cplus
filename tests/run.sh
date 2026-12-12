@@ -120,7 +120,7 @@ if [ -n "$upgrade_platform" ] && command -v sha256sum >/dev/null 2>&1 && command
     else bad "upgrade --check exit 1 saat ada update" "exit bukan 1"; fi
 
     upgrade_prefix=$upgrade_tmp/prefix
-    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --prefix "$upgrade_prefix" >/dev/null 2>&1; then
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --yes --prefix "$upgrade_prefix" >/dev/null 2>&1; then
         ok "upgrade memasang binary"
     else
         bad "upgrade memasang binary" "exit bukan 0"
@@ -159,7 +159,7 @@ EOF
     (cd "$rb" && sha256sum "$upgrade_asset" > SHA256SUMS)
     expect_err "upgrade rollback saat self-test gagal" "rolled back" 1 \
         env CPLUS_UPGRADE_BASE_URL="file://$rb" \
-        "$CPLUS" upgrade --prefix "$rb_prefix"
+        "$CPLUS" upgrade --yes --prefix "$rb_prefix"
     expect_eq "rollback mengembalikan binary lama" "old binary" \
         "$(cat "$rb_prefix/bin/cplus")"
     expect_eq "rollback mengembalikan library lama" "old lib" \
@@ -175,7 +175,7 @@ EOF
     printf 'rusak' >> "$badfix/$upgrade_asset"
     expect_err "upgrade menolak checksum salah" "checksum mismatch" 1 \
         env CPLUS_UPGRADE_BASE_URL="file://$badfix" \
-        "$CPLUS" upgrade --prefix "$upgrade_tmp/badprefix"
+        "$CPLUS" upgrade --yes --prefix "$upgrade_tmp/badprefix"
 
     trav=$upgrade_tmp/trav
     trav_stage=$upgrade_tmp/trav-stage
@@ -189,7 +189,7 @@ EOF
         (cd "$trav" && sha256sum "$upgrade_asset" > SHA256SUMS)
         expect_err "upgrade menolak tar traversal" "unsafe path" 1 \
             env CPLUS_UPGRADE_BASE_URL="file://$trav" \
-            "$CPLUS" upgrade --prefix "$upgrade_tmp/trav-prefix"
+            "$CPLUS" upgrade --yes --prefix "$upgrade_tmp/trav-prefix"
     else
         echo "  skip  upgrade menolak tar traversal (tar tanpa --transform)"
     fi
@@ -209,7 +209,7 @@ printf '#!/bin/sh\necho "C+ v0.9"\n' > "$prefix/bin/cplus"
 chmod +x "$prefix/bin/cplus"
 EOF
     if CPLUS_INSTALLER_URL="file://$fixture/install-fake.sh" \
-        "$CPLUS" upgrade --source --prefix "$upgrade_tmp/source-prefix" >/dev/null 2>&1; then
+        "$CPLUS" upgrade --yes --source --prefix "$upgrade_tmp/source-prefix" >/dev/null 2>&1; then
         ok "upgrade --source memakai installer"
     else
         bad "upgrade --source memakai installer" "exit bukan 0"

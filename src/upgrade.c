@@ -38,6 +38,7 @@ typedef struct {
     int check_only;
     int source;
     int force;
+    int yes;
     const char *version;
     const char *prefix;
 } Options;
@@ -60,6 +61,7 @@ static void usage(FILE *out) {
         "  --force           reinstall even if already up to date; allow dev builds\n"
         "  --version TAG     install a specific release tag (e.g. v0.10.0)\n"
         "  --prefix PATH     install under PATH (default: the current prefix)\n"
+        "  -y, --yes         do not ask for confirmation (automatic when not a terminal)\n"
         "  -h, --help        show this help\n");
 }
 
@@ -69,6 +71,17 @@ static void trim(char *s) {
     if (start != s) memmove(s, start, strlen(start) + 1);
     size_t n = strlen(s);
     while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
+}
+
+/* Konfirmasi hanya muncul di terminal; skrip/CI dianggap setuju. */
+static int confirm_yes(const Options *opt, const char *question) {
+    if (opt->yes || !isatty(STDIN_FILENO)) return 1;
+    printf("%s [y/N] ", question);
+    fflush(stdout);
+    char answer[32];
+    if (!fgets(answer, sizeof answer, stdin)) return 0;
+    trim(answer);
+    return answer[0] == 'y' || answer[0] == 'Y';
 }
 
 static void strip_trailing_slashes(char *path) {
@@ -210,6 +223,23 @@ static int fetch_version(const char *base, const char *tmp, char *out, size_t ca
         }
     }
     return 1;
+}
+
+/* Versi yang tersedia untuk tag tertentu, atau channel terbaru (rilis lalu
+ * master bila belum ada rilis). base_url() menangani override pengujian. */
+static int fetch_remote_version(const char *tmp, const char *tag,
+                                char *out, size_t cap,
+                                char *err, size_t errcap) {
+    char base[PATH_MAX * 2];
+    if (!base_url(base, sizeof base, tag && *tag ? tag : NULL)) {
+        if (err) snprintf(err, errcap, "release URL is too long");
+        return 0;
+    }
+    if (fetch_version(base, tmp, out, cap, err, errcap)) return 1;
+    if (tag && *tag) return 0;
+    const char *override = getenv("CPLUS_UPGRADE_BASE_URL");
+    if (override && *override) return 0;
+    return fetch_version(RAW_MASTER, tmp, out, cap, err, errcap);
 }
 
 static int hex_digit(int c) {
@@ -475,6 +505,8 @@ static int parse_options(int argc, char **argv, Options *opt) {
             opt->source = 1;
         } else if (!strcmp(a, "--force")) {
             opt->force = 1;
+        } else if (!strcmp(a, "-y") || !strcmp(a, "--yes")) {
+            opt->yes = 1;
         } else if (!strcmp(a, "--version")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "cplus: --version requires a tag\n");
@@ -750,6 +782,42 @@ static int install_release(const Options *opt, const Target *target,
     return 0;
 }
 
+static int confirm_source_build(const Options *opt, const char *prefix,
+                                const char *version) {
+    char question[PATH_MAX + 256];
+    if (version && *version)
+        snprintf(question, sizeof question,
+                 "Build and install C+ %s from source into %s? (requires a compiler)",
+                 version, prefix);
+    else
+        snprintf(question, sizeof question,
+                 "Build and install C+ from source into %s? (requires a compiler)",
+                 prefix);
+    if (confirm_yes(opt, question)) return 1;
+    printf("Upgrade cancelled.\n");
+    return 0;
+}
+
+static int confirm_release_install(const Options *opt, const Target *target,
+                                   const char *remote) {
+    char question[PATH_MAX + 512];
+    int cmp = cp_version_cmp(CPLUS_VERSION, remote);
+    if (cmp == 0)
+        snprintf(question, sizeof question,
+                 "C+ %s is already installed at %s. Reinstall it?",
+                 CPLUS_VERSION, target->prefix);
+    else if (cmp < 0)
+        snprintf(question, sizeof question, "Upgrade C+ %s -> %s at %s?",
+                 CPLUS_VERSION, remote, target->prefix);
+    else
+        snprintf(question, sizeof question,
+                 "C+ %s is newer than %s. Install %s anyway at %s?",
+                 CPLUS_VERSION, remote, remote, target->prefix);
+    if (confirm_yes(opt, question)) return 1;
+    printf("Upgrade cancelled.\n");
+    return 0;
+}
+
 int upgrade_run(int argc, char **argv, const char *argv0) {
     Options opt;
     int parsed = parse_options(argc, argv, &opt);
@@ -810,6 +878,10 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     }
 
     if (opt.source) {
+        if (!confirm_source_build(&opt, target.prefix, tag[0] ? tag : NULL)) {
+            sys_remove_tree(tmp);
+            return 0;
+        }
         int status = install_from_source(target.prefix, tag[0] ? tag : NULL, tmp);
         sys_remove_tree(tmp);
         return status;
@@ -817,7 +889,20 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
 
     char platform[128];
     if (!detect_platform(platform, sizeof platform)) {
+        char remote[128], verr[512];
+        int known = fetch_remote_version(tmp, tag[0] ? tag : NULL,
+                                         remote, sizeof remote, verr, sizeof verr);
+        if (known && !opt.force && cp_version_cmp(CPLUS_VERSION, remote) >= 0) {
+            printf("C+ %s is already up to date.\n", CPLUS_VERSION);
+            sys_remove_tree(tmp);
+            return 0;
+        }
         printf("No prebuilt binary for this platform; building from source instead.\n");
+        const char *shown = known ? remote : (tag[0] ? tag : NULL);
+        if (!confirm_source_build(&opt, target.prefix, shown)) {
+            sys_remove_tree(tmp);
+            return 0;
+        }
         int status = install_from_source(target.prefix, tag[0] ? tag : NULL, tmp);
         sys_remove_tree(tmp);
         return status;
@@ -833,6 +918,10 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     if (!fetch_version(base, tmp, remote, sizeof remote, err, sizeof err)) {
         if (!tag[0] && (!getenv("CPLUS_UPGRADE_BASE_URL") || !*getenv("CPLUS_UPGRADE_BASE_URL"))) {
             printf("No release metadata found; building from source instead.\n");
+            if (!confirm_source_build(&opt, target.prefix, NULL)) {
+                sys_remove_tree(tmp);
+                return 0;
+            }
             int status = install_from_source(target.prefix, NULL, tmp);
             sys_remove_tree(tmp);
             return status;
@@ -850,6 +939,11 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     if (cp_version_cmp(CPLUS_VERSION, remote) > 0 && !opt.force) {
         printf("C+ %s is newer than the available release %s; nothing to do.\n",
                CPLUS_VERSION, remote);
+        sys_remove_tree(tmp);
+        return 0;
+    }
+
+    if (!confirm_release_install(&opt, &target, remote)) {
         sys_remove_tree(tmp);
         return 0;
     }

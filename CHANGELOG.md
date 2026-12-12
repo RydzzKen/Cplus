@@ -15,6 +15,8 @@
   modules). It verifies SHA-256 checksums, installs atomically with rollback, supports
   `--check`, `--version TAG`, `--prefix`, and falls back to a source build when no release asset
   matches the platform.
+- `cplus upgrade` asks for confirmation on a terminal (`-y`/`--yes` skips it, and non-terminal
+  runs proceed automatically). An up-to-date install is left untouched unless `--force` is used.
 - `VERSION` as the single version source; the Makefile passes it to the binary.
 - GitHub Releases workflow building `linux-x86_64` and `linux-aarch64` assets plus `SHA256SUMS`
   and `VERSION`.

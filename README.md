@@ -92,6 +92,16 @@ cplus upgrade           # unduh binary release dan pasang
 cplus upgrade --source  # paksa build dari source (butuh compiler)
 ```
 
+Jalur binary release tidak menjalankan `make`: C+ mengunduh arsip rilis, memverifikasi
+checksum, lalu memasang binary dan library secara atomik. Hanya `--source` (atau fallback
+otomatis untuk Termux/musl) yang menjalankan `install.sh` dan `make install` di direktori
+sementara.
+
+`cplus upgrade` menampilkan konfirmasi sebelum memasang bila dijalankan di terminal.
+Gunakan `-y`/`--yes` untuk melewatinya; saat bukan terminal (skrip/CI) konfirmasi dilewati
+otomatis. Jika versi sudah terbaru, tidak ada yang dipasang dan perintah selesai dengan
+status `0`; gunakan `--force` untuk memasang ulang.
+
 `cplus upgrade` memasang binary release bila tersedia untuk platform tersebut
 (Linux x86_64/aarch64, glibc), lalu otomatis memakai build dari source untuk platform lain
 seperti Termux. Binary glibc membutuhkan `libcurl` dan `libssl` yang kompatibel; kalau tidak

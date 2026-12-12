@@ -59,10 +59,13 @@ memakai `$PREFIX`. Untuk pembaruan runtime setelah terpasang:
 ```sh
 cplus upgrade --check   # 0 = terbaru, 1 = ada update, 2 = gagal cek
 cplus upgrade           # binary release (Linux x86_64/aarch64)
+cplus upgrade --yes     # lewati konfirmasi (otomatis saat bukan terminal)
 cplus upgrade --source  # paksa build dari source
 ```
 
 `cplus upgrade` memperbarui interpreter; `cplus update` hanya memperbarui modul registry.
+Jika sudah terbaru, tidak ada yang dipasang (`--force` memasang ulang). Jalur binary release
+tidak menjalankan `make`; hanya `--source`/fallback yang memakai `install.sh` + `make install`.
 Dari source checkout, pemasangan manual juga bisa dilakukan dengan
 `make install PREFIX="$HOME/.local"`.
 
