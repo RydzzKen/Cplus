@@ -11,6 +11,9 @@
 *.o
 *.dSYM/
 
+# paket extension VS Code hasil `vsce package`
+*.vsix
+
 # rahasia lokal; template contoh tetap boleh di-commit
 .env
 .env.*
