@@ -1,12 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.1] - 2026-12-12
 
 ### Added
 
 - `cplus upgrade` now reports four progress steps with build/install durations and a log path,
   summarizes compiler errors when a source build fails, and prints a compact success summary
-  (`✓ C+ upgraded: 0.9 → 1.0`). Output falls back to ASCII when colors are disabled.
+  (`✓ C+ upgraded: 1.0 → 1.1`). Output falls back to ASCII when colors are disabled.
 - `cplus upgrade --quiet` prints only the final result line. `--color=auto|always|never` and
   `--no-color` control ANSI output; colors also honor `NO_COLOR` and `TERM=dumb`.
 - `cplus upgrade --check` prints `✓ C+ is up to date (VERSION)` or

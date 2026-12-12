@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.1. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -50,7 +50,7 @@ Installer source tersedia di root repo:
 ```sh
 sh install.sh                    # pasang ke $HOME/.local (Linux)
 sh install.sh --prefix /lokasi   # pilih prefix sendiri
-sh install.sh --tag v1.0      # pasang tag rilis tertentu
+sh install.sh --tag v1.1      # pasang tag rilis tertentu
 ```
 
 Di Termux, siapkan compiler dan alat build (mis. `pkg install clang make tar curl`); installer
