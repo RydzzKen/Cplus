@@ -295,7 +295,12 @@ static int sync_need_number(int line, const char *fn, Value v, const char *what)
                   line, fn, what);
         cp_abort();
     }
-    return v.ival;
+    if (v.ival < INT_MIN || v.ival > INT_MAX) {
+        cp_report("Error line %d: threading.%s() requires %s between %d and %d\n",
+                  line, fn, what, INT_MIN, INT_MAX);
+        cp_abort();
+    }
+    return (int)v.ival;
 }
 
 static void want_count_range(int line, const char *name, int argc,
@@ -1178,14 +1183,9 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
         }
         CpCoWaitQueue *queue = test_queue_at(line, "_test_park", args[0]);
         int timeout_ms = -1;
-        if (argc == 2) {
-            if (args[1].type != VAL_NUMBER) {
-                cp_report("Error line %d: threading._test_park() requires "
-                          "timeout_ms to be a number\n", line);
-                cp_abort();
-            }
-            timeout_ms = args[1].ival;
-        }
+        if (argc == 2)
+            timeout_ms = sync_need_number(line, "_test_park", args[1],
+                                          "timeout_ms");
         int r = cp_co_park(queue, timeout_ms);
         if (r == CP_CO_PARK_WOKEN) return value_bool(1);
         if (r == CP_CO_PARK_TIMEOUT) return value_bool(0);
@@ -1210,7 +1210,7 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
     if (fn_is(fn, fnlen, "_test_park_free")) {
         want_count(line, "_test_park_free", argc, 1);
         CpCoWaitQueue *queue = test_queue_at(line, "_test_park_free", args[0]);
-        g_test_queues[args[0].ival] = NULL;
+        g_test_queues[(int)args[0].ival] = NULL;   /* sudah divalidasi test_queue_at */
         cp_co_wait_queue_free(queue);
         return value_nil();
     }

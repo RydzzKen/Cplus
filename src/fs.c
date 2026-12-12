@@ -119,9 +119,9 @@ Value fs_call(int line, const char *fn, int fnlen, Value *args, int argc) {
                                           (size_t)args[0].slen);
         CPIOResult result;
         execute_or_abort(line, name, path, &request, &result);
-        int value = result.code;
+        int64_t value = result.code;
         cp_io_result_clear(&result);
-        return value_bool(value);
+        return value_bool(value != 0);
     }
     if (fn_is(fn, fnlen, "mkdir")) {
         need_count(line, "mkdir", argc, 1);
@@ -165,7 +165,7 @@ Value fs_call(int line, const char *fn, int fnlen, Value *args, int argc) {
             path, (size_t)args[0].slen);
         CPIOResult result;
         execute_or_abort(line, name, path, &request, &result);
-        int number = result.code;
+        int64_t number = result.code;
         cp_io_result_clear(&result);
         return value_number(number);
     }

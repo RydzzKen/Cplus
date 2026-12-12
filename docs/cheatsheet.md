@@ -95,7 +95,7 @@ print("Halo, ${nama}!")
 
 | Tipe | Contoh |
 |---|---|
-| Integer 32-bit | `0`, `42`, `-7` |
+| Integer 64-bit | `0`, `42`, `-7` |
 | Float 64-bit | `3.14`, `1.5e2` |
 | String | `"halo"`, `'halo'` |
 | Boolean | `true`, `false` |
@@ -226,12 +226,19 @@ let lagu = ["intro", "reff", "outro"]
 for bagian in lagu {
   print(bagian)
 }
+for kunci in harga {              # key dictionary (urutan insertion)
+  print(kunci, harga[kunci])
+}
+for huruf in "halo" {             # string 1-byte per iterasi
+  print(huruf)
+}
 ```
 
 `range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` hanya digunakan di dalam `for`;
 `stop` tidak ikut. `step` tidak boleh nol. Gunakan `break` untuk keluar dari loop dan `continue`
-untuk lanjut ke iterasi berikutnya. `for nama in array` mengiterasi setiap nilai array; dictionary
-dan string belum bisa diiterasi langsung.
+untuk lanjut ke iterasi berikutnya. `for nama in array` mengiterasi setiap nilai array;
+`for nama in dictionary` mengiterasi key dalam urutan insertion (snapshot yang diambil sebelum
+loop mulai); `for nama in string` mengiterasi satu byte per langkah sebagai string 1 karakter.
 
 ## Fungsi dan closure
 
@@ -267,6 +274,10 @@ print(sapa("Ayu"), sapa("Budi", "Hai"))
   Ekspresi default dihitung saat fungsi dipanggil dan dapat memakai parameter sebelumnya.
 - Jumlah argumen harus berada di antara jumlah parameter wajib dan jumlah seluruh parameter.
 - `return` tanpa nilai menghasilkan `nil`.
+- Fungsi bawaan global dapat dipakai sebagai nilai: `let f = len`, diteruskan ke fungsi lain,
+  disimpan di array/dictionary, dan dibandingkan (`type(len)` → `"function"`,
+  `len == len` → `true`). Nama yang didefinisikan user mengalahkan builtin. Fungsi modul native
+  (mis. `json.parse`) tetap hanya bisa dipanggil langsung.
 - Closure mengingat variabel dari scope tempat fungsi dibuat.
 
 ## Error: try, catch, dan finally
@@ -580,9 +591,9 @@ print(json.stringify(data))               # {"nama":"Ayu","aktif":true}
   kosong menunjuk seluruh dokumen. Key objek yang berisi titik tidak dapat diakses lewat path.
 - `json.parse(teks)` mengurai seluruh JSON menjadi nilai C+; `json.read(path)` membaca file lalu
   mengurainya. Keduanya error jika JSON tidak valid.
-- String, integer 32-bit, float, boolean, dan `null` menjadi tipe C+ yang sesuai (`null` menjadi
+- String, integer 64-bit, float, boolean, dan `null` menjadi tipe C+ yang sesuai (`null` menjadi
   `nil`). Untuk `json.get`, objek/array tetap berupa teks JSON mentah; `parse`/`read` mengembalikan
-  dictionary/array. Angka bulat di luar rentang 32-bit menjadi string.
+  dictionary/array. Angka bulat di luar rentang 64-bit menjadi string.
 - Path tidak ada atau JSON tidak valid menghasilkan `nil`.
 - `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
 - `json.stringify(nilai)` mengubah nilai C+ (string, number, float, boolean, `nil`, array, dictionary)
@@ -704,7 +715,7 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
 - `datetime.make(y,m,d)` atau `datetime.make(y,m,d,h,mi,s)` membuat timestamp; `nil` jika tanggal
   tidak valid. `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` mengurai tanggal; format atau tanggal salah
   menghasilkan `nil`.
-- Timestamp integer 32-bit hanya mencakup sampai Januari 2038.
+- Timestamp adalah integer 64-bit (detik sejak epoch), jadi tidak ada batas 2038.
 
 ## Threading
 
@@ -823,10 +834,11 @@ setelah nama file, argumen diteruskan ke skrip.
 
 ## Batasan penting
 
-- Integer 32-bit; literal di luar rentang ditolak saat parse, tetapi overflow aritmetika tidak
-  diperiksa (wrap). Float memakai presisi `double`.
-- `for` hanya mengiterasi array (dan `range(...)`); dictionary dan string belum bisa diiterasi langsung.
+- Integer 64-bit; literal di luar rentang ditolak saat parse (maksimum `9223372036854775807`;
+  `9223372036854775808` hanya sah sebagai magnitudo `-9223372036854775808`). Overflow
+  aritmetika dilaporkan sebagai error runtime `integer overflow` (bisa ditangkap
+  `try/catch`), bukan wrap/crash. Float memakai presisi `double`.
 - Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
-- Fungsi bawaan seperti `print` belum dapat dipakai sebagai nilai fungsi.
+- Fungsi modul native seperti `json.parse` belum dapat dipakai sebagai nilai fungsi.
 - Tidak ada operator pangkat; gunakan `math.pow`.
 - C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.

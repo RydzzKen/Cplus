@@ -181,6 +181,7 @@ static void usage(FILE *out) {
         "Usage:\n"
         "  cplus                      start the REPL\n"
         "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
+        "  cplus uninstall [--yes] MODULE [MODULE...] remove installed modules\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
         "  cplus list [--available]   list installed modules (or all registry modules)\n"
         "  cplus search TERM          search registry modules by name or description\n"
@@ -191,7 +192,7 @@ static void usage(FILE *out) {
         "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
         "\n"
         "Options:\n"
-        "  -y, --yes         skip update confirmation\n"
+        "  -y, --yes         skip confirmation (update/uninstall)\n"
         "  --force           overwrite modules with local modifications\n"
         "  -e, --eval CODE   run CODE instead of a file\n"
         "  --check FILE      parse a file without evaluating it\n"
@@ -217,6 +218,39 @@ int main(int argc, char **argv) {
             if (status != 0 && result == 0) result = status;
         }
         return result;
+    }
+    if (argc >= 2 && strcmp(argv[1], "uninstall") == 0) {
+        char **names = calloc((size_t)(argc > 2 ? argc - 2 : 1), sizeof *names);
+        if (!names) {
+            fprintf(stderr, "cplus: out of memory parsing uninstall arguments\n");
+            return 1;
+        }
+        int name_count = 0, yes = 0;
+        for (int j = 2; j < argc; j++) {
+            if (!strcmp(argv[j], "-y") || !strcmp(argv[j], "--yes")) yes = 1;
+            else if (!strcmp(argv[j], "-h") || !strcmp(argv[j], "--help")) {
+                fprintf(stdout,
+                        "Usage: cplus uninstall [--yes] MODULE [MODULE...]\n"
+                        "Remove installed modules and their manifest entries.\n"
+                        "  -y, --yes  skip confirmation\n");
+                free(names);
+                return 0;
+            } else if (argv[j][0] == '-') {
+                fprintf(stderr, "cplus: unknown uninstall option '%s'\n", argv[j]);
+                free(names);
+                return 2;
+            } else {
+                names[name_count++] = argv[j];
+            }
+        }
+        if (name_count == 0) {
+            fprintf(stderr, "cplus: usage: cplus uninstall [--yes] MODULE [MODULE...]\n");
+            free(names);
+            return 2;
+        }
+        int status = package_uninstall(name_count, names, yes);
+        free(names);
+        return status;
     }
     if (argc >= 2 && strcmp(argv[1], "update") == 0) {
         char **names = calloc((size_t)(argc > 2 ? argc - 2 : 1), sizeof *names);

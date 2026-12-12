@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "datetime.h"
 #include "error.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +53,11 @@ Value time_call(int line, const char *fn, int fnlen, Value *args, int argc) {
 
     if (fn_is(fn, fnlen, "now")) {
         want_count(line, "time", "now", argc, 0, 0);
-        return value_number((int)time(NULL));
+        return value_number((int64_t)time(NULL));
     }
     if (fn_is(fn, fnlen, "clock")) {
         want_count(line, "time", "clock", argc, 0, 0);
-        return value_number((int)(mono_ms() - start_ms));
+        return value_number((int64_t)(mono_ms() - start_ms));
     }
     if (fn_is(fn, fnlen, "sleep") || fn_is(fn, fnlen, "sleep_ms")) {
         int ms_unit = fn_is(fn, fnlen, "sleep_ms");
@@ -65,7 +66,14 @@ Value time_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         want_number(line, "time", name, args[0], ms_unit ? "milliseconds" : "seconds");
         if (args[0].ival < 0) die_args(line, "time", name, "a non-negative number");
         fflush(stdout);   /* supaya teks sebelum sleep langsung tampil */
-        sleep_ms(ms_unit ? args[0].ival : (long long)args[0].ival * 1000);
+        {
+            /* *1000 untuk satuan detik bisa overflow int64; jepit di
+             * __int128 ke maksimum (tidur "selamanya" tetap tidur). */
+            __int128 ms = ms_unit ? (__int128)args[0].ival
+                                  : (__int128)args[0].ival * 1000;
+            if (ms > INT64_MAX) ms = INT64_MAX;
+            sleep_ms((long long)ms);
+        }
         return value_nil();
     }
     cp_report("Error line %d: module 'time' has no function '%.*s'\n", line, fnlen, fn);
@@ -83,7 +91,11 @@ static struct tm tm_of(int line, const char *name, Value *args, int argc) {
         t = (time_t)args[0].ival;
     }
     struct tm tmv;
-    localtime_r(&t, &tmv);
+    if (!localtime_r(&t, &tmv)) {
+        cp_report("Error line %d: datetime.%s() timestamp is out of range\n",
+                  line, name);
+        cp_abort();
+    }
     return tmv;
 }
 
@@ -95,17 +107,18 @@ static Value str_of(const char *fmt, const struct tm *tmv) {
 
 /* y/m/d/h/mi/s -> ts; hasil dicek balik supaya 30 Februari, jam 25, dll ditolak */
 static Value make_ts(int y, int mo, int d, int h, int mi, int s) {
+    int64_t yy = (int64_t)y - 1900;
+    if (yy < INT_MIN || yy > INT_MAX) return value_nil();
     struct tm tmv;
     memset(&tmv, 0, sizeof tmv);
-    tmv.tm_year = y - 1900; tmv.tm_mon = mo - 1; tmv.tm_mday = d;
+    tmv.tm_year = (int)yy; tmv.tm_mon = mo - 1; tmv.tm_mday = d;
     tmv.tm_hour = h; tmv.tm_min = mi; tmv.tm_sec = s;
     tmv.tm_isdst = -1;
     time_t t = mktime(&tmv);
     if (t == (time_t)-1 && !(y == 1969 && mo == 12 && d == 31)) return value_nil();
-    if (tmv.tm_year != y - 1900 || tmv.tm_mon != mo - 1 || tmv.tm_mday != d ||
+    if (tmv.tm_year != (int)yy || tmv.tm_mon != mo - 1 || tmv.tm_mday != d ||
         tmv.tm_hour != h || tmv.tm_min != mi || tmv.tm_sec != s) return value_nil();
-    if (t > 2147483647L || t < -2147483647L - 1) return value_nil();   /* di luar int 32-bit */
-    return value_number((int)t);
+    return value_number((int64_t)t);
 }
 
 Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) {
@@ -134,7 +147,8 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         if (memchr(args[1].sval, '\0', (size_t)args[1].slen))
             die_args(line, "datetime", "format", "the format not to contain NUL bytes");
         time_t t = (time_t)args[0].ival;
-        localtime_r(&t, &tmv);
+        if (!localtime_r(&t, &tmv))
+            die_args(line, "datetime", "format", "a timestamp in range");
         return str_of(args[1].sval, &tmv);
     }
 
@@ -145,7 +159,8 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         if (memchr(args[1].sval, '\0', (size_t)args[1].slen))
             die_args(line, "datetime", "format_utc", "the format not to contain NUL bytes");
         time_t t = (time_t)args[0].ival;
-        gmtime_r(&t, &tmv);
+        if (!gmtime_r(&t, &tmv))
+            die_args(line, "datetime", "format_utc", "a timestamp in range");
         return str_of(args[1].sval, &tmv);
     }
 
@@ -154,7 +169,9 @@ Value datetime_call(int line, const char *fn, int fnlen, Value *args, int argc) 
         int v[6] = {0, 0, 0, 0, 0, 0};
         for (int i = 0; i < argc; i++) {
             want_number(line, "datetime", "make", args[i], "every argument");
-            v[i] = args[i].ival;
+            if (args[i].ival < INT_MIN || args[i].ival > INT_MAX)
+                return value_nil();   /* komponen tanggal muat di field int struct tm */
+            v[i] = (int)args[i].ival;
         }
         return make_ts(v[0], v[1], v[2], v[3], v[4], v[5]);
     }

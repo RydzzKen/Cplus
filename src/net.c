@@ -3,6 +3,8 @@
 #include "context.h"
 #include "coroutine.h"
 #include "error.h"
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,7 +96,14 @@ static int need_int(int line, const char *name, Value v, const char *what) {
         cp_report("Error line %d: net.%s() requires %s to be a number\n", line, name, what);
         cp_abort();
     }
-    return v.ival;
+    /* Parameter C di sini bertipe int; nilai 64-bit di luar rentang
+     * ditolak, bukan dipotong diam-diam. */
+    if (v.ival < INT_MIN || v.ival > INT_MAX) {
+        cp_report("Error line %d: net.%s() requires %s between %d and %d, got %" PRId64 "\n",
+                  line, name, what, INT_MIN, INT_MAX, v.ival);
+        cp_abort();
+    }
+    return (int)v.ival;
 }
 
 static int need_fd(int line, const char *name, Value v) {
@@ -760,13 +769,12 @@ static int collect_fds(int line, const char *name, Value v, int *out,
                       line, name, what);
             cp_abort();
         }
-        int fd = item->ival;
-        if (fd < 0 || fd >= FD_SETSIZE) {
-            cp_report("Error line %d: net.%s() fd %d is out of range\n",
-                      line, name, fd);
+        if (item->ival < 0 || item->ival >= FD_SETSIZE) {
+            cp_report("Error line %d: net.%s() fd %" PRId64 " is out of range\n",
+                      line, name, item->ival);
             cp_abort();
         }
-        out[i] = fd;
+        out[i] = (int)item->ival;
     }
     return n;
 }
@@ -869,13 +877,12 @@ static int collect_fds_any(int line, const char *name, Value v, int **out,
                       line, name, what);
             cp_abort();
         }
-        int fd = item->ival;
-        if (fd < 0) {
-            cp_report("Error line %d: net.%s() fd %d is out of range\n",
-                      line, name, fd);
+        if (item->ival < 0 || item->ival > INT_MAX) {
+            cp_report("Error line %d: net.%s() fd %" PRId64 " is out of range\n",
+                      line, name, item->ival);
             cp_abort();
         }
-        (*out)[i] = fd;
+        (*out)[i] = (int)item->ival;
     }
     return n;
 }

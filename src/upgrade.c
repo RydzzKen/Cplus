@@ -142,14 +142,25 @@ static void ui_already_current(const char *version) {
 static void ui_newer(const char *current, const char *remote) {
     printf("%s%s%s C+ %s is newer than the available release %s; nothing to do.\n",
            ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET), current, remote);
+    printf("    Use --force or --downgrade to downgrade anyway (not recommended).\n");
 }
 
-static void ui_upgraded(const char *from, const char *to, const char *binary,
-                        const char *libdir, const char *build) {
+/* Kata kerja ditentukan arah perubahan terhadap versi target yang diminta
+ * (#11): naik = upgraded, turun = downgraded, sama = reinstalled. */
+static void ui_installed(const char *from, const char *to,
+                         const char *verb_target, const char *binary,
+                         const char *libdir, const char *build) {
+    int cmp = cp_version_cmp(from, verb_target && *verb_target ? verb_target : to);
     if (!ui_quiet) putchar('\n');
-    printf("%s%s%s C+ upgraded: %s%s %s %s%s\n",
-           ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET),
-           ansi(ANSI_CYAN), from, mark_arrow(), to, ansi(ANSI_RESET));
+    if (cmp == 0)
+        printf("%s%s%s C+ reinstalled: %s%s%s\n",
+               ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET),
+               ansi(ANSI_CYAN), to, ansi(ANSI_RESET));
+    else
+        printf("%s%s%s C+ %s: %s%s %s %s%s\n",
+               ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET),
+               cmp < 0 ? "upgraded" : "downgraded",
+               ansi(ANSI_CYAN), from, mark_arrow(), to, ansi(ANSI_RESET));
     if (ui_quiet) return;
     printf("  Binary  : %s%s%s\n", ansi(ANSI_CYAN), binary, ansi(ANSI_RESET));
     printf("  Library : %s%s%s\n", ansi(ANSI_CYAN), libdir, ansi(ANSI_RESET));
@@ -193,6 +204,7 @@ typedef struct {
     int check_only;
     int source;
     int force;
+    int downgrade;
     int yes;
     int quiet;
     int color;
@@ -216,6 +228,8 @@ static void usage(FILE *out) {
         "  --check           report the available version without installing\n"
         "  --source          build and install from source (needs make and a C compiler)\n"
         "  --force           reinstall even if already up to date; allow dev builds\n"
+        "                    and downgrades (asks to confirm a downgrade)\n"
+        "  --downgrade       install an older release than the current one\n"
         "  --version TAG     install a specific release tag (e.g. v1.2)\n"
         "  --prefix PATH     install under PATH (default: the current prefix)\n"
         "  -y, --yes         do not ask for confirmation (automatic when not a terminal)\n"
@@ -276,6 +290,28 @@ static int normalize_tag(const char *input, char *out, size_t cap) {
     if (isdigit((unsigned char)input[0]))
         return snprintf(out, cap, "v%s", input) < (int)cap;
     return snprintf(out, cap, "%s", input) < (int)cap;
+}
+
+/* Tag yang berbentuk versi (1.2, v1.2, dst.) — hanya tag seperti ini yang
+ * bisa dibandingkan untuk mendeteksi downgrade (#11). */
+static int tag_is_version(const char *tag) {
+    if (!tag || !*tag) return 0;
+    if (tag[0] == 'v' || tag[0] == 'V') tag++;
+    return isdigit((unsigned char)tag[0]) != 0;
+}
+
+static const char *tag_version_text(const char *tag) {
+    if (tag && (tag[0] == 'v' || tag[0] == 'V') && isdigit((unsigned char)tag[1]))
+        return tag + 1;
+    return tag ? tag : "";
+}
+
+/* Peringatan downgrade selalu ditampilkan (kecuali --quiet) sebelum prompt,
+ * termasuk saat -y, supaya pengguna sadar fitur versi baru akan hilang. */
+static void warn_downgrade(const char *from, const char *to) {
+    if (ui_quiet) return;
+    printf("This will DOWNGRADE C+ from %s to %s.\n"
+           "Features added in newer versions will be removed.\n", from, to);
 }
 
 static int base_url(char *out, size_t cap, const char *tag) {
@@ -400,6 +436,69 @@ static int fetch_remote_version(const char *tmp, const char *tag,
     const char *override = getenv("CPLUS_UPGRADE_BASE_URL");
     if (override && *override) return 0;
     return fetch_version(RAW_MASTER, tmp, out, cap, err, errcap);
+}
+
+/* Daftar tag rilis dari GitHub API untuk pesan tag-tidak-ditemukan (#11).
+ * Hanya dicoba pada channel default (tanpa override base URL pengujian);
+ * kegagalan apa pun berarti daftar kosong, bukan error baru. */
+static int fetch_available_tags(const char *tmp, char *out, size_t cap) {
+    out[0] = '\0';
+    const char *override = getenv("CPLUS_UPGRADE_BASE_URL");
+    if (override && *override) return 0;
+    char path[PATH_MAX], err[256];
+    if (!sys_join_path(path, sizeof path, tmp, "tags.json")) return 0;
+    if (!cp_download("https://api.github.com/repos/" REPO_SLUG "/tags?per_page=100",
+                     path, err, sizeof err))
+        return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char *doc = malloc(1 << 20);
+    if (!doc) { fclose(f); return 0; }
+    size_t got = fread(doc, 1, (1 << 20) - 1, f);
+    fclose(f);
+    doc[got] = '\0';
+    int found = 0;
+    for (char *p = doc; *p; ) {
+        char *name = strstr(p, "\"name\"");
+        if (!name) break;
+        char *colon = strchr(name + 6, ':');
+        if (!colon) break;
+        char *open = strchr(colon, '"');
+        if (!open) break;
+        char *close = strchr(open + 1, '"');
+        if (!close) break;
+        size_t len = (size_t)(close - open - 1);
+        if (len > 0 && len < 64 &&
+            snprintf(out + strlen(out), cap - strlen(out), "%s%.*s",
+                     found ? ", " : "", (int)len, open + 1) < (int)cap)
+            found++;
+        if (found >= 20) break;
+        p = close + 1;
+        if (!*p) break;
+    }
+    free(doc);
+    return found > 0;
+}
+
+/* 404 / base override pada tag eksplisit: sebutkan tag-nya dan daftar tag
+ * yang valid, bukan error HTTP mentah (#11). */
+static void report_tag_not_found(const char *tag, const char *err,
+                                 const char *tmp) {
+    char tags[1024];
+    ui_error("tag '%s' not found%s%s", tag,
+             err && *err ? ": " : "", err ? err : "");
+    if (fetch_available_tags(tmp, tags, sizeof tags))
+        fprintf(stderr, "  Available tags: %s\n", tags);
+    else
+        fprintf(stderr, "  See https://github.com/%s/releases for available tags;\n"
+                        "  tags look like 'v1.2' (the leading 'v' is optional).\n",
+                REPO_SLUG);
+}
+
+static int tag_fetch_is_not_found(const char *err) {
+    const char *override = getenv("CPLUS_UPGRADE_BASE_URL");
+    if (override && *override) return 1;
+    return err && strstr(err, "404") != NULL;
 }
 
 static int hex_digit(int c) {
@@ -659,6 +758,7 @@ static void print_elevation_hint(const Options *opt, const char *exe) {
     if (opt) {
         if (opt->source) fprintf(stderr, " --source");
         if (opt->force) fprintf(stderr, " --force");
+        if (opt->downgrade) fprintf(stderr, " --downgrade");
         if (opt->yes) fprintf(stderr, " --yes");
         if (opt->quiet) fprintf(stderr, " --quiet");
         if (opt->version) fprintf(stderr, " --version %s", opt->version);
@@ -770,6 +870,8 @@ static int parse_options(int argc, char **argv, Options *opt) {
             opt->source = 1;
         } else if (!strcmp(a, "--force")) {
             opt->force = 1;
+        } else if (!strcmp(a, "--downgrade")) {
+            opt->downgrade = 1;
         } else if (!strcmp(a, "-y") || !strcmp(a, "--yes")) {
             opt->yes = 1;
         } else if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) {
@@ -950,7 +1052,10 @@ static int install_from_source(const Target *target, const char *tag,
     ui_step_begin(4, "Downloading source (%s: %s)", kind, ref);
     if (!cp_download(url, archive, err, sizeof err)) {
         ui_step_failed();
-        ui_error("source download failed: %s", err);
+        if (tag && *tag)
+            ui_error("tag '%s' not found or could not be downloaded: %s", tag, err);
+        else
+            ui_error("source download failed: %s", err);
         return 1;
     }
     long long bytes = file_size(archive);
@@ -1102,7 +1207,9 @@ static int install_from_source(const Target *target, const char *tag,
 
     char build[PATH_MAX + 64];
     snprintf(build, sizeof build, "source (log: %s)", log);
-    ui_upgraded(CPLUS_VERSION, installed_version, installed, target->libdir, build);
+    ui_installed(CPLUS_VERSION, installed_version,
+                 tag_is_version(tag) ? tag : installed_version,
+                 installed, target->libdir, build);
     report_path(installed);
     return 0;
 }
@@ -1127,7 +1234,12 @@ static int do_check(const Options *opt, const char *tmp) {
         fetch_version(RAW_MASTER, tmp, remote, sizeof remote, err, sizeof err))
         ok = 1;
     if (!ok) {
-        ui_error("could not determine the available version: %s", err);
+        if (tag[0] && tag_fetch_is_not_found(err))
+            report_tag_not_found(tag, err, tmp);
+        else if (tag[0])
+            ui_error("could not fetch tag '%s': %s", tag, err);
+        else
+            ui_error("could not determine the available version: %s", err);
         return 2;
     }
 
@@ -1312,7 +1424,8 @@ static int install_release(const Target *target, const char *tmp, const char *ta
 
     char build[256];
     snprintf(build, sizeof build, "release (%s)", platform);
-    ui_upgraded(CPLUS_VERSION, installed_version, installed, target->libdir, build);
+    ui_installed(CPLUS_VERSION, installed_version, remote,
+                 installed, target->libdir, build);
     report_path(installed);
     return 0;
 }
@@ -1320,6 +1433,9 @@ static int install_release(const Target *target, const char *tmp, const char *ta
 static int confirm_source_build(const Options *opt, const char *prefix,
                                 const char *version) {
     char question[PATH_MAX + 256];
+    int downgrade = tag_is_version(version) &&
+                    cp_version_cmp(CPLUS_VERSION, version) > 0;
+    if (downgrade) warn_downgrade(CPLUS_VERSION, tag_version_text(version));
     if (version && *version)
         snprintf(question, sizeof question,
                  "Build and install C+ %s from source into %s? (requires a compiler)",
@@ -1344,10 +1460,12 @@ static int confirm_release_install(const Options *opt, const Target *target,
     else if (cmp < 0)
         snprintf(question, sizeof question, "Upgrade C+ %s -> %s at %s?",
                  CPLUS_VERSION, remote, target->prefix);
-    else
+    else {
+        warn_downgrade(CPLUS_VERSION, remote);
         snprintf(question, sizeof question,
-                 "C+ %s is newer than %s. Install %s anyway at %s?",
-                 CPLUS_VERSION, remote, remote, target->prefix);
+                 "DOWNGRADE C+ %s -> %s at %s?",
+                 CPLUS_VERSION, remote, target->prefix);
+    }
     if (confirm_yes(opt, question)) return 1;
     printf("Upgrade cancelled.\n");
     return 0;
@@ -1424,6 +1542,14 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     build_log_path(log, sizeof log, home);
 
     if (opt.source) {
+        /* Downgrade via source juga butuh --force/--downgrade (#11); tanpa
+         * itu, jangan mulai build versi lama. */
+        if (tag_is_version(tag) && cp_version_cmp(CPLUS_VERSION, tag) > 0 &&
+            !opt.force && !opt.downgrade) {
+            ui_newer(CPLUS_VERSION, tag_version_text(tag));
+            sys_remove_tree(tmp);
+            return 0;
+        }
         if (!confirm_source_build(&opt, target.prefix, tag[0] ? tag : NULL)) {
             sys_remove_tree(tmp);
             return 0;
@@ -1447,7 +1573,12 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
                                       !*getenv("CPLUS_UPGRADE_BASE_URL"));
     if (!have_remote) {
         if (!default_channel) {
-            ui_error("%s", err);
+            if (tag[0] && tag_fetch_is_not_found(err))
+                report_tag_not_found(tag, err, tmp);
+            else if (tag[0])
+                ui_error("could not fetch tag '%s': %s", tag, err);
+            else
+                ui_error("%s", err);
             sys_remove_tree(tmp);
             return 1;
         }
@@ -1466,12 +1597,12 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     }
 
     int cmp = cp_version_cmp(CPLUS_VERSION, remote);
-    if (cmp == 0 && !opt.force) {
+    if (cmp == 0 && !opt.force && !opt.downgrade) {
         ui_already_current(CPLUS_VERSION);
         sys_remove_tree(tmp);
         return 0;
     }
-    if (cmp > 0 && !opt.force) {
+    if (cmp > 0 && !opt.force && !opt.downgrade) {
         ui_newer(CPLUS_VERSION, remote);
         sys_remove_tree(tmp);
         return 0;

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.2](https://img.shields.io/badge/version-1.2-orange.svg)
+![Version: 1.4.0](https://img.shields.io/badge/version-1.4.0-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -24,7 +24,8 @@ for i in range(10) {
 ## Fitur
 
 - Variabel (`let`), fungsi, rekursi, dan **closure**
-- `if` / `else if` / `else`, `while`, `for ... in` untuk array dan `range(...)`, `break`, `continue`
+- `if` / `else if` / `else`, `while`, `for ... in` untuk array, dictionary (key), string, dan
+  `range(...)`, `break`, `continue`
 - String kutip ganda/tunggal (boleh multi-baris) dengan interpolasi: `"Halo, ${nama}!"`
 - Array/list, dictionary, dan angka desimal (`float`)
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
@@ -120,6 +121,13 @@ Gunakan `-y`/`--yes` untuk melewatinya; saat bukan terminal (skrip/CI) konfirmas
 otomatis. Jika versi sudah terbaru, tidak ada yang dipasang dan perintah selesai dengan
 status `0`; gunakan `--force` untuk memasang ulang.
 
+Memasang versi yang lebih lama dari yang terpasang adalah **downgrade**: perintah berhenti
+dengan petunjuk `--force`/`--downgrade` bila keduanya tidak diberikan (termasuk untuk
+`--source --version TAG`). Dengan `--downgrade` (atau `--force`), prompt dan peringatan
+menyebutkan downgrade secara eksplisit beserta hilangnya fitur versi baru, dan baris hasil
+akhir memakai kata yang sesuai: `upgraded`, `downgraded`, atau `reinstalled`. Tag yang tidak
+ditemukan dilaporkan dengan nama tag dan daftar tag yang tersedia, bukan error HTTP mentah.
+
 Bila prefix tujuan tidak bisa ditulis — misalnya instalasi di `/usr/local` milik root di
 desktop — `cplus upgrade` berhenti di awal, sebelum mengunduh apa pun. Di terminal, proses
 direstart sekali dengan `sudo` memakai path absolut binary-nya (bukan bergantung pada `PATH`
@@ -212,7 +220,7 @@ apa adanya sebagai dua karakter; sekarang berarti baris baru.
 print("dia bilang \"halo\"\nbaris dua")
 ```
 
-Tipe nilai: **angka** (integer 32-bit), **float** (64-bit), **string**, **boolean** (`true`/`false`),
+Tipe nilai: **angka** (integer 64-bit), **float** (64-bit), **string**, **boolean** (`true`/`false`),
 **`nil`**, **array**, **dictionary**, dan **fungsi**.
 Tipe nilai juga mencakup `task` untuk hasil pemanggilan async. Nilai yang dianggap salah di kondisi:
 `false`, `nil`, `0`, dan `""`. Sisanya benar.
@@ -272,6 +280,11 @@ for i in range(10, 0, -3) { ... }    # 10, 7, 4, 1
 let lagu = ["intro", "reff", "outro"]
 for bagian in lagu { print(bagian) }
 
+let harga = {"apel": 3000, "jeruk": 2500}
+for buah in harga { print(buah, harga[buah]) }   # key dictionary, urutan insertion
+
+for huruf in "halo" { print(huruf) }             # satu byte per iterasi
+
 while true {
   if selesai { break }
   if lewati { continue }
@@ -279,8 +292,10 @@ while true {
 ```
 
 `range(...)` hanya bisa dipakai di dalam `for`. `for nama in array` mengiterasi isi array dari awal
-hingga akhir; variabel loop dibuat baru di setiap iterasi. Dictionary dan string belum bisa diiterasi
-langsung.
+hingga akhir; variabel loop dibuat baru di setiap iterasi. Untuk dictionary, variabel loop berisi
+key dalam urutan insertion (sama seperti `keys(d)`); daftar key disalin sebelum loop mulai, jadi
+menambah entri baru di badan loop tidak akan dikunjungi. Untuk string, variabel loop berisi string
+1-byte per iterasi (konsisten dengan `len`/`substr` yang berbasis byte).
 
 ### Fungsi dan closure
 
@@ -305,6 +320,22 @@ print(c())                  # 2
 Parameter terakhir dan seterusnya boleh memiliki nilai default, misalnya
 `fn sapa(nama, awalan = "Halo") { ... }`. Nilai default dihitung saat fungsi
 dipanggil; ekspresinya boleh memakai parameter sebelumnya.
+
+Fungsi bawaan global (`print`, `len`, `int`, `str`, `type`, `input`, `argc`, `arg`, `substr`,
+`push`, `keys`, `chr`, `spawn`, `exit`) juga bisa dipakai sebagai nilai:
+
+```
+let f = len
+print(f("abc"))                       # 3
+
+fn apply(g, x) { return g(x) }
+print(apply(int, "42"))               # 42
+```
+
+`type(len)` adalah `"function"` dan `len == len` adalah `true`. Mendefinisikan nama sendiri
+(mis. `let len = fn(x) { ... }`) tetap mengalahkan builtin dengan nama yang sama. Fungsi dari
+modul native (mis. `json.parse`) tetap hanya bisa dipanggil langsung, belum bisa disimpan
+sebagai nilai; `spawn` tidak bisa men-spawn fungsi bawaan.
 
 ### Async / await
 
@@ -430,6 +461,12 @@ Jika file modul berubah sejak instalasi, update melewatinya dengan pesan
 `Skipped MODUL (local modifications detected; use --force to overwrite)`. Gunakan `--force` untuk
 menimpa perubahan lokal. Instalasi lama tanpa metadata juga dilewati dengan instruksi memakai `--force`.
 
+`cplus uninstall MODUL...` menghapus modul terpasang: file modul dan entri manifest-nya
+dihapus (bila manifest gagal disimpan, file modul dikembalikan). Modul lama/lokal tanpa
+entri manifest filenya saja yang dihapus, sedangkan entri manifest yang filenya sudah tidak
+ada dibersihkan dari manifest. Seperti `cplus update`, perintah menampilkan daftar modul dan
+meminta konfirmasi di terminal; `-y`/`--yes` melewati konfirmasi (wajib bila bukan terminal).
+
 `cplus list` menampilkan modul yang sudah terpasang di `~/.local/share/cplus/modules/`, lengkap
 dengan versi dari manifest bila tersedia. `cplus list --available` menampilkan semua modul yang
 ada di registry dan menandai modul yang sudah terpasang dengan `(installed)`.
@@ -437,7 +474,10 @@ ada di registry dan menandai modul yang sudah terpasang dengan `(installed)`.
 peka huruf besar/kecil); pencarian deskripsi berlaku bila registry menyediakan field deskripsi.
 Jika nama modul salah ketik pada `cplus install`/`cplus update`, C+ menyarankan nama terdekat
 (mis. `Did you mean 'harbor'? ('harbor' is already installed.)`), atau menampilkan daftar modul
-yang dikenal bila tidak ada nama yang cukup dekat.
+yang dikenal bila tidak ada nama yang cukup dekat. Modul yang tercatat di manifest tetapi
+filenya sudah tidak ada di disk dilaporkan sebagai manifest basi (bukan saran typo) dengan
+instruksi memulihkannya lewat `cplus install MODUL`; status "terpasang" selalu mengikuti
+file di disk, sama seperti `cplus list`.
 
 ```sh
 cplus install float_utils
@@ -634,13 +674,13 @@ Path kosong (`""`) menunjuk ke seluruh dokumen. Modul ini jalan untuk string JSO
 | Isi JSON | Hasil |
 |---|---|
 | string | string (escape seperti `\n` dan `\u00e9` sudah diurai) |
-| angka bulat 32-bit | angka |
+| angka bulat 64-bit | angka |
 | `true` / `false` | boolean |
 | `null` | `nil` |
 | objek atau array lewat `json.get` | teks JSON mentah, jadi bisa dipanggil `json.get` lagi |
 | objek atau array lewat `json.parse` / `json.read` | dictionary atau array C+ yang bisa diedit |
 | angka desimal (`3.14`, `1e5`) | float |
-| angka bulat di luar 32-bit | string berisi teks aslinya |
+| angka bulat di luar 64-bit | string berisi teks aslinya |
 | path tidak ada, atau `teks` bukan JSON valid | `nil` |
 
 Path bisa disusun dengan interpolasi, mis. `json.get(teks, "items.${i}.title")` di dalam `for`.
@@ -943,7 +983,7 @@ Perbedaan yang disengaja dari API `threading` bahasa lain:
   berlebih pada bounded, join thread sendiri) adalah error keras, bukan nilai balik.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
-1970-01-01 UTC (integer 32-bit, jadi hanya valid sampai 19 Januari 2038). `datetime` memakai zona waktu
+1970-01-01 UTC (integer 64-bit). `datetime` memakai zona waktu
 lokal mesin (ubah dengan variabel lingkungan `TZ`).
 
 ```
@@ -1046,16 +1086,20 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 
 ## Batasan saat ini
 
-- Integer tetap 32-bit; literal di luar rentang ditolak saat parse, tetapi overflow aritmetika
-  tidak dicek (hasilnya wrap). Float memakai presisi `double`.
-- Array dan dictionary mendukung pembacaan serta assignment elemen; `for ... in` hanya mengiterasi
-  array (dan `range(...)`), belum dictionary atau string.
+- Integer 64-bit (`-9223372036854775808` sampai `9223372036854775807`). Literal di luar
+  rentang ditolak saat parse (`9223372036854775808` hanya sah sebagai magnitudo
+  `-9223372036854775808`). Overflow aritmetika (`+`, `-`, `*`, negasi, serta
+  `INT64_MIN / -1` dan `INT64_MIN % -1`) dilaporkan sebagai error runtime `integer overflow`
+  yang bisa ditangkap `try/catch` — tidak wrap dan tidak crash. Perbandingan dua integer
+  eksak; perbandingan campuran integer/float lewat `double`, jadi angka bulat di atas 2^53
+  hanya terjamin presisinya bila sesama integer. Float memakai presisi `double`.
 - Ekspresi yang berisi literal dict di dalam `${...}` belum didukung; hitung dulu dan simpan ke
   variabel. String di dalam `${...}` boleh memakai kutip apa saja — termasuk sama dengan kutip
   luar, mis. `"${f("x")}"` — dan boleh berisi `}`. Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak
   didukung di literal string, tetapi string runtime dari `crypto`/`fs` boleh berisi byte NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
-- Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
+- Fungsi modul native (mis. `json.parse`, `math.sqrt`) belum bisa dipakai sebagai nilai;
+  yang bisa hanya fungsi bawaan global (`print`, `len`, ...).
 - Driver SQLite belum mendukung data biner/BLOB.
 - Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
   `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.

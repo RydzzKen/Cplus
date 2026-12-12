@@ -82,7 +82,7 @@ static Value exec_command(const char *cmd) {
             cp_io_result_clear(&worker_result);
             return value_nil();
         }
-        int code = worker_result.code;
+        int64_t code = worker_result.code;
         cp_io_result_clear(&worker_result);
         return value_number(code);
     }

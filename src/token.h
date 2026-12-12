@@ -2,6 +2,7 @@
 #define CPLUS_TOKEN_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* ============================================================
  * TokenType — "kosakata" bahasa C+
@@ -77,7 +78,7 @@ typedef struct {
     int         line;   /* baris (buat error msg) */
 
     /* nilai yang sudah di-parse (opsional, diisi lexer) */
-    int   ival;         /* untuk TOK_NUMBER       */
+    int64_t ival;       /* untuk TOK_NUMBER       */
     double fval;        /* untuk TOK_FLOAT        */
 } Token;
 

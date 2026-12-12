@@ -214,13 +214,13 @@ static Value *opt_get(Value opts, const char *name, int len) {
     return opts.type == VAL_DICT ? value_dict_get(opts, name, len) : NULL;
 }
 
-static long opt_long(int line, const char *name, Value *v, const char *opt) {
+static int64_t opt_long(int line, const char *name, Value *v, const char *opt) {
     if (v->type != VAL_NUMBER) {
         cp_report("Error line %d: http.%s() option '%s' must be a number\n",
                   line, name, opt);
         cp_abort();
     }
-    return (long)v->ival;
+    return v->ival;
 }
 
 static const char *opt_string(int line, const char *name, Value *v, const char *opt) {
@@ -375,9 +375,9 @@ static Value do_request(int line, const char *name, const char *method,
                         Value options, int as_json) {
     g_status = 0;
     g_error[0] = '\0';
-    long timeout = HTTP_TIMEOUT;
-    long connect_to = HTTP_CONNECT_TO;
-    long max_redirs = 10;
+    int64_t timeout = HTTP_TIMEOUT;
+    int64_t connect_to = HTTP_CONNECT_TO;
+    int64_t max_redirs = 10;
     int follow = 1;
     const char *proxy = NULL;
     const char *user_agent = NULL;

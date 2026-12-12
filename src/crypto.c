@@ -57,13 +57,25 @@ static const char *need_string(int line, const char *name, Value v,
     return v.sval ? v.sval : "";
 }
 
-static int need_int(int line, const char *name, Value v, const char *what) {
+static int64_t need_int64(int line, const char *name, Value v, const char *what) {
     if (v.type != VAL_NUMBER) {
         cp_report("Error line %d: crypto.%s() requires %s to be a number\n",
                   line, name, what);
         cp_abort();
     }
     return v.ival;
+}
+
+/* Seperti need_int64, tetapi nilai wajib muat di int C (dipakai untuk
+ * parameter OpenSSL dan ukuran buffer bertipe int). */
+static int need_int(int line, const char *name, Value v, const char *what) {
+    int64_t x = need_int64(line, name, v, what);
+    if (x < INT_MIN || x > INT_MAX) {
+        cp_report("Error line %d: crypto.%s() requires %s between %d and %d\n",
+                  line, name, what, INT_MIN, INT_MAX);
+        cp_abort();
+    }
+    return (int)x;
 }
 
 #ifdef HAVE_OPENSSL
@@ -150,15 +162,6 @@ static void random_fill(int line, unsigned char *buf, size_t n) {
     close(fd);
 }
 
-static uint32_t random_u32(int line) {
-    unsigned char b[4];
-    random_fill(line, b, sizeof b);
-    return ((uint32_t)b[0]) |
-           ((uint32_t)b[1] << 8) |
-           ((uint32_t)b[2] << 16) |
-           ((uint32_t)b[3] << 24);
-}
-
 static Value crypto_random_bytes(int line, Value *args, int argc) {
     need_count(line, "random_bytes", argc, 1);
     int n = need_int(line, "random_bytes", args[0], "n");
@@ -178,24 +181,40 @@ static Value crypto_random_bytes(int line, Value *args, int argc) {
     return out;
 }
 
+static uint64_t random_u64(int line) {
+    unsigned char b[8];
+    random_fill(line, b, sizeof b);
+    uint64_t r = 0;
+    for (int i = 0; i < 8; i++) r |= (uint64_t)b[i] << (8 * i);
+    return r;
+}
+
 static Value crypto_random_int(int line, Value *args, int argc) {
     need_count(line, "random_int", argc, 2);
-    int min = need_int(line, "random_int", args[0], "min");
-    int max = need_int(line, "random_int", args[1], "max");
+    int64_t min = need_int64(line, "random_int", args[0], "min");
+    int64_t max = need_int64(line, "random_int", args[1], "max");
     if (min > max) {
         cp_report("Error line %d: crypto.random_int() requires min <= max\n", line);
         cp_abort();
     }
 
-    uint64_t range = (uint64_t)((int64_t)max - (int64_t)min) + 1;
-    uint32_t r = random_u32(line);
-    if (range < 4294967296ULL) {
-        uint32_t width = (uint32_t)range;
-        uint32_t threshold = (uint32_t)(0U - width) % width;
-        while (r < threshold) r = random_u32(line);
-        r = (uint32_t)(r % width);
+    /* Uniform inklusif di seluruh rentang int64 (rejection sampling).
+     * count==0 berarti rentang penuh INT64_MIN..INT64_MAX (2^64 nilai),
+     * di mana setiap uint64 acak langsung merupakan hasil yang sah. */
+    uint64_t count = (uint64_t)max - (uint64_t)min + 1;
+    uint64_t bits;
+    if (count == 0) {
+        bits = random_u64(line);
+    } else {
+        uint64_t threshold = (uint64_t)0 - count;
+        threshold %= count;
+        uint64_t r;
+        do { r = random_u64(line); } while (r < threshold);
+        bits = (uint64_t)min + (r % count);
     }
-    return value_number((int)((int64_t)min + (int64_t)r));
+    int64_t out;
+    memcpy(&out, &bits, sizeof out);
+    return value_number(out);
 }
 
 static Value crypto_random_hex(int line, Value *args, int argc) {
@@ -671,7 +690,12 @@ static int pw_opt_int(int line, Value opts, const char *fn,
                   line, fn, name);
         cp_abort();
     }
-    return v->ival;
+    if (v->ival < INT_MIN || v->ival > INT_MAX) {
+        cp_report("Error line %d: crypto.%s() option '%s' must be between %d and %d\n",
+                  line, fn, name, INT_MIN, INT_MAX);
+        cp_abort();
+    }
+    return (int)v->ival;
 }
 
 static const char *pw_opt_string(int line, Value opts, const char *fn,

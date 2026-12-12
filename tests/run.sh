@@ -99,6 +99,81 @@ expect_err "update salah ketik: saran" "Did you mean 'harbor'? ('harbor' is alre
     env "HOME=$list_home" "$CPLUS" update harbur
 expect_err "update jauh: daftar dikenal" "Known modules:" 1 \
     env "HOME=$list_home" "$CPLUS" update zzzunknown
+# Manifest basi (#10): modul tercatat tapi file hilang. Bukan typo — tidak
+# boleh ada saran "Did you mean", dan status harus cocok dengan `cplus list`.
+stale_home=$(mktemp -d)
+mkdir -p "$stale_home/.local/share/cplus/modules"
+printf 'CPLUS-MODULES\t1\nharbor\t0.3.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\n' \
+    > "$stale_home/.local/share/cplus/modules/.cplus-manifest"
+stale_out=$(HOME="$stale_home" "$CPLUS" update harbor 2>&1); stale_code=$?
+case "$stale_out" in
+    *"listed as installed but its files are missing"*"Run 'cplus install harbor' to restore it"*)
+        [ "$stale_code" -eq 1 ] && ok "update manifest basi: pesan + exit 1" \
+            || bad "update manifest basi: pesan + exit 1" "exit $stale_code" ;;
+    *) bad "update manifest basi: pesan + exit 1" "$stale_out (exit $stale_code)" ;;
+esac
+case "$stale_out" in
+    *"Did you mean"*) bad "update manifest basi: tanpa saran typo" "$stale_out" ;;
+    *) ok "update manifest basi: tanpa saran typo" ;;
+esac
+stale_out=$(HOME="$stale_home" "$CPLUS" update zzzunknown 2>&1)
+case "$stale_out" in
+    *"(installed)"*) bad "update typo: manifest basi tidak ditandai installed" "$stale_out" ;;
+    *"Known modules:"*) ok "update typo: manifest basi tidak ditandai installed" ;;
+    *) bad "update typo: manifest basi tidak ditandai installed" "$stale_out" ;;
+esac
+rm -rf "$stale_home"
+# uninstall: konfirmasi wajib di non-terminal tanpa --yes; dengan --yes file
+# modul dan entri manifest dihapus; entri manifest basi dibersihkan (#10).
+uninstall_home=$(mktemp -d)
+mkdir -p "$uninstall_home/.local/share/cplus/modules"
+printf 'print("local")\n' > "$uninstall_home/.local/share/cplus/modules/harbor.cp"
+printf 'print("local")\n' > "$uninstall_home/.local/share/cplus/modules/sqlite.cp"
+printf 'CPLUS-MODULES\t1\nharbor\t0.3.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\nsqlite\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\n' \
+    > "$uninstall_home/.local/share/cplus/modules/.cplus-manifest"
+expect_eq "uninstall help" "Usage: cplus uninstall [--yes] MODULE [MODULE...]" \
+    "$("$CPLUS" uninstall --help | head -1)"
+expect_err "uninstall tanpa nama" "usage: cplus uninstall" 2 "$CPLUS" uninstall
+expect_err "uninstall opsi tidak dikenal" "unknown uninstall option '--nope'" 2 \
+    "$CPLUS" uninstall --nope harbor
+expect_err "uninstall nama invalid" "invalid module name '../invalid'" 2 \
+    env "HOME=$uninstall_home" "$CPLUS" uninstall --yes "../invalid"
+expect_err "uninstall tanpa --yes di non-terminal" "requires confirmation in a terminal" 2 \
+    env "HOME=$uninstall_home" "$CPLUS" uninstall harbor
+if [ -f "$uninstall_home/.local/share/cplus/modules/harbor.cp" ]; then
+    ok "uninstall tertolak: file tetap ada"
+else
+    bad "uninstall tertolak: file tetap ada" "harbor.cp terhapus"
+fi
+expect_eq "uninstall satu modul (-y)" \
+    "Removed module 'harbor' ($uninstall_home/.local/share/cplus/modules/harbor.cp)" \
+    "$(HOME="$uninstall_home" "$CPLUS" uninstall -y harbor)"
+if [ ! -e "$uninstall_home/.local/share/cplus/modules/harbor.cp" ]; then
+    ok "uninstall menghapus file modul"
+else
+    bad "uninstall menghapus file modul" "harbor.cp masih ada"
+fi
+expect_eq "uninstall membersihkan entri manifest" \
+    "$(printf 'CPLUS-MODULES\t1\nsqlite\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000')" \
+    "$(cat "$uninstall_home/.local/share/cplus/modules/.cplus-manifest")"
+expect_eq "list setelah uninstall" "Installed modules:
+  - sqlite 0.1.0" \
+    "$(HOME="$uninstall_home" "$CPLUS" list)"
+expect_err "uninstall salah ketik: saran" "Did you mean 'sqlite'?" 1 \
+    env "HOME=$uninstall_home" "$CPLUS" uninstall --yes sqlit
+expect_err "uninstall modul tidak ada" "module 'zzzunknown' is not installed" 1 \
+    env "HOME=$uninstall_home" "$CPLUS" uninstall --yes zzzunknown
+rm "$uninstall_home/.local/share/cplus/modules/sqlite.cp"
+expect_eq "uninstall manifest basi" \
+    "Removed stale manifest entry for 'sqlite' (module files were already missing)" \
+    "$(HOME="$uninstall_home" "$CPLUS" uninstall --yes sqlite)"
+expect_eq "uninstall manifest basi dibersihkan" "CPLUS-MODULES	1" \
+    "$(cat "$uninstall_home/.local/share/cplus/modules/.cplus-manifest")"
+printf 'print("local")\n' > "$uninstall_home/.local/share/cplus/modules/localmod.cp"
+expect_eq "uninstall modul lokal tanpa manifest" \
+    "Removed module 'localmod' ($uninstall_home/.local/share/cplus/modules/localmod.cp)" \
+    "$(HOME="$uninstall_home" "$CPLUS" uninstall --yes localmod)"
+rm -rf "$uninstall_home"
 if git ls-remote https://github.com/RydzzKen/cplus-registry.git HEAD >/dev/null 2>&1; then
     expect_err "install salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \
         env "HOME=$list_home" "$CPLUS" install harbur
@@ -324,6 +399,89 @@ EOF
     else
         ok "upgrade --no-color mematikan ANSI"
     fi
+
+    # Downgrade (#11): versi lama tanpa --force/--downgrade harus ditolak
+    # dengan hint, dan tidak memasang apa pun.
+    printf '0.0.1\n' > "$fixture/VERSION"
+    dg_out=$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade \
+        --yes --prefix "$upgrade_tmp/dg-blocked-prefix" 2>&1)
+    case "$dg_out" in
+        *"newer than the available release 0.0.1"*"--downgrade"*)
+            ok "downgrade tanpa flag ditolak dengan hint" ;;
+        *) bad "downgrade tanpa flag ditolak dengan hint" "$dg_out" ;;
+    esac
+    if [ ! -e "$upgrade_tmp/dg-blocked-prefix/bin/cplus" ]; then
+        ok "downgrade terblokir tidak memasang"
+    else
+        bad "downgrade terblokir tidak memasang" "binary terpasang"
+    fi
+    dg_src_out=$(CPLUS_ARCHIVE_URL="file://$srcfix/source.tar.gz" "$CPLUS" upgrade \
+        --yes --source --version 0.0.1 --prefix "$upgrade_tmp/dg-src-prefix" 2>&1)
+    case "$dg_src_out" in
+        *"newer than the available release 0.0.1"*"--downgrade"*)
+            ok "downgrade --source tanpa flag ditolak dengan hint" ;;
+        *) bad "downgrade --source tanpa flag ditolak dengan hint" "$dg_src_out" ;;
+    esac
+    if [ ! -e "$upgrade_tmp/dg-src-prefix/bin/cplus" ]; then
+        ok "downgrade --source terblokir tidak memasang"
+    else
+        bad "downgrade --source terblokir tidak memasang" "binary terpasang"
+    fi
+
+    # --downgrade eksplisit boleh memasang, dengan peringatan DOWNGRADE.
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --yes --downgrade \
+        --prefix "$upgrade_tmp/dg-ok-prefix" > "$upgrade_tmp/dg-ok.out" 2>&1; then
+        ok "upgrade --downgrade memasang"
+    else
+        bad "upgrade --downgrade memasang" "$(cat "$upgrade_tmp/dg-ok.out")"
+    fi
+    case "$(cat "$upgrade_tmp/dg-ok.out")" in
+        *"DOWNGRADE"*) ok "downgrade menyebut DOWNGRADE di prompt" ;;
+        *) bad "downgrade menyebut DOWNGRADE di prompt" "$(cat "$upgrade_tmp/dg-ok.out")" ;;
+    esac
+
+    # Pesan akhir harus "downgraded" (bukan "upgraded") untuk downgrade.
+    dgfix=$upgrade_tmp/dgfix
+    dg_stage=$upgrade_tmp/dg-stage
+    mkdir -p "$dgfix" "$dg_stage/lib"
+    printf '#!/bin/sh\necho "C+ v0.0.1"\n' > "$dg_stage/cplus"
+    chmod +x "$dg_stage/cplus"
+    printf 'old\n' > "$dg_stage/lib/test.cp"
+    printf '0.0.1\n' > "$dg_stage/VERSION"
+    tar -czf "$dgfix/$upgrade_asset" -C "$dg_stage" cplus lib VERSION
+    cp "$dg_stage/VERSION" "$dgfix/VERSION"
+    (cd "$dgfix" && sha256sum "$upgrade_asset" > SHA256SUMS)
+    if CPLUS_UPGRADE_BASE_URL="file://$dgfix" "$CPLUS" upgrade --yes --force \
+        --prefix "$upgrade_tmp/dg-force-prefix" > "$upgrade_tmp/dg-force.out" 2>&1; then
+        ok "upgrade --force downgrade memasang"
+    else
+        bad "upgrade --force downgrade memasang" "$(cat "$upgrade_tmp/dg-force.out")"
+    fi
+    case "$(cat "$upgrade_tmp/dg-force.out")" in
+        *"C+ downgraded: $(cat VERSION) -> 0.0.1"*)
+            ok "pesan akhir downgrade: downgraded" ;;
+        *) bad "pesan akhir downgrade: downgraded" "$(cat "$upgrade_tmp/dg-force.out")" ;;
+    esac
+
+    # Reinstall versi yang sama harus berkata "reinstalled".
+    printf '%s\n' "$(cat VERSION)" > "$fixture/VERSION"
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --yes --force \
+        --prefix "$upgrade_tmp/reinstall-prefix" > "$upgrade_tmp/reinstall.out" 2>&1; then
+        ok "upgrade --force reinstall memasang"
+    else
+        bad "upgrade --force reinstall memasang" "$(cat "$upgrade_tmp/reinstall.out")"
+    fi
+    case "$(cat "$upgrade_tmp/reinstall.out")" in
+        *"C+ reinstalled: $(cat VERSION)"*)
+            ok "pesan akhir reinstall: reinstalled" ;;
+        *) bad "pesan akhir reinstall: reinstalled" "$(cat "$upgrade_tmp/reinstall.out")" ;;
+    esac
+
+    # Tag tidak ada: pesan jelas menyebut tag, bukan 404 mentah (#11).
+    mkdir -p "$upgrade_tmp/empty-tags"
+    expect_err "upgrade tag tidak ada: pesan jelas" "tag 'v0.0.0-nope' not found" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
+        "$CPLUS" upgrade --yes --version v0.0.0-nope --prefix "$upgrade_tmp/tag-prefix"
 else
     echo "  skip  upgrade binary (platform atau sha256sum tidak tersedia)"
 fi
@@ -357,12 +515,15 @@ expect_eq "6 x 7"     "6 * 7 = 42"              "$("$CPLUS" $K 6 x 7)"
 expect_eq "100 / 7"   "100 / 7 = 14"            "$("$CPLUS" $K 100 / 7)"
 expect_eq "17 % 5"    "17 % 5 = 2"              "$("$CPLUS" $K 17 % 5)"
 expect_eq "2 ^ 10"    "2 ^ 10 = 1024"           "$("$CPLUS" $K 2 ^ 10)"
-expect_eq "2 ^ 31"    "Error: hasil terlalu besar (maks 32-bit)." "$("$CPLUS" $K 2 ^ 31)"
+expect_eq "2 ^ 31"    "2 ^ 31 = 2147483648"     "$("$CPLUS" $K 2 ^ 31)"
+expect_eq "2 ^ 63"    "Error: hasil terlalu besar (maks 64-bit)." "$("$CPLUS" $K 2 ^ 63)"
 expect_eq "5 / 0"     "Error: tidak bisa dibagi nol." "$("$CPLUS" $K 5 / 0)"
 expect_eq "gcd"       "FPB(48, 18) = 6"         "$("$CPLUS" $K 48 gcd 18)"
 expect_eq "lcm"       "KPK(4, 6) = 12"          "$("$CPLUS" $K 4 lcm 6)"
 expect_eq "sqrt 50"   "akar(50) = 7"            "$("$CPLUS" $K sqrt 50)"
 expect_eq "fact 5"    "5! = 120"                "$("$CPLUS" $K fact 5)"
+expect_eq "fact 20"   "20! = 2432902008176640000" "$("$CPLUS" $K fact 20)"
+expect_eq "fact 21"   "Error: faktorial hanya untuk 0 sampai 20." "$("$CPLUS" $K fact 21)"
 expect_eq "menu interaktif" "Total perhitungan: 1" \
     "$(printf '1\n2\n3\n0\n' | "$CPLUS" $K | grep -o 'Total perhitungan: [0-9]*')"
 
@@ -946,6 +1107,43 @@ expect_eq "for array break/continue" "1 3" "$("$CPLUS" -e 'for item in [1, 2, 3,
   if item == 4 { break }
   print(item)
 }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for dictionary (key)" "b=2 a=1" "$("$CPLUS" -e 'let d = {"b": 2, "a": 1}
+for k in d { print("${k}=${d[k]}") }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for dictionary snapshot" "a 2" "$("$CPLUS" -e 'let d = {"a": 1}
+for k in d { d["baru"] = 2; print(k) }
+print(len(d))' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for dictionary closure" "a b" "$("$CPLUS" -e 'let fns = []
+for k in {"a": 1, "b": 2} { push(fns, fn() { return k }) }
+print(fns[0](), fns[1]())')"
+expect_eq "for dictionary return" "b" "$("$CPLUS" -e 'fn cari() {
+  for k in {"a": 1, "b": 2} { if k == "b" { return k } }
+  return "tidak"
+}
+print(cari())')"
+expect_eq "for string"     "h a l o" "$("$CPLUS" -e 'for c in "halo" { print(c) }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "for string closure" "a b" "$("$CPLUS" -e 'let fns = []
+for c in "ab" { push(fns, fn() { return c }) }
+print(fns[0](), fns[1]())')"
+expect_eq "for kosong"     "done" "$("$CPLUS" -e 'for k in {} { print(k) }
+for c in "" { print(c) }
+print("done")')"
+expect_eq "builtin sebagai nilai: len" "3" "$("$CPLUS" -e 'let f = len
+print(f("abc"))')"
+expect_eq "builtin sebagai nilai: print" "halo" "$("$CPLUS" -e 'let p = print
+p("halo")')"
+expect_eq "builtin higher-order" "5 42 7" "$("$CPLUS" -e 'fn apply(f, x) { return f(x) }
+print(apply(len, "hello"), apply(int, "42"), apply(str, 7))')"
+expect_eq "builtin di array/dict" "5 99 5" "$("$CPLUS" -e 'let a = [len, str]
+let d = {}
+d["f"] = len
+print(a[0]("hello"), a[1](99), d["f"]("hello"))')"
+expect_eq "builtin type/eq/interp" "function true false <fn>" "$("$CPLUS" -e 'print(type(len), len == len, len == print, "${len}")')"
+expect_eq "builtin ditimpa user" "99" "$("$CPLUS" -e 'let len = fn(x) { return 99 }
+print(len("abc"))')"
+expect_eq "spawn sebagai nilai" "42" "$("$CPLUS" -e 'fn hitung(x) { return x + 1 }
+let s = spawn
+print(await s(hitung, 41))')"
+expect_err "spawn builtin ditolak" "cannot spawn a builtin" 1 "$CPLUS" -e 'spawn(len, "abc")'
 expect_eq "let ganda menimpa" "2" "$("$CPLUS" -e 'let x = 1
 let x = 2
 print(x)')"
@@ -981,13 +1179,37 @@ expect_err "jumlah argumen"  "expects 1 argument"      1 "$CPLUS" -e 'fn f(a) { 
 f(1, 2)'
 expect_err "modul tidak ada" "not found"               1 "$CPLUS" -e 'import "tidak_ada"'
 expect_err "step nol"        "step cannot be 0"        1 "$CPLUS" -e 'for i in range(0, 5, 0) { }'
-expect_err "for bukan array" "requires an array"       1 "$CPLUS" -e 'for i in 3 { }'
+expect_err "for bukan iterable" "requires an array, dictionary, or string" 1 "$CPLUS" -e 'for i in 3 { }'
 expect_err "escape oktal NUL" "source string literal" 1 "$CPLUS" -e 'print("\000")'
 expect_err "escape oktal terlalu besar" "at most \\377" 1 "$CPLUS" -e 'print("\400")'
 expect_err "string tak tertutup" "unclosed"            1 "$CPLUS" -e 'print("${1")'
-# batas int 32-bit: 2147483648 hanya sah sebagai magnitudo -2147483648
-expect_eq "literal INT_MIN" "-2147483648" "$("$CPLUS" -e 'print(-2147483648)')"
-expect_err "literal angka terlalu besar" "integer literal too large" 1 "$CPLUS" -e 'print(2147483649)'
+# batas int 64-bit: 9223372036854775808 hanya sah sebagai magnitudo
+# -9223372036854775808; overflow aritmetika adalah error runtime yang
+# bisa ditangkap try/catch (bukan wrap, bukan crash).
+expect_eq "literal INT64_MIN" "-9223372036854775808" "$("$CPLUS" -e 'print(-9223372036854775808)')"
+expect_eq "literal INT64_MAX" "9223372036854775807" "$("$CPLUS" -e 'print(9223372036854775807)')"
+expect_eq "INT32_MAX + 1 kini valid" "2147483648" "$("$CPLUS" -e 'print(2147483647 + 1)')"
+expect_err "literal angka terlalu besar" "integer literal too large" 1 "$CPLUS" -e 'print(9223372036854775809)'
+expect_err "literal 9223372036854775808 polos ditolak" "integer literal too large" 1 "$CPLUS" -e 'print(9223372036854775808)'
+expect_err "overflow penjumlahan" "integer overflow" 1 "$CPLUS" -e 'print(9223372036854775807 + 1)'
+expect_err "overflow pengurangan" "integer overflow" 1 "$CPLUS" -e 'print(-9223372036854775808 - 1)'
+expect_err "overflow perkalian" "integer overflow" 1 "$CPLUS" -e 'print(9223372036854775807 * 2)'
+expect_err "overflow negasi INT_MIN" "integer overflow" 1 "$CPLUS" -e 'print(-(-9223372036854775808))'
+expect_err "overflow INT_MIN / -1" "integer overflow" 1 "$CPLUS" -e 'print(-9223372036854775808 / -1)'
+expect_err "overflow INT_MIN % -1" "integer overflow" 1 "$CPLUS" -e 'print(-9223372036854775808 % -1)'
+expect_eq "overflow bisa ditangkap try" "ditangkap: Error line 1: integer overflow" \
+    "$("$CPLUS" -e 'try { print(9223372036854775807 + 1) } catch e { print("ditangkap:", e) }')"
+expect_eq "INT64_MIN + 1 tetap valid" "-9223372036854775807" "$("$CPLUS" -e 'print(-9223372036854775808 + 1)')"
+expect_eq "banding int64 eksak di atas 2^53" "false true" \
+    "$("$CPLUS" -e 'print(9007199254740993 == 9007199254740992, 9007199254740993 > 9007199254740992)')"
+expect_eq "indeks array raksasa jadi nil" "nil" \
+    "$("$CPLUS" -e 'let a = [10, 20]; print(a[4294967296])')"
+expect_eq "int() string batas 64-bit" "9223372036854775807 nil" \
+    "$("$CPLUS" -e 'print(int("9223372036854775807"), int("9223372036854775808"))')"
+expect_eq "json.parse integer 64-bit" "9223372036854775807 number string" \
+    "$("$CPLUS" -e 'import "json"
+let v = json.parse("{\"big\":9223372036854775807,\"huge\":9223372036854775808}")
+print(v["big"], type(v["big"]), type(v["huge"]))')"
 
 echo "== try / catch"
 expect_eq "catch bagi nol"   "ditangkap: Error line 1: division by zero" \
@@ -1398,9 +1620,10 @@ let h = crypto.hex_decode(crypto.hex_encode(r))
 let b = crypto.base64_decode(crypto.base64_encode(r))
 let u = crypto.base64url_decode(crypto.base64url_encode(r))
 print(r == h, r == b, r == u, len(h) == 257)')"
-expect_eq "crypto: random_int rentang penuh" "true true" "$("$CPLUS" -e 'import "crypto"
-let value = crypto.random_int(-2147483648, 2147483647)
-print(value >= -2147483648, value <= 2147483647)')"
+expect_eq "crypto: random_int rentang penuh" "true true true" "$("$CPLUS" -e 'import "crypto"
+let value = crypto.random_int(9223372036854775800, 9223372036854775807)
+let full = crypto.random_int(-9223372036854775808, 9223372036854775807)
+print(value >= 9223372036854775800, value <= 9223372036854775807, type(full) == "number")')"
 expect_eq "crypto: binary strings and JSON" "true true 3 3 {\"a\\u0000b\":\"ok\"} \"\\u0000A\"" "$("$CPLUS" -e 'import "crypto"
 import "json"
 let key = crypto.hex_decode("610062")

@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,8 +33,8 @@ extern char **environ;
 typedef struct {
     uint32_t magic;
     uint32_t operation;
-    int32_t x;
-    int32_t y;
+    int64_t x;
+    int64_t y;
     size_t a_len;
     size_t b_len;
 } IOPacket;
@@ -155,7 +156,7 @@ static void fs_worker(CPWorkerJob *job, const unsigned char *input,
                     close(fd);
                     if (offset > st.st_size)
                         snprintf(message, sizeof(message),
-                                 "offset %d is past end of file (%lld)",
+                                 "offset %" PRId64 " is past end of file (%lld)",
                                  packet.x, (long long)st.st_size);
                     else
                         snprintf(message, sizeof(message),
@@ -265,13 +266,13 @@ static void fs_worker(CPWorkerJob *job, const unsigned char *input,
             } else if (st.st_size < 0 || (int64_t)st.st_size > INT32_MAX) {
                 worker_error(result, "size", "file is too large");
             } else {
-                result->code = (int)st.st_size;
+                result->code = (int64_t)st.st_size;
             }
         } else if ((int64_t)st.st_mtime > INT32_MAX ||
                    (int64_t)st.st_mtime < INT32_MIN) {
             worker_error(result, "mtime", "timestamp is out of range");
         } else {
-            result->code = (int)st.st_mtime;
+            result->code = (int64_t)st.st_mtime;
         }
     } else if (operation == CP_IO_FS_MKDIR) {
         if (mkdir(path, 0777) == 0) {

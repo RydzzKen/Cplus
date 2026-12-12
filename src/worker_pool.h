@@ -2,6 +2,7 @@
 #define CPLUS_WORKER_POOL_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct CPWorkerJob CPWorkerJob;
 
@@ -20,7 +21,7 @@ enum {
 /* Byte-only result crossing the worker/interpreter boundary. */
 typedef struct {
     int status;
-    int code;
+    int64_t code;   /* status kecil, atau ukuran file / mtime (fs) */
     unsigned char *data;
     size_t data_len;
     unsigned char *aux;

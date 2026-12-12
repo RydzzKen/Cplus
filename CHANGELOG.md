@@ -1,5 +1,58 @@
 # Changelog
 
+## [Unreleased]
+
+## [1.4.0] - 2026-12-13
+
+### Added
+
+- `cplus uninstall [--yes] MODULE [MODULE...]` removes installed modules: it deletes
+  the module file and its install-manifest entry (atomically, with rollback of the
+  file if the manifest cannot be saved), cleans up stale manifest entries whose files
+  are already missing, and removes legacy/local module files that have no manifest
+  entry. Like `cplus update`, it lists the modules and asks for confirmation on a
+  terminal; `-y`/`--yes` skips the prompt (required when not a terminal).
+- `for ... in` now also iterates dictionaries (yielding keys in insertion order, snapshotted
+  before the loop starts) and strings (one byte per iteration as a 1-character string),
+  closing the second README limitation.
+- Global builtin functions (`print`, `len`, `int`, ...) can now be used as values: stored in
+  variables/arrays/dictionaries, passed to and returned from functions, and compared
+  (`type(len)` is `"function"`, `len == len` is true). User-defined names still shadow builtins.
+  Native module functions (e.g. `json.parse`) remain call-only, and `spawn` cannot spawn a
+  builtin function.
+
+### Changed
+
+- Integers are now signed 64-bit (`-9223372036854775808`..`9223372036854775807`) instead
+  of 32-bit, everywhere: literals, arithmetic, `int()` conversion, JSON parsing
+  (integers outside the 64-bit range still become strings), SQLite values/binding,
+  `crypto.random_int` (uniform over the full int64 range), `fs.read_range`, `fs.size`,
+  and timestamps (`time.now`, `datetime.make`/`parse` no longer stop at the 2038 limit).
+  Integer-to-integer comparisons are exact; mixed int/float comparisons go through
+  `double` as before, so integer values above 2^53 are only guaranteed exact when
+  compared with other integers.
+
+### Fixed
+
+- Integer overflow is now checked everywhere instead of wrapping silently: `+`, `-`, `*`,
+  unary negation of INT64_MIN, and `INT64_MIN / -1` / `INT64_MIN % -1` now raise a catchable
+  `integer overflow` runtime error (the division cases previously crashed with SIGFPE).
+  A bare `9223372036854775808` literal is rejected at parse time; only
+  `-9223372036854775808` is accepted.
+- `cplus upgrade` (#11): installing an older release is now a downgrade, not a silent
+  "upgrade". Without `--force` or the new `--downgrade` flag it stops with a hint
+  (including for `--source --version TAG`); with either flag the prompt/warning says
+  DOWNGRADE and that features from newer versions will be removed, and the final line
+  reads `upgraded`, `downgraded`, or `reinstalled` according to the version direction.
+  A nonexistent `--version` tag now reports the tag name and lists available tags
+  instead of a raw HTTP 404.
+- `cplus update` (#10): a module still listed in the install manifest whose files were
+  deleted is reported as a stale manifest entry ("listed as installed but its files are
+  missing… Run 'cplus install MODUL' to restore it") instead of being misclassified as a
+  typo with contradictory "Did you mean …? ('…' is already installed.)" suggestions.
+  Installed status in suggestions now follows the module files on disk, matching
+  `cplus list`.
+
 ## [1.2] - 2026-12-12
 
 ### Added

@@ -341,6 +341,15 @@ static Node *parse_primary(Parser *p) {
     Token *t = peek(p);
 
     if (t->type == TOK_NUMBER) {
+        /* Token INT64_MIN dari lexer berarti magnitudo literal
+         * 9223372036854775808: hanya sah tepat sesudah unary minus
+         * (lihat cabang TOK_MINUS), sebagai literal positif ini di luar
+         * rentang integer 64-bit. */
+        if (t->ival == INT64_MIN) {
+            cp_report("Parse error line %d: integer literal too large (max 9223372036854775807)\n",
+                      t->line);
+            cp_abort();
+        }
         advance(p);
         Node *n = new_node(NODE_NUMBER, t->line);
         n->ival = t->ival;
@@ -432,6 +441,17 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_MINUS) {
         advance(p);
+        /* -9223372036854775808: magnitudonya disimpan lexer sebagai
+         * INT64_MIN; lipat langsung jadi konstanta INT64_MIN di sini
+         * (satu-satunya tempat literal itu sah). Negasi INT64_MIN lain
+         * tetap overflow. */
+        Token *num = peek(p);
+        if (num->type == TOK_NUMBER && num->ival == INT64_MIN) {
+            advance(p);
+            Node *n = new_node(NODE_NUMBER, t->line);
+            n->ival = num->ival;
+            return n;
+        }
         Node *n = new_node(NODE_UNARY, t->line);
         n->op = TOK_MINUS;
         n->operand = parse_postfix(p);

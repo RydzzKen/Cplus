@@ -2,6 +2,7 @@
 #define CPLUS_ENV_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* Nilai runtime C+ */
 typedef enum {
@@ -14,8 +15,29 @@ typedef enum {
     VAL_TASK,
     VAL_MODULE,
     VAL_ARRAY,
-    VAL_DICT
+    VAL_DICT,
+    VAL_BUILTIN
 } ValueType;
+
+/* Id fungsi bawaan global yang bisa dipakai sebagai nilai (mis. `let f = len`).
+ * Urutan harus sama dengan tabel nama di eval.c (builtin_id_for_name). */
+enum {
+    CP_BI_PRINT = 0,
+    CP_BI_INPUT,
+    CP_BI_INT,
+    CP_BI_STR,
+    CP_BI_TYPE,
+    CP_BI_LEN,
+    CP_BI_ARGC,
+    CP_BI_ARG,
+    CP_BI_SUBSTR,
+    CP_BI_PUSH,
+    CP_BI_KEYS,
+    CP_BI_CHR,
+    CP_BI_SPAWN,
+    CP_BI_EXIT,
+    CP_BI_COUNT
+};
 
 struct Node;
 struct Env;
@@ -23,7 +45,7 @@ struct Collection;
 
 typedef struct {
     ValueType type;
-    int   ival;          /* number / bool */
+    int64_t ival;       /* number (64-bit) / bool */
     double fval;         /* float */
     char *sval;          /* string (owned; NUL-terminated, may contain NUL) */
     int   slen;          /* panjang string dalam byte */
@@ -32,12 +54,13 @@ typedef struct {
     struct Collection *collection;
 } Value;
 
-Value value_number(int v);
+Value value_number(int64_t v);
 Value value_float(double v);
 Value value_bool(int v);
 Value value_string(const char *s, int len);
 Value value_nil(void);
 Value value_func(struct Node *fn, struct Env *closure);
+Value value_builtin(int id);   /* VAL_BUILTIN; ival menyimpan id CP_BI_* */
 Value value_task(int id);
 Value value_module(struct Env *env);
 Value value_collection(ValueType type);

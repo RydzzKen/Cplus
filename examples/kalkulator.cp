@@ -1,5 +1,5 @@
 # Kalkulator C+ (interaktif)
-# Angka berupa integer 32-bit, jadi pembagian membulatkan ke bawah.
+# Angka berupa integer 64-bit, jadi pembagian membulatkan ke bawah.
 # Ketik "h" saat diminta angka untuk memakai hasil terakhir.
 #
 # Mode interaktif : ./cplus kalkulator.cp
@@ -33,10 +33,10 @@ fn tampilkan(deskripsi, hasil) {
   print("  ${deskripsi} = ${hasil}")
 }
 
-# pangkat dengan pengecekan overflow 32-bit; nil kalau kebesaran
+# pangkat dengan pengecekan overflow 64-bit; nil kalau kebesaran
 fn pangkat_aman(basis, eksp) {
   let hasil = 1
-  let batas = 2147483647
+  let batas = 9223372036854775807
   for i in range(eksp) {
     if basis != 0 and math.abs(hasil) > batas / math.abs(basis) { return nil }
     hasil = hasil * basis
@@ -78,7 +78,7 @@ fn operasi_dua(pilihan) {
   } else if pilihan == "6" {
     if b < 0 { print("  Error: pangkat harus >= 0.") } else {
       let p = pangkat_aman(a, b)
-      if p == nil { print("  Error: hasil terlalu besar (maks 32-bit).") } else {
+      if p == nil { print("  Error: hasil terlalu besar (maks 64-bit).") } else {
         tampilkan("${a} ^ ${b}", p)
       }
     }
@@ -97,7 +97,7 @@ fn operasi_satu(pilihan) {
       tampilkan("akar(${a}) dibulatkan ke bawah", math.sqrt(a))
     }
   } else if pilihan == "8" {
-    if a < 0 or a > 12 { print("  Error: faktorial hanya untuk 0 sampai 12 (batas 32-bit).") } else {
+    if a < 0 or a > 20 { print("  Error: faktorial hanya untuk 0 sampai 20 (batas 64-bit).") } else {
       tampilkan("${a}!", math.factorial(a))
     }
   } else if pilihan == "10" {
@@ -112,7 +112,7 @@ fn bantuan() {
   print("  kalkulator.cp                 mode interaktif")
   print("  kalkulator.cp A OP B          OP: + - x * / % ^ gcd lcm")
   print("  kalkulator.cp sqrt N          akar kuadrat (dibulatkan ke bawah)")
-  print("  kalkulator.cp fact N          faktorial (0 sampai 12)")
+  print("  kalkulator.cp fact N          faktorial (0 sampai 20)")
   print("catatan: di shell, tulis * sebagai '*' (pakai kutip) atau pakai x")
 }
 
@@ -131,7 +131,7 @@ fn mode_cli() {
       if n < 0 { print("Error: akar bilangan negatif.") return }
       print("akar(${n}) = ${math.sqrt(n)}")
     } else if op == "fact" {
-      if n < 0 or n > 12 { print("Error: faktorial hanya untuk 0 sampai 12.") return }
+      if n < 0 or n > 20 { print("Error: faktorial hanya untuk 0 sampai 20.") return }
       print("${n}! = ${math.factorial(n)}")
     } else {
       print("Error: operasi '${op}' tidak dikenal.")
@@ -168,7 +168,7 @@ fn mode_cli() {
   } else if op == "^" {
     if b < 0 { print("Error: pangkat harus >= 0.") return }
     let p = pangkat_aman(a, b)
-    if p == nil { print("Error: hasil terlalu besar (maks 32-bit).") return }
+    if p == nil { print("Error: hasil terlalu besar (maks 64-bit).") return }
     print("${a} ^ ${b} = ${p}")
   } else if op == "gcd" {
     print("FPB(${a}, ${b}) = ${math.gcd(a, b)}")

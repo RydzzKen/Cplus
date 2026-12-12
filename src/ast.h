@@ -47,7 +47,7 @@ struct Node {
     NodeSource *source;
 
     /* literals */
-    int ival;
+    int64_t ival;
     double fval;
     const char *start;
     int length;

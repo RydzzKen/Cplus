@@ -2,6 +2,7 @@
 #include "error.h"
 #include "coroutine.h"
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -264,8 +265,11 @@ static Value to_value(const char *p) {
                 char buf[32];
                 memcpy(buf, p, (size_t)n);
                 buf[n] = '\0';
-                long long x = strtoll(buf, NULL, 10);
-                if (x >= INT_MIN && x <= INT_MAX) return value_number((int)x);
+                errno = 0;
+                char *num_end = NULL;
+                long long x = strtoll(buf, &num_end, 10);
+                if (errno != ERANGE && num_end && *num_end == '\0')
+                    return value_number((int64_t)x);
             }
             if (!integral) {
                 char buf[128];
@@ -277,7 +281,7 @@ static Value to_value(const char *p) {
                     if (*tail == '\0' && isfinite(d)) return value_float(d);
                 }
             }
-            return value_string(p, n);   /* angka bulat di luar jangkauan 32-bit */
+            return value_string(p, n);   /* angka bulat di luar jangkauan 64-bit */
         }
     }
 }
@@ -516,7 +520,7 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
             jb_add(b, s, strlen(s)); return 1;
         }
         case VAL_NUMBER:
-            snprintf(num, sizeof num, "%d", v.ival);
+            snprintf(num, sizeof num, "%" PRId64, v.ival);
             jb_add(b, num, strlen(num)); return 1;
         case VAL_FLOAT:
             if (!isfinite(v.fval)) return 0;

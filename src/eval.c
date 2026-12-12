@@ -14,6 +14,8 @@
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,11 +94,12 @@ static char *to_text(Value v, int *out_len) {
     int len = 0;
     switch (v.type) {
         case VAL_NIL:    t = "nil"; break;
-        case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%d", v.ival); t = tmp; break;
+        case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%" PRId64, v.ival); t = tmp; break;
         case VAL_FLOAT:  snprintf(tmp, sizeof tmp, "%.15g", v.fval); t = tmp; break;
         case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
         case VAL_STRING: t = v.sval ? v.sval : ""; len = v.slen; break;
         case VAL_FUNC:   t = "<fn>"; break;
+        case VAL_BUILTIN: t = "<fn>"; break;
         case VAL_TASK:   t = "<task>"; break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
@@ -117,6 +120,11 @@ static char *to_text(Value v, int *out_len) {
 }
 
 static int values_equal(Value a, Value b) {
+    /* Dua integer dibandingkan eksak sebagai int64 (lewat double akan
+     * menyamakan angka berbeda di atas 2^53). Campuran int/float tetap
+     * lewat double, seperti kebanyakan bahasa dinamis. */
+    if (a.type == VAL_NUMBER && b.type == VAL_NUMBER)
+        return a.ival == b.ival;
     if ((a.type == VAL_NUMBER || a.type == VAL_FLOAT) &&
         (b.type == VAL_NUMBER || b.type == VAL_FLOAT)) {
         double x = a.type == VAL_FLOAT ? a.fval : a.ival;
@@ -131,6 +139,7 @@ static int values_equal(Value a, Value b) {
         case VAL_FLOAT:  return a.fval == b.fval;
         case VAL_STRING: return a.slen == b.slen && memcmp(a.sval, b.sval, (size_t)a.slen) == 0;
         case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
+        case VAL_BUILTIN: return a.ival == b.ival;
         case VAL_TASK:   return a.ival == b.ival;
         case VAL_MODULE: return a.env == b.env;
         case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
@@ -147,6 +156,7 @@ static const char *value_type_name(Value v) {
         case VAL_STRING: return "string";
         case VAL_BOOL:   return "boolean";
         case VAL_FUNC:   return "function";
+        case VAL_BUILTIN: return "function";
         case VAL_TASK:   return "task";
         case VAL_MODULE: return "module";
         case VAL_ARRAY:  return "array";
@@ -174,6 +184,35 @@ static const char *op_symbol(TokenType op) {
         case TOK_NOT:     return "not";
         default:          return "?";
     }
+}
+
+/* Aritmetika integer 64-bit dicek: hasil di luar INT64_MIN..INT64_MAX
+ * adalah error "integer overflow", bukan wrap diam-diam. Hitung di
+ * __int128 supaya tidak memicu signed overflow. */
+static int checked_add(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a + (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+
+static int checked_sub(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a - (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+
+static int checked_mul(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a * (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+
+static void overflow_abort(int line) {
+    cp_report("Error line %d: integer overflow\n", line);
+    cp_abort();
 }
 
 static Value eval_binary(Node *n, Env *env) {
@@ -218,21 +257,50 @@ static Value eval_binary(Node *n, Env *env) {
             cp_abort();
         }
         switch (n->op) {
-            case TOK_PLUS:  out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv + rv) : value_number(l.ival + r.ival); break;
-            case TOK_MINUS: out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv - rv) : value_number(l.ival - r.ival); break;
-            case TOK_STAR:  out = (l.type == VAL_FLOAT || r.type == VAL_FLOAT) ? value_float(lv * rv) : value_number(l.ival * r.ival); break;
+            case TOK_PLUS:
+                if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv + rv);
+                else {
+                    int64_t v;
+                    if (!checked_add(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    out = value_number(v);
+                }
+                break;
+            case TOK_MINUS:
+                if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv - rv);
+                else {
+                    int64_t v;
+                    if (!checked_sub(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    out = value_number(v);
+                }
+                break;
+            case TOK_STAR:
+                if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv * rv);
+                else {
+                    int64_t v;
+                    if (!checked_mul(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    out = value_number(v);
+                }
+                break;
             case TOK_SLASH:
                 if (rv == 0) { cp_report("Error line %d: division by zero\n", n->line); cp_abort(); }
+                /* INT64_MIN / -1 tidak muat int64 dan menjebak SIGFPE di C. */
+                if (l.type == VAL_NUMBER && r.type == VAL_NUMBER &&
+                    l.ival == INT64_MIN && r.ival == -1)
+                    overflow_abort(n->line);
                 out = (l.type == VAL_NUMBER && r.type == VAL_NUMBER) ? value_number(l.ival / r.ival) : value_float(lv / rv);
                 break;
             case TOK_PERCENT:
                 if (r.ival == 0) { cp_report("Error line %d: modulo by zero\n", n->line); cp_abort(); }
+                if (l.ival == INT64_MIN && r.ival == -1)
+                    overflow_abort(n->line);
                 out = value_number(l.ival % r.ival);
                 break;
-            case TOK_GT: out = value_bool(lv >  rv); break;
-            case TOK_LT: out = value_bool(lv <  rv); break;
-            case TOK_GE: out = value_bool(lv >= rv); break;
-            case TOK_LE: out = value_bool(lv <= rv); break;
+            /* Dua integer dibandingkan eksak sebagai int64; campuran
+             * int/float lewat double (lv/rv). */
+            case TOK_GT: out = value_bool(l.type == VAL_NUMBER && r.type == VAL_NUMBER ? l.ival >  r.ival : lv >  rv); break;
+            case TOK_LT: out = value_bool(l.type == VAL_NUMBER && r.type == VAL_NUMBER ? l.ival <  r.ival : lv <  rv); break;
+            case TOK_GE: out = value_bool(l.type == VAL_NUMBER && r.type == VAL_NUMBER ? l.ival >= r.ival : lv >= rv); break;
+            case TOK_LE: out = value_bool(l.type == VAL_NUMBER && r.type == VAL_NUMBER ? l.ival <= r.ival : lv <= rv); break;
             default: break;
         }
     }
@@ -399,9 +467,19 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
     return result;
 }
 
-static int name_is(Node *id, const char *s) {
-    return id->type == NODE_IDENT && id->name_len == (int)strlen(s) &&
-           strncmp(id->name, s, id->name_len) == 0;
+/* Nama fungsi bawaan global -> id CP_BI_* (urutan sama dengan enum di
+ * env.h); -1 kalau bukan builtin. Dipakai agar builtin bisa menjadi
+ * nilai: `let f = len`. Nama yang didefinisikan user tetap menang karena
+ * env dicek lebih dulu sebelum fallback ini. */
+static int builtin_id_for_name(const char *name, int len) {
+    static const char *const names[CP_BI_COUNT] = {
+        "print", "input", "int", "str", "type", "len", "argc", "arg",
+        "substr", "push", "keys", "chr", "spawn", "exit"
+    };
+    for (int i = 0; i < CP_BI_COUNT; i++)
+        if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
+            return i;
+    return -1;
 }
 
 static void need_args(Node *call, const char *name, int n) {
@@ -447,23 +525,31 @@ static Value builtin_int(Node *call, Env *env) {
     if (v.type == VAL_NUMBER || v.type == VAL_BOOL) {
         out = value_number(v.ival);
     } else if (v.type == VAL_FLOAT) {
-        if (v.fval >= -2147483648.0 && v.fval <= 2147483647.0)
-            out = value_number((int)v.fval);
+        /* 9223372036854775807.0 sebagai double adalah 2^63, jadi batas
+         * atas harus `< 2^63` agar cast ke int64 tidak UB. */
+        if (v.fval >= -9223372036854775808.0 && v.fval < 9223372036854775808.0)
+            out = value_number((int64_t)v.fval);
     } else if (v.type == VAL_STRING) {
         const char *s = v.sval;
         const char *end = v.sval + v.slen;
         while (s < end && (*s == ' ' || *s == '\t')) s++;
         int neg = 0;
         if (s < end && (*s == '-' || *s == '+')) { neg = (*s == '-'); s++; }
-        long acc = 0;
+        const unsigned long long limit =
+            neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+        unsigned long long acc = 0;
         int digits = 0, ok = 1;
         while (s < end && *s >= '0' && *s <= '9') {
-            acc = acc * 10 + (*s - '0');
+            unsigned int digit = (unsigned int)(*s - '0');
+            if (acc > (limit - digit) / 10) { ok = 0; break; }
+            acc = acc * 10 + digit;
             digits++; s++;
-            if (acc > 2147483647L) { ok = 0; break; }
         }
         while (s < end && (*s == ' ' || *s == '\t')) s++;
-        if (ok && digits > 0 && s == end) out = value_number((int)(neg ? -acc : acc));
+        if (ok && digits > 0 && s == end)
+            out = value_number(neg
+                ? (acc == 9223372036854775808ULL ? INT64_MIN : -(int64_t)acc)
+                : (int64_t)acc);
     }
     value_free(v);
     return out;
@@ -521,7 +607,7 @@ static Value builtin_arg(Node *call, Env *env) {
         cp_report("Error line %d: arg() requires a number index, got %s\n", call->line, got);
         cp_abort();
     }
-    int i = a.ival;
+    int64_t i = a.ival;
     value_free(a);
     if (i < 0 || i >= g_argc) return value_nil();
     return value_string(g_argv[i], (int)strlen(g_argv[i]));
@@ -530,7 +616,7 @@ static Value builtin_arg(Node *call, Env *env) {
 /* exit([code]) -> akhiri program. Kode status default 0 (rentang 0..255).
  * Berjalan melewati finally tetapi tidak dapat ditangkap catch. */
 static Value builtin_exit(Node *call, Env *env) {
-    int code = 0;
+    int64_t code = 0;
     if (call->arg_count > 1) {
         cp_report("Error line %d: exit() takes at most 1 argument (status code)\n",
                   call->line);
@@ -553,7 +639,7 @@ static Value builtin_exit(Node *call, Env *env) {
             cp_abort();
         }
     }
-    cp_exit_request(code);
+    cp_exit_request((int)code);
     return value_nil();              /* unreachable */
 }
 
@@ -571,10 +657,10 @@ static Value builtin_substr(Node *call, Env *env) {
         cp_abort();
     }
     int len = s.slen;
-    int start = a.ival < 0 ? 0 : (a.ival > len ? len : a.ival);
-    int count = c.ival < 0 ? 0 : c.ival;
+    int start = a.ival < 0 ? 0 : (a.ival > len ? len : (int)a.ival);
+    int64_t count = c.ival < 0 ? 0 : c.ival;
     if (count > len - start) count = len - start;
-    Value out = value_string(s.sval + start, count);
+    Value out = value_string(s.sval + start, (int)count);
     value_free(s); value_free(a); value_free(c);
     return out;
 }
@@ -626,10 +712,10 @@ static Value builtin_chr(Node *call, Env *env) {
         cp_report("Error line %d: chr() requires a number byte, got %s\n", call->line, got);
         cp_abort();
     }
-    int c = v.ival;
+    int64_t c = v.ival;
     value_free(v);
     if (c < 1 || c > 255) {
-        cp_report("Error line %d: chr() requires a byte between 1 and 255, got %d\n",
+        cp_report("Error line %d: chr() requires a byte between 1 and 255, got %" PRId64 "\n",
                   call->line, c);
         cp_abort();
     }
@@ -643,6 +729,12 @@ static Value builtin_spawn(Node *call, Env *env) {
         cp_abort();
     }
     Value fn = eval_expr(call->args[0], env);
+    if (fn.type == VAL_BUILTIN) {
+        value_free(fn);
+        cp_report("Error line %d: spawn() cannot spawn a builtin function\n",
+                  call->line);
+        cp_abort();
+    }
     if (fn.type != VAL_FUNC) {
         const char *got = value_type_name(fn);
         value_free(fn);
@@ -680,8 +772,9 @@ static Value index_of(Node *n, Env *env) {
     Value key = eval_expr(n->right, env);
     Value out = value_nil();
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
-        int i = key.ival;
-        Value *v = value_collection_at(obj, i);
+        int64_t i = key.ival;
+        Value *v = (i >= 0 && i <= INT_MAX)
+            ? value_collection_at(obj, (int)i) : NULL;
         if (i >= 0 && v) out = value_copy(*v);
     } else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
         Value *v = value_dict_get(obj, key.sval, key.slen);
@@ -707,7 +800,8 @@ static int assign_index(Node *n, Env *env) {
     Value rhs = eval_expr(n->value, env);
     int ok = 0;
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER)
-        ok = value_array_set(obj, key.ival, rhs);
+        ok = key.ival >= 0 && key.ival <= INT_MAX &&
+             value_array_set(obj, (int)key.ival, rhs);
     else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
         value_dict_set(&obj, key.sval, key.slen, rhs);
         ok = 1;
@@ -759,26 +853,34 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     return r;
 }
 
-static Value eval_call(Node *n, Env *env) {
-    /* fungsi bawaan (kecuali user mendefinisikan nama yang sama) */
-    Node *id = n->left;
-    if (id->type == NODE_IDENT && !env_get(env, id->name, id->name_len)) {
-        if (name_is(id, "print")) return builtin_print(n, env);
-        if (name_is(id, "input")) return builtin_input(n, env);
-        if (name_is(id, "int"))   return builtin_int(n, env);
-        if (name_is(id, "str"))   return builtin_str(n, env);
-        if (name_is(id, "type"))  return builtin_type(n, env);
-        if (name_is(id, "len"))   return builtin_len(n, env);
-        if (name_is(id, "argc"))  return builtin_argc(n, env);
-        if (name_is(id, "arg"))   return builtin_arg(n, env);
-        if (name_is(id, "substr")) return builtin_substr(n, env);
-        if (name_is(id, "push")) return builtin_push(n, env);
-        if (name_is(id, "keys")) return builtin_keys(n, env);
-        if (name_is(id, "chr")) return builtin_chr(n, env);
-        if (name_is(id, "spawn")) return builtin_spawn(n, env);
-        if (name_is(id, "exit")) return builtin_exit(n, env);
+/* Panggil fungsi bawaan dari nilai VAL_BUILTIN (termasuk panggilan
+ * langsung `print(...)`, yang sekarang lewat jalur nilai biasa). Nama
+ * yang didefinisikan user mengalahkan builtin karena NODE_IDENT mengecek
+ * env lebih dulu (lihat builtin_id_for_name). */
+static Value call_builtin_value(int id, Node *call, Env *env) {
+    switch (id) {
+        case CP_BI_PRINT:  return builtin_print(call, env);
+        case CP_BI_INPUT:  return builtin_input(call, env);
+        case CP_BI_INT:    return builtin_int(call, env);
+        case CP_BI_STR:    return builtin_str(call, env);
+        case CP_BI_TYPE:   return builtin_type(call, env);
+        case CP_BI_LEN:    return builtin_len(call, env);
+        case CP_BI_ARGC:   return builtin_argc(call, env);
+        case CP_BI_ARG:    return builtin_arg(call, env);
+        case CP_BI_SUBSTR: return builtin_substr(call, env);
+        case CP_BI_PUSH:   return builtin_push(call, env);
+        case CP_BI_KEYS:   return builtin_keys(call, env);
+        case CP_BI_CHR:    return builtin_chr(call, env);
+        case CP_BI_SPAWN:  return builtin_spawn(call, env);
+        case CP_BI_EXIT:   return builtin_exit(call, env);
+        default:           break;
     }
+    cp_report("Error line %d: unknown builtin function\n", call->line);
+    cp_abort();
+    return value_nil();
+}
 
+static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
         Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
@@ -791,6 +893,11 @@ static Value eval_call(Node *n, Env *env) {
         value_free(o);
     } else {
         f = eval_expr(n->left, env);
+    }
+    if (f.type == VAL_BUILTIN) {
+        int id = (int)f.ival;
+        value_free(f);
+        return call_builtin_value(id, n, env);
     }
     if (f.type != VAL_FUNC) {
         const char *got = value_type_name(f);
@@ -812,8 +919,13 @@ static Value eval_call(Node *n, Env *env) {
 static CP_NOINLINE Value eval_await(Node *n, Env *env) {
     Value v = eval_expr(n->operand, env);
     if (v.type != VAL_TASK) return v;
-    int id = v.ival;
+    int64_t id64 = v.ival;
     value_free(v);
+    if (id64 < INT_MIN || id64 > INT_MAX) {
+        cp_report("Error line %d: await failed: invalid task\n", n->line);
+        cp_abort();
+    }
+    int id = (int)id64;
     Value result = value_nil();
     char error[1024];
     int status = cp_co_await_checked(id, &result, error, sizeof(error));
@@ -834,11 +946,15 @@ static Value eval_expr(Node *n, Env *env) {
         case NODE_FLOAT:  return value_float(n->fval);
         case NODE_STRING: return value_string(n->start, n->length);
         case NODE_INTERP: return eval_interp(n, env);
-        case NODE_BOOL:   return value_bool(n->ival);
+        case NODE_BOOL:   return value_bool((int)n->ival);
         case NODE_NIL:    return value_nil();
         case NODE_IDENT: {
             Value *v = env_get(env, n->name, n->name_len);
             if (!v) {
+                /* fungsi bawaan sebagai nilai (`let f = len`); nama yang
+                 * didefinisikan user sudah menang lewat env di atas */
+                int bid = builtin_id_for_name(n->name, n->name_len);
+                if (bid >= 0) return value_builtin(bid);
                 cp_report("Error line %d: unknown variable '%.*s'\n",
                         n->line, n->name_len, n->name);
                 cp_abort();
@@ -883,9 +999,11 @@ static Value eval_expr(Node *n, Env *env) {
                 cp_abort();
             }
             if (v.type == VAL_FLOAT) v.fval = -v.fval;
-            /* -INT_MIN tidak muat di int; pertahankan INT_MIN (nilai yang
-             * sudah disimpan lexer untuk literal 2147483648). */
-            else if (v.ival != (-2147483647 - 1)) v.ival = -v.ival;
+            /* -INT64_MIN tidak muat di int64: overflow, bukan wrap.
+             * Literal -9223372036854775808 tidak melewati jalur ini
+             * (dilipat parser). */
+            else if (v.ival == INT64_MIN) overflow_abort(n->line);
+            else v.ival = -v.ival;
             return v;
         }
         case NODE_BINARY: return eval_binary(n, env);
@@ -1071,10 +1189,53 @@ static int eval_stmt(Node *n, Env *env) {
         case NODE_FOR: {
             if (n->value) {
                 Value items = eval_expr(n->value, env);
+                if (items.type == VAL_DICT) {
+                    /* Variabel loop berisi key, urutan insertion-order,
+                     * seperti keys(d). Key disalin dulu (snapshot) supaya
+                     * menambah/mengubah entri di badan loop tidak
+                     * mengganggu iterasi yang sedang berjalan. */
+                    int count = value_collection_length(items);
+                    Value *keys = calloc((size_t)(count ? count : 1), sizeof(Value));
+                    for (int i = 0; i < count; i++)
+                        keys[i] = value_string(value_collection_key(items, i),
+                                               value_collection_key_length(items, i));
+                    int result = SIG_NONE;
+                    for (int i = 0; i < count; i++) {
+                        Env *iter = eval_scope_new(env);
+                        env_define(iter, n->name, n->name_len, value_copy(keys[i]));
+                        int sig = eval_block(n->then_branch, iter);
+                        eval_scope_release(iter);
+                        if (sig == SIG_BREAK) break;
+                        if (sig == SIG_RETURN) { result = sig; break; }
+                        /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
+                    }
+                    for (int i = 0; i < count; i++) value_free(keys[i]);
+                    free(keys);
+                    value_free(items);
+                    return result;
+                }
+                if (items.type == VAL_STRING) {
+                    /* Satu byte per iterasi sebagai string 1 karakter,
+                     * konsisten dengan len/substr yang berbasis byte. */
+                    int len = items.slen;
+                    int result = SIG_NONE;
+                    for (int i = 0; i < len; i++) {
+                        Env *iter = eval_scope_new(env);
+                        env_define(iter, n->name, n->name_len,
+                                   value_string(items.sval + i, 1));
+                        int sig = eval_block(n->then_branch, iter);
+                        eval_scope_release(iter);
+                        if (sig == SIG_BREAK) break;
+                        if (sig == SIG_RETURN) { result = sig; break; }
+                        /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
+                    }
+                    value_free(items);
+                    return result;
+                }
                 if (items.type != VAL_ARRAY) {
                     const char *got = value_type_name(items);
                     value_free(items);
-                    cp_report("Error line %d: for-in requires an array, got %s\n",
+                    cp_report("Error line %d: for-in requires an array, dictionary, or string, got %s\n",
                               n->line, got);
                     cp_abort();
                 }
@@ -1097,7 +1258,7 @@ static int eval_stmt(Node *n, Env *env) {
                 return SIG_NONE;
             }
             /* range(stop) | range(start, stop) | range(start, stop, step) */
-            long v[3] = {0, 0, 1};
+            int64_t v[3] = {0, 0, 1};
             int k = n->arg_count;
             for (int i = 0; i < k; i++) {
                 Value a = eval_expr(n->args[i], env);
@@ -1110,7 +1271,7 @@ static int eval_stmt(Node *n, Env *env) {
                 }
                 v[i] = a.ival;
             }
-            long start = 0, stop, step = 1;
+            int64_t start = 0, stop, step = 1;
             if (k == 1)      { stop = v[0]; }
             else if (k == 2) { start = v[0]; stop = v[1]; }
             else             { start = v[0]; stop = v[1]; step = v[2]; }
@@ -1118,9 +1279,12 @@ static int eval_stmt(Node *n, Env *env) {
                 cp_report("Error line %d: range() step cannot be 0\n", n->line);
                 cp_abort();
             }
-            for (long i = start; step > 0 ? i < stop : i > stop; i += step) {
+            /* Kursor __int128 supaya i += step tidak overflow di tepi
+             * INT64_MIN/INT64_MAX; nilai di badan loop selalu dalam
+             * rentang int64 karena dibatasi start/stop. */
+            for (__int128 i = start; step > 0 ? i < stop : i > stop; i += step) {
                 Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
-                env_define(iter, n->name, n->name_len, value_number((int)i));
+                env_define(iter, n->name, n->name_len, value_number((int64_t)i));
                 int sig = eval_block(n->then_branch, iter);
                 eval_scope_release(iter);
                 if (sig == SIG_BREAK) break;

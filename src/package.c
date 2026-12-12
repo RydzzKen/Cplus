@@ -624,6 +624,16 @@ static int contains_ci(const char *haystack, const char *needle) {
     return 0;
 }
 
+/* "Terpasang" selalu berarti file modul ada di disk (#10) — sama seperti
+ * `cplus list` — bukan sekadar tercatat di manifest. */
+static int module_file_present(const char *module_dir, const char *name) {
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/%s.cp", module_dir, name) >= (int)sizeof path)
+        return 0;
+    struct stat st;
+    return lstat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode));
+}
+
 /* Kumpulkan kandidat nama modul dari registry (bila doc ada), manifest
  * instalasi, direktori modul pengguna, dan modules/ di direktori berjalan. */
 static void collect_candidates(Candidates *c, const char *doc,
@@ -641,7 +651,9 @@ static void collect_candidates(Candidates *c, const char *doc,
     }
     if (manifest)
         for (int i = 0; i < manifest->count; i++)
-            candidates_add(c, manifest->items[i].name, 1);
+            candidates_add(c, manifest->items[i].name,
+                           module_dir && *module_dir &&
+                           module_file_present(module_dir, manifest->items[i].name));
     if (module_dir && *module_dir)
         scan_cp_dir(c, module_dir, 1);
     scan_cp_dir(c, "modules", 0);
@@ -914,6 +926,214 @@ int package_install(const char *name) {
     return ok ? 0 : 1;
 }
 
+static void installed_remove(InstalledModules *modules, const char *name) {
+    for (int i = 0; i < modules->count; i++) {
+        if (strcmp(modules->items[i].name, name) == 0) {
+            memmove(&modules->items[i], &modules->items[i + 1],
+                    (size_t)(modules->count - i - 1) * sizeof(InstalledModule));
+            modules->count--;
+            return;
+        }
+    }
+}
+
+static int installed_save(const char *path, const InstalledModules *modules) {
+    char stage[PATH_MAX];
+    if (!installed_stage(path, modules, stage, sizeof stage)) return 0;
+    if (rename(stage, path) != 0) {
+        unlink(stage);
+        return 0;
+    }
+    return 1;
+}
+
+/* `cplus uninstall MODUL`: hapus file modul dan entrinya dari manifest.
+ * File ada tapi tak tercatat (instalasi lama/lokal) cukup dihapus filenya;
+ * file hilang tapi tercatat adalah entri manifest basi (#10) yang
+ * dibersihkan dari manifest saja. */
+static int uninstall_one_module(const char *name, const char *module_dir,
+                                const char *manifest_path,
+                                InstalledModules *modules, int in_manifest,
+                                int stale_only) {
+    char installed_path[PATH_MAX];
+    if (snprintf(installed_path, sizeof installed_path, "%s/%s.cp", module_dir, name) >=
+        (int)sizeof installed_path) {
+        fprintf(stderr, "cplus: module install path is too long\n");
+        return 1;
+    }
+
+    if (stale_only) {
+        installed_remove(modules, name);
+        if (!installed_save(manifest_path, modules)) {
+            fprintf(stderr, "cplus: could not save module manifest: %s\n",
+                    strerror(errno));
+            return 1;
+        }
+        printf("Removed stale manifest entry for '%s' (module files were already missing)\n",
+               name);
+        return 0;
+    }
+    if (in_manifest) {
+        char stage[PATH_MAX], backup[PATH_MAX];
+        installed_remove(modules, name);
+        if (!installed_stage(manifest_path, modules, stage, sizeof stage)) {
+            fprintf(stderr, "cplus: could not stage module manifest: %s\n",
+                    strerror(errno));
+            return 1;
+        }
+        if (!make_backup_path(module_dir, name, backup, sizeof backup)) {
+            fprintf(stderr, "cplus: could not prepare module backup: %s\n",
+                    strerror(errno));
+            unlink(stage);
+            return 1;
+        }
+        if (rename(installed_path, backup) != 0) {
+            int saved = errno;
+            fprintf(stderr, "cplus: could not remove module '%s': %s\n",
+                    name, strerror(saved));
+            unlink(stage);
+            return 1;
+        }
+        if (rename(stage, manifest_path) != 0) {
+            int saved = errno;
+            (void)rename(backup, installed_path);
+            unlink(stage);
+            fprintf(stderr, "cplus: could not save module manifest: %s\n",
+                    strerror(saved));
+            return 1;
+        }
+        unlink(backup);
+    } else if (unlink(installed_path) != 0) {
+        fprintf(stderr, "cplus: could not remove module '%s': %s\n",
+                name, strerror(errno));
+        return 1;
+    }
+    printf("Removed module '%s' (%s)\n", name, installed_path);
+    return 0;
+}
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    int in_manifest;
+    int stale_only;
+} UninstallPlan;
+
+/* Konfirmasi uninstall seperti update: daftar modul dulu, prompt
+ * [y/N] di terminal; tanpa terminal wajib --yes. */
+static int uninstall_confirm(const UninstallPlan *plans, int count, int yes) {
+    if (yes) return 1;
+    if (!isatty(STDIN_FILENO)) {
+        fprintf(stderr, "cplus: uninstall requires confirmation in a terminal; rerun with --yes\n");
+        return -1;
+    }
+    fprintf(stderr, "The following modules will be removed:\n");
+    for (int i = 0; i < count; i++)
+        fprintf(stderr, "  %s%s\n", plans[i].name,
+                plans[i].stale_only ? " (stale manifest entry)" : "");
+    fprintf(stderr, "Continue? [y/N] ");
+    fflush(stderr);
+    char answer[32];
+    if (!fgets(answer, sizeof answer, stdin) ||
+        !(answer[0] == 'y' || answer[0] == 'Y')) {
+        fprintf(stderr, "Uninstall canceled.\n");
+        return 0;
+    }
+    return 1;
+}
+
+int package_uninstall(int name_count, char *const names[], int yes) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        fprintf(stderr, "cplus: HOME is not set; cannot find the module directory\n");
+        return 1;
+    }
+    char module_dir[PATH_MAX], manifest_path[PATH_MAX];
+    if (snprintf(module_dir, sizeof module_dir, "%s/.local/share/cplus/modules", home) >=
+            (int)sizeof module_dir ||
+        snprintf(manifest_path, sizeof manifest_path, "%s/%s", module_dir,
+                 MODULE_MANIFEST) >= (int)sizeof manifest_path) {
+        fprintf(stderr, "cplus: module install path is too long\n");
+        return 1;
+    }
+    InstalledModules modules;
+    if (!installed_load(manifest_path, &modules)) return 1;
+
+    UninstallPlan *plans = calloc((size_t)(name_count > 0 ? name_count : 1),
+                                  sizeof *plans);
+    if (!plans) {
+        fprintf(stderr, "cplus: out of memory preparing module uninstall\n");
+        installed_modules_free(&modules);
+        return 1;
+    }
+    int plan_count = 0, result = 0;
+    for (int i = 0; i < name_count; i++) {
+        const char *name = names[i];
+        if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX) {
+            fprintf(stderr, "cplus: invalid module name '%s' (use an identifier: letters, numbers, '_')\n",
+                    name ? name : "");
+            if (!result) result = 2;
+            continue;
+        }
+        int duplicate = 0;
+        for (int j = 0; j < plan_count; j++)
+            if (strcmp(plans[j].name, name) == 0) { duplicate = 1; break; }
+        if (duplicate) continue;
+
+        char installed_path[PATH_MAX];
+        if (snprintf(installed_path, sizeof installed_path, "%s/%s.cp",
+                     module_dir, name) >= (int)sizeof installed_path) {
+            fprintf(stderr, "cplus: module path is too long for '%s'\n", name);
+            if (!result) result = 1;
+            continue;
+        }
+        int in_manifest = installed_find(&modules, name) != NULL;
+        struct stat st;
+        int stale_only = 0;
+        if (lstat(installed_path, &st) == 0) {
+            if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+                fprintf(stderr, "cplus: installed module '%s' is not a regular file\n", name);
+                if (!result) result = 1;
+                continue;
+            }
+        } else if (in_manifest) {
+            stale_only = 1;
+        } else {
+            fprintf(stderr, "cplus: module '%s' is not installed\n", name);
+            Candidates candidates;
+            collect_candidates(&candidates, NULL, &modules, module_dir);
+            print_suggestions(name, &candidates);
+            candidates_free(&candidates);
+            if (!result) result = 1;
+            continue;
+        }
+        snprintf(plans[plan_count].name, sizeof plans[plan_count].name, "%s", name);
+        plans[plan_count].in_manifest = in_manifest;
+        plans[plan_count].stale_only = stale_only;
+        plan_count++;
+    }
+    if (plan_count == 0) {
+        free(plans);
+        installed_modules_free(&modules);
+        return result;
+    }
+
+    int confirmed = uninstall_confirm(plans, plan_count, yes);
+    if (confirmed <= 0) {
+        free(plans);
+        installed_modules_free(&modules);
+        return confirmed == 0 ? result : 2;
+    }
+    for (int i = 0; i < plan_count; i++) {
+        int status = uninstall_one_module(plans[i].name, module_dir, manifest_path,
+                                          &modules, plans[i].in_manifest,
+                                          plans[i].stale_only);
+        if (status != 0 && !result) result = status;
+    }
+    free(plans);
+    installed_modules_free(&modules);
+    return result;
+}
+
 static int update_plan_add(UpdatePlan *plan, const char *name,
                            const char *version, int local_clean) {
     if (snprintf(plan->name, sizeof plan->name, "%s", name) >= (int)sizeof plan->name ||
@@ -1001,11 +1221,20 @@ int package_update(int name_count, char *const names[], int yes, int force) {
         }
         struct stat st;
         if (lstat(installed_path, &st) != 0) {
-            fprintf(stderr, "cplus: module '%s' is not installed (use cplus install)\n", name);
-            Candidates candidates;
-            collect_candidates(&candidates, NULL, &installed, module_dir);
-            print_suggestions(name, &candidates);
-            candidates_free(&candidates);
+            if (installed_find(&installed, name)) {
+                /* Di manifest tapi file hilang: bukan typo, jangan sarankan
+                 * modul lain (#10). `cplus install` memulihkannya. */
+                fprintf(stderr,
+                        "cplus: module '%s' is listed as installed but its files are missing.\n"
+                        "  Run 'cplus install %s' to restore it, or 'cplus uninstall %s' to drop the stale entry.\n",
+                        name, name, name);
+            } else {
+                fprintf(stderr, "cplus: module '%s' is not installed (use cplus install)\n", name);
+                Candidates candidates;
+                collect_candidates(&candidates, NULL, &installed, module_dir);
+                print_suggestions(name, &candidates);
+                candidates_free(&candidates);
+            }
             result = 1;
             continue;
         }
@@ -1063,10 +1292,14 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     int fetch_errors = 0;
     for (int i = 0; i < plan_count; i++) {
         if (!registry_module_lookup(doc, plans[i].name, &plans[i].latest)) {
-            Candidates candidates;
-            collect_candidates(&candidates, doc, &installed, module_dir);
-            print_suggestions(plans[i].name, &candidates);
-            candidates_free(&candidates);
+            /* Nama dari manifest bukan typo; registry_module_lookup sudah
+             * melaporkan entri yang hilang/tidak valid (#10). */
+            if (!installed_find(&installed, plans[i].name)) {
+                Candidates candidates;
+                collect_candidates(&candidates, doc, &installed, module_dir);
+                print_suggestions(plans[i].name, &candidates);
+                candidates_free(&candidates);
+            }
             fetch_errors = 1;
             plans[i].name[0] = '\0';
             continue;
@@ -1163,14 +1396,6 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     free(plans);
     installed_modules_free(&installed);
     return result;
-}
-
-static int module_file_present(const char *module_dir, const char *name) {
-    char path[PATH_MAX];
-    if (snprintf(path, sizeof path, "%s/%s.cp", module_dir, name) >= (int)sizeof path)
-        return 0;
-    struct stat st;
-    return lstat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode));
 }
 
 /* cplus list [--available]: tanpa flag, tampilkan modul terpasang pengguna

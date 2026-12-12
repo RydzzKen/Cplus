@@ -14,11 +14,11 @@
  *
  * Hasil:
  *   string JSON            -> string (escape \n, \uXXXX, dst. sudah diurai)
- *   angka bulat 32-bit     -> angka
+ *   angka bulat 64-bit     -> angka
  *   true / false           -> boolean
  *   null                   -> nil
- *   angka desimal/eksponen/di luar 32-bit -> string berisi teks aslinya
- *                            (C+ belum punya float)
+ *   angka desimal/eksponen -> float (kalau finite)
+ *   angka bulat di luar 64-bit -> string berisi teks aslinya
  *   json.get: objek/array -> teks JSON mentah, bisa dipanggil json.get lagi
  *   json.parse/read       -> objek/array menjadi dictionary/array C+
  *   path tidak ada, atau `teks` bukan JSON yang valid -> nil

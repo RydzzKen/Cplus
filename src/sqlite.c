@@ -173,10 +173,8 @@ static DbEntry *find_db(int line, const char *name, Value value) {
 }
 
 static Value integer_value(long long n) {
-    if (n >= INT_MIN && n <= INT_MAX) return value_number((int)n);
-    char buf[32];
-    int len = snprintf(buf, sizeof buf, "%lld", n);
-    return value_string(buf, len);
+    /* Nilai INTEGER SQLite selalu int64, jadi selalu muat jadi angka C+. */
+    return value_number((int64_t)n);
 }
 
 static int bind_params(int line, const char *name, sqlite3 *db,
@@ -205,7 +203,7 @@ static int bind_params(int line, const char *name, sqlite3 *db,
                 rc = g_sql.bind_int(stmt, i + 1, value->ival ? 1 : 0);
                 break;
             case VAL_NUMBER:
-                rc = g_sql.bind_int(stmt, i + 1, value->ival);
+                rc = g_sql.bind_int64(stmt, i + 1, (long long)value->ival);
                 break;
             case VAL_FLOAT:
                 rc = g_sql.bind_double(stmt, i + 1, value->fval);

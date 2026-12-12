@@ -3,6 +3,7 @@
 
 #include "worker_pool.h"
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     CP_IO_FS_READ = 1,
@@ -30,8 +31,8 @@ typedef struct {
     size_t a_len;
     const void *b;
     size_t b_len;
-    int x;
-    int y;
+    int64_t x;   /* fs.read_range: offset */
+    int64_t y;   /* fs.read_range: length */
     int operation_timeout_ms;       /* 0 = no worker-side deadline */
 } CPIORequest;
 

@@ -225,22 +225,27 @@ Token lexer_next(Lexer *lx) {
                 free(num);
                 return t;
             }
-            /* parse angka: akumulasi di long long supaya literal batas
-             * seperti 2147483648 tidak memicu signed overflow. */
-            long long val = 0;
+            /* parse angka: akumulasi unsigned dengan batas magnitudo
+             * 9223372036854775808 (INT64_MIN) supaya literal batas tidak
+             * memicu overflow. */
+            const unsigned long long limit = 9223372036854775808ULL;
+            unsigned long long val = 0;
+            int too_large = 0;
             for (int i = 0; i < t.length; i++) {
-                if (val > 2147483648LL) break;
-                val = val * 10 + (t.start[i] - '0');
+                unsigned int digit = (unsigned int)(t.start[i] - '0');
+                if (val > (limit - digit) / 10) { too_large = 1; break; }
+                val = val * 10 + digit;
             }
-            if (val > 2147483648LL) {
-                cp_report("Parse error line %d: integer literal too large (max 2147483647)\n",
+            if (too_large) {
+                cp_report("Parse error line %d: integer literal too large (max 9223372036854775807)\n",
                           t.line);
                 cp_abort();
             }
-            /* 2147483648 hanya bermakna sebagai magnitudo -2147483648.
-             * Simpan langsung sebagai INT_MIN agar unary minus di evaluator
-             * tidak perlu menegasikan -2147483648 (yang juga overflow). */
-            t.ival = (val == 2147483648LL) ? (-2147483647 - 1) : (int)val;
+            /* 9223372036854775808 hanya bermakna sebagai magnitudo
+             * INT64_MIN. Simpan sebagai INT64_MIN; parser menolak token
+             * ini sebagai literal positif dan hanya menerimanya sesudah
+             * unary minus. */
+            t.ival = (val == limit) ? INT64_MIN : (int64_t)val;
             return t;
         }
 

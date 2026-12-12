@@ -1,5 +1,6 @@
 #include "env.h"
 #include "context.h"
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -17,7 +18,7 @@ static Value base(ValueType t) {
     return x;
 }
 
-Value value_number(int v) { Value x = base(VAL_NUMBER); x.ival = v; return x; }
+Value value_number(int64_t v) { Value x = base(VAL_NUMBER); x.ival = v; return x; }
 Value value_float(double v) { Value x = base(VAL_FLOAT); x.fval = v; return x; }
 Value value_bool(int v)   { Value x = base(VAL_BOOL);   x.ival = v; return x; }
 Value value_nil(void)     { return base(VAL_NIL); }
@@ -36,6 +37,12 @@ Value value_func(struct Node *fn, struct Env *closure) {
     x.fn = fn;
     x.env = closure;
     env_capture(closure);   /* closure menahan env + parent chain-nya */
+    return x;
+}
+
+Value value_builtin(int id) {
+    Value x = base(VAL_BUILTIN);
+    x.ival = id;
     return x;
 }
 
@@ -196,11 +203,12 @@ int value_response_text_length(Value v) {
 void value_print(Value v) {
     switch (v.type) {
         case VAL_NIL:    printf("nil"); break;
-        case VAL_NUMBER: printf("%d", v.ival); break;
+        case VAL_NUMBER: printf("%" PRId64, v.ival); break;
         case VAL_FLOAT:  printf("%.15g", v.fval); break;
         case VAL_BOOL:   printf(v.ival ? "true" : "false"); break;
         case VAL_STRING: if (v.sval) fwrite(v.sval, 1, (size_t)v.slen, stdout); break;
         case VAL_FUNC:   printf("<fn>"); break;
+        case VAL_BUILTIN: printf("<fn>"); break;
         case VAL_TASK:   printf("<task>"); break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
