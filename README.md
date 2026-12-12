@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.1](https://img.shields.io/badge/version-1.1-orange.svg)
+![Version: 1.2](https://img.shields.io/badge/version-1.2-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -81,7 +81,7 @@ sh "$HOME/cplus-install.sh"
 
 Script memasang ke `$HOME/.local` di Linux biasa, atau `$PREFIX` di Termux, tanpa `sudo`.
 Untuk memilih lokasi lain, tambahkan `--prefix /path/tujuan`. Tambahkan `--branch REF` atau
-`--tag v1.1` untuk memilih sumber selain `master`. Di Termux, siapkan compiler dan alat build
+`--tag v1.2` untuk memilih sumber selain `master`. Di Termux, siapkan compiler dan alat build
 terlebih dahulu, misalnya `pkg install clang make tar curl`.
 
 Setelah terpasang, perbarui interpreter dengan:
@@ -103,7 +103,7 @@ dan library secara atomik.
 [3/4] Building with gcc... done in 3.4s (log: /tmp/cplus-build.log)
 [4/4] Installing binary and library... done
 
-OK C+ upgraded: 1.0 -> 1.1
+OK C+ upgraded: 1.1 -> 1.2
   Binary  : /home/user/.local/bin/cplus
   Library : /home/user/.local/share/cplus/lib
   Build   : source (log: /tmp/cplus-build.log)
@@ -119,6 +119,12 @@ ringkasan error beserta path log lengkap ikut ditampilkan. Di Termux, log build 
 Gunakan `-y`/`--yes` untuk melewatinya; saat bukan terminal (skrip/CI) konfirmasi dilewati
 otomatis. Jika versi sudah terbaru, tidak ada yang dipasang dan perintah selesai dengan
 status `0`; gunakan `--force` untuk memasang ulang.
+
+Bila prefix tujuan tidak bisa ditulis — misalnya instalasi di `/usr/local` milik root di
+desktop — `cplus upgrade` berhenti di awal, sebelum mengunduh apa pun. Di terminal, proses
+direstart sekali dengan `sudo` memakai path absolut binary-nya (bukan bergantung pada `PATH`
+milik sudo); di luar itu, pesan error menampilkan perintah `sudo <binary> upgrade ...` lengkap
+beserta opsi aslinya, atau pilihan `--prefix "$HOME/.local"` yang bisa ditulis tanpa root.
 
 `cplus upgrade` memasang binary release bila tersedia untuk platform tersebut
 (Linux x86_64/aarch64, glibc), lalu otomatis memakai build dari source untuk platform lain
@@ -402,6 +408,9 @@ cplus install modul1 modul2 modul3
 cplus update harbor
 cplus update
 cplus update --yes --force
+cplus list
+cplus list --available
+cplus search kata
 ```
 
 Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang file entry `.cp` ke
@@ -420,6 +429,15 @@ registry yang tercatat di manifest instalasi. Versi lama dan baru ditampilkan la
 Jika file modul berubah sejak instalasi, update melewatinya dengan pesan
 `Skipped MODUL (local modifications detected; use --force to overwrite)`. Gunakan `--force` untuk
 menimpa perubahan lokal. Instalasi lama tanpa metadata juga dilewati dengan instruksi memakai `--force`.
+
+`cplus list` menampilkan modul yang sudah terpasang di `~/.local/share/cplus/modules/`, lengkap
+dengan versi dari manifest bila tersedia. `cplus list --available` menampilkan semua modul yang
+ada di registry dan menandai modul yang sudah terpasang dengan `(installed)`.
+`cplus search KATA` mencari modul registry berdasarkan nama atau deskripsi (substring, tidak
+peka huruf besar/kecil); pencarian deskripsi berlaku bila registry menyediakan field deskripsi.
+Jika nama modul salah ketik pada `cplus install`/`cplus update`, C+ menyarankan nama terdekat
+(mis. `Did you mean 'harbor'? ('harbor' is already installed.)`), atau menampilkan daftar modul
+yang dikenal bila tidak ada nama yang cukup dekat.
 
 ```sh
 cplus install float_utils
@@ -1010,7 +1028,7 @@ src/
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
-  package.[ch]  perintah CLI `cplus install` dan `cplus update`
+  package.[ch]  perintah CLI `cplus install`, `cplus update`, `cplus list`, dan `cplus search`
   upgrade.[ch]  perintah CLI `cplus upgrade` (binary release / source)
   download.[ch] unduhan HTTP dengan libcurl atau curl/wget
   sha256.[ch]   verifikasi checksum unduhan
@@ -1030,10 +1048,10 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 
 - Integer tetap 32-bit dan overflow tidak dicek. Float memakai presisi `double`.
 - Array dan dictionary mendukung pembacaan serta assignment elemen; belum ada loop langsung `for ... in` pada koleksi.
-- String di dalam `${...}` harus memakai jenis kutip yang berbeda dari kutip luar, mis.
-  `"${f('x')}"` atau `'${f("x")}'`; ekspresi yang berisi `}` di dalam `${...}` belum didukung.
-  Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak didukung di literal string, tetapi string runtime
-  dari `crypto`/`fs` boleh berisi byte NUL.
+- Ekspresi yang berisi literal dict di dalam `${...}` belum didukung; hitung dulu dan simpan ke
+  variabel. String di dalam `${...}` boleh memakai kutip apa saja — termasuk sama dengan kutip
+  luar, mis. `"${f("x")}"` — dan boleh berisi `}`. Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak
+  didukung di literal string, tetapi string runtime dari `crypto`/`fs` boleh berisi byte NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi bawaan (`print`, `len`, ...) belum bisa dipakai sebagai nilai.
 - Driver SQLite belum mendukung data biner/BLOB.
@@ -1049,6 +1067,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `json` (`json.get` dengan path)
 - [x] Float, array/list, dan dictionary
 - [x] Instal modul eksternal dari registry (`cplus install`)
+- [x] Discovery modul dari CLI (`cplus list`, `cplus list --available`, `cplus search`) dan saran nama terdekat saat salah ketik pada `cplus install`/`cplus update`
 - [x] Modul `shell` untuk menjalankan perintah
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server

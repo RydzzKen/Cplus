@@ -260,10 +260,15 @@ static Node *parse_string_literal(Token *t) {
             i += 2; lit = i;
         } else if (s[i] == '$' && i + 1 < len && s[i + 1] == '{') {
             if (i > lit) PUSH(make_str_part(s + lit, i - lit, t->line));
-            int j = i + 2;
-            while (j < len && s[j] != '}') j++;
-            if (j >= len) {
+            int internal_brace = 0;
+            int j = lexer_find_interp_close(s, len, i + 2, &internal_brace);
+            if (j < 0) {
                 cp_report("Parse error line %d: unclosed '${' in string (missing '}')\n", t->line);
+                cp_abort();
+            }
+            if (internal_brace) {
+                cp_report("Parse error line %d: expression inside ${...} cannot contain '}'\n"
+                          "  hint: compute it first and store the result in a variable\n", t->line);
                 cp_abort();
             }
             int elen = j - (i + 2);

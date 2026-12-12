@@ -182,6 +182,8 @@ static void usage(FILE *out) {
         "  cplus                      start the REPL\n"
         "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
+        "  cplus list [--available]   list installed modules (or all registry modules)\n"
+        "  cplus search TERM          search registry modules by name or description\n"
         "  cplus upgrade [OPTIONS]    update the C+ interpreter itself\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
@@ -247,6 +249,44 @@ int main(int argc, char **argv) {
         }
         int status = package_update(name_count, names, yes, force);
         free(names);
+        return status;
+    }
+    if (argc >= 2 && strcmp(argv[1], "list") == 0) {
+        int available = 0;
+        for (int j = 2; j < argc; j++) {
+            if (!strcmp(argv[j], "--available")) available = 1;
+            else if (!strcmp(argv[j], "-h") || !strcmp(argv[j], "--help")) {
+                fprintf(stdout,
+                        "Usage: cplus list [--available]\n"
+                        "Without options, list installed modules.\n"
+                        "  --available  list all modules in the registry\n");
+                return 0;
+            } else {
+                fprintf(stderr, "cplus: unknown list option '%s'\n", argv[j]);
+                return 2;
+            }
+        }
+        return package_list(available);
+    }
+    if (argc >= 2 && strcmp(argv[1], "search") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "cplus: usage: cplus search TERM\n");
+            return 2;
+        }
+        size_t len = 0;
+        for (int j = 2; j < argc; j++) len += strlen(argv[j]) + 1;
+        char *term = malloc(len);
+        if (!term) {
+            fprintf(stderr, "cplus: out of memory parsing search term\n");
+            return 1;
+        }
+        term[0] = '\0';
+        for (int j = 2; j < argc; j++) {
+            if (j > 2) strcat(term, " ");
+            strcat(term, argv[j]);
+        }
+        int status = package_search(term);
+        free(term);
         return status;
     }
 

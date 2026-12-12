@@ -33,6 +33,141 @@ static Token make_token(Lexer *lx, TokenType type, int start, int length) {
 static int is_ident_start(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static int is_ident_char(char c)  { return isalnum((unsigned char)c) || c == '_'; }
 
+/* Frame pemindaian interpolasi: string bersarang atau ekspresi ${...}.
+ * depth pada frame ekspresi menghitung kurung kurawal di dalam ekspresi,
+ * termasuk kurawal pembuka interpolasi itu sendiri (awal = 1). */
+typedef struct { int is_string; char quote; int depth; } InterpFrame;
+
+/* Cari '}' penutup ${...} di dalam satu token string (batas len), mulai dari
+ * start (tepat setelah "${"). String bersarang (termasuk yang memakai kutip
+ * yang sama dengan string luar) dan kurawal di dalam ekspresi dilewati dengan
+ * sadar, jadi penutup yang benar ketemu; '}' di dalam string bersarang adalah
+ * isi string biasa. Kalau ada '}' yang menutup '{' di dalam ekspresi (literal
+ * dict), *internal diset 1: itu kasus "ekspresi mengandung '}'" yang memang
+ * belum didukung, dan pemanggil melaporkan diagnosis khusus untuk itu.
+ * Mengembalikan indeks '}' penutup, atau -1 kalau tidak ada. */
+int lexer_find_interp_close(const char *s, int len, int start, int *internal) {
+    InterpFrame fr[64];
+    int n = 0;
+    *internal = 0;
+    fr[n++] = (InterpFrame){ 0, 0, 1 };
+    for (int j = start; j < len; ) {
+        InterpFrame *top = &fr[n - 1];
+        char c = s[j];
+        if (top->is_string) {
+            if (c == '\\' && j + 1 < len) { j += 2; continue; }
+            if (c == '$' && j + 1 < len && s[j + 1] == '$') { j += 2; continue; }
+            if (c == '$' && j + 1 < len && s[j + 1] == '{') {
+                if (n >= 64) return -1;
+                fr[n++] = (InterpFrame){ 0, 0, 1 };
+                j += 2;
+                continue;
+            }
+            if (c == top->quote) n--;
+            j++;
+            continue;
+        }
+        if (c == '#') { while (j < len && s[j] != '\n') j++; continue; }
+        if (c == '\\' && j + 1 < len) { j += 2; continue; }
+        if (c == '"' || c == '\'') {
+            if (n >= 64) return -1;
+            fr[n++] = (InterpFrame){ 1, c, 0 };
+            j++;
+            continue;
+        }
+        if (c == '{') { top->depth++; j++; continue; }
+        if (c == '}') {
+            top->depth--;
+            if (top->depth == 0) {
+                n--;
+                if (n == 0) return j;
+            } else if (n == 1) {
+                *internal = 1;                       /* menutup '{' di dalam ekspresi */
+            }
+            j++;
+            continue;
+        }
+        j++;
+    }
+    return -1;
+}
+
+/* Pindai token string mulai dari kutip buka di source[start] dengan sadar
+ * interpolasi: di dalam ${...}, kutip yang sama dengan kutip luar membuka
+ * string bersarang, bukan menutup string luar ("${f("x")}" adalah satu token
+ * utuh). Mengembalikan indeks kutip tutup luar, atau -1 bila tak ditemukan:
+ * EOF, atau newline di dalam string bersarang-sekutip-luar (kemungkinan besar
+ * ${ yang benar-benar tak tertutup diikuti kode baris berikutnya, jadi
+ * pemindai naif dipakai sebagai fallback supaya diagnosisnya tetap tepat). */
+static int scan_string_end(const char *source, int start) {
+    char outer = source[start];
+    InterpFrame fr[64];
+    int n = 0;
+    fr[n++] = (InterpFrame){ 1, outer, 0 };
+    int p = start + 1;
+    while (source[p]) {
+        InterpFrame *top = &fr[n - 1];
+        char c = source[p];
+        if (top->is_string) {
+            if (c == '\\' && source[p + 1]) { p += 2; continue; }
+            if (c == '$' && source[p + 1] == '$') { p += 2; continue; }
+            if (c == '$' && source[p + 1] == '{') {
+                if (n >= 64) return -1;
+                fr[n++] = (InterpFrame){ 0, 0, 1 };
+                p += 2;
+                continue;
+            }
+            if (c == '\n' && top->quote == outer && n > 1) return -1;
+            if (c == top->quote) { n--; p++; if (n == 0) return p - 1; continue; }
+            p++;
+            continue;
+        }
+        if (c == '#') { while (source[p] && source[p] != '\n') p++; continue; }
+        if (c == '\\' && source[p + 1]) { p += 2; continue; }
+        if (c == '"' || c == '\'') {
+            if (n >= 64) return -1;
+            fr[n++] = (InterpFrame){ 1, c, 0 };
+            p++;
+            continue;
+        }
+        if (c == '{') { top->depth++; p++; continue; }
+        if (c == '}') { if (--top->depth == 0) n--; p++; continue; }
+        p++;
+    }
+    return -1;
+}
+
+/* Periksa interpolasi ${...} dalam satu token string yang baru selesai
+ * dipindai (isi = source[start+1 .. start+len]). String bersarang di dalam
+ * ${...} boleh memakai kutip yang sama dengan string luar: tokennya sudah
+ * utuh dari scan_string_end. Yang dilaporkan di sini hanya '}' di dalam
+ * ekspresi (literal dict). ${ yang benar-benar tak tertutup dibiarkan untuk
+ * dilaporkan parser. */
+static void check_string_interp(const char *source, int start, int len, int start_line) {
+    const char *s = source + start + 1;
+    int line = start_line;
+    for (int i = 0; i < len; ) {
+        char c = s[i];
+        if (c == '\n') { line++; i++; continue; }
+        if (c == '\\' && i + 1 < len) { if (s[i + 1] == '\n') line++; i += 2; continue; }
+        if (c == '$' && i + 1 < len && s[i + 1] == '$') { i += 2; continue; }
+        if (c == '$' && i + 1 < len && s[i + 1] == '{') {
+            int internal = 0;
+            int j = lexer_find_interp_close(s, len, i + 2, &internal);
+            if (j < 0) return;   /* tak tertutup: parser yang melaporkan */
+            if (internal) {
+                cp_report("Parse error line %d: expression inside ${...} cannot contain '}'\n"
+                          "  hint: compute it first and store the result in a variable\n", line);
+                cp_abort();
+            }
+            for (int k = i; k <= j; k++) if (s[k] == '\n') line++;
+            i = j + 1;
+            continue;
+        }
+        i++;
+    }
+}
+
 Token lexer_next(Lexer *lx) {
     while (peek(lx) != '\0') {
         char c = peek(lx);
@@ -149,6 +284,19 @@ Token lexer_next(Lexer *lx) {
             char quote = c;
             int start = lx->pos;
             int start_line = lx->line;
+            /* Pemindaian sadar interpolasi dulu: string bersarang di dalam
+             * ${...} boleh memakai kutip yang sama dengan kutip luar. Kalau
+             * gagal (EOF / newline di string bersarang sekutip-luar), fallback
+             * ke pemindaian naif supaya diagnosis tak-tertutupnya tetap tepat. */
+            int end = scan_string_end(lx->source, start);
+            if (end >= 0) {
+                for (int k = start; k < end; k++)
+                    if (lx->source[k] == '\n') lx->line++;
+                lx->pos = end;
+                check_string_interp(lx->source, start, end - start - 1, start_line);
+                advance(lx);
+                return make_token(lx, TOK_STRING, start, lx->pos - start);
+            }
             advance(lx);
             while (peek(lx) != '\0' && peek(lx) != quote) {
                 if (peek(lx) == '\\' && peek_next(lx) != '\0') {
@@ -162,6 +310,7 @@ Token lexer_next(Lexer *lx) {
                           start_line, quote);
                 cp_abort();
             }
+            check_string_interp(lx->source, start, lx->pos - start - 1, start_line);
             advance(lx);
             /* token termasuk tanda kutip */
             return make_token(lx, TOK_STRING, start, lx->pos - start);

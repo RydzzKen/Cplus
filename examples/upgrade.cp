@@ -1,5 +1,5 @@
 # fitur baru: %, and / or / not, substr(), modul text, math tambahan
-# catatan: string di dalam ${...} belum didukung, jadi simpan dulu ke variabel
+# catatan: string di dalam ${...} boleh memakai kutip yang sama dengan kutip luar, mis. "${f("x")}"; literal dict di dalam ekspresi simpan dulu ke variabel
 import "math"
 import "text"
 

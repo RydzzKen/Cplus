@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.2] - 2026-12-12
+
+### Added
+
+- String literals inside `${...}` may now use the same quote as the outer
+  string (e.g. `"${text.reverse("katak")}"` or `"${"katak"}"`) and may contain
+  `}`; the lexer scans such strings interpolation-aware instead of cutting the
+  outer token at the inner quote.
+- `cplus list` lists installed modules (with manifest versions when available);
+  `cplus list --available` lists all registry modules and marks installed ones.
+- `cplus search TERM` searches registry modules by name or description
+  (case-insensitive substring; description is used when the registry provides it).
+- `cplus install` and `cplus update` now suggest close matches for mistyped
+  module names ("Did you mean ...?", including an already-installed note), and
+  list known modules when no close match exists.
+
+### Fixed
+
+- String interpolation (#7): a nested string literal inside `${...}` no longer
+  needs a different quote than the outer string, so the misleading
+  "unclosed '${'" error for cases like `"${text.reverse("katak")}"` is gone.
+  Dict literals inside an interpolation expression still report
+  `expression inside ${...} cannot contain '}'` with a hint, and a genuinely
+  unclosed `${` keeps the original error.
+- `cplus upgrade` on desktop Linux (e.g. a `/usr/local` install owned by root)
+  now checks prefix writability before downloading anything, and fails
+  immediately with an absolute-path `sudo <binary> upgrade ...` hint (the bare
+  `sudo cplus` suggestion broke when sudo's PATH differed). In a terminal it
+  restarts itself once via `sudo` using the absolute binary path.
+
 ## [1.1] - 2026-12-12
 
 ### Added

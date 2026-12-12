@@ -396,6 +396,278 @@ static int registry_module_lookup(const char *doc, const char *name,
     return valid;
 }
 
+/* ---- enumeration registry & kandidat "did you mean" (#8, #9) ---- */
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    char version[MODULE_VERSION_MAX + 1];
+    char description[512];
+} RegistryEntryInfo;
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    int installed;
+} Candidate;
+
+typedef struct {
+    Candidate *items;
+    int count;
+    int cap;
+} Candidates;
+
+static char *dup_range(const char *s, size_t len) {
+    char *out = malloc(len + 1);
+    if (!out) return NULL;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+static void copy_trunc(char *dest, size_t cap, const char *s, int len) {
+    if (!s || len < 0) { dest[0] = '\0'; return; }
+    size_t n = (size_t)len < cap - 1 ? (size_t)len : cap - 1;
+    memcpy(dest, s, n);
+    dest[n] = '\0';
+}
+
+static int cmp_registry_entry(const void *a, const void *b) {
+    return strcmp(((const RegistryEntryInfo *)a)->name,
+                  ((const RegistryEntryInfo *)b)->name);
+}
+
+static int cmp_candidate(const void *a, const void *b) {
+    return strcmp(((const Candidate *)a)->name, ((const Candidate *)b)->name);
+}
+
+/* Baca seluruh modul dari index registry (objek "modules") sebagai daftar
+ * terurut nama. Entri tanpa nama identifier valid dilewati. version dan
+ * description kosong bila tidak ada/tidak berbentuk string; description
+ * belum disediakan registry saat ini, tapi dipakai bila muncul. */
+static int registry_entries(const char *doc, RegistryEntryInfo **out, int *count) {
+    *out = NULL;
+    *count = 0;
+    Value args[2];
+    args[0] = value_string(doc, (int)strlen(doc));
+    args[1] = value_string("modules", 7);
+    Value raw = json_call(0, "get", 3, args, 2);
+    value_free(args[0]);
+    value_free(args[1]);
+    if (raw.type != VAL_STRING || !raw.sval) {
+        value_free(raw);
+        return 0;
+    }
+    Value arg = value_string(raw.sval, raw.slen);
+    /* json.get(objek) mengembalikan teks JSON mentah yang valid, jadi parse
+     * ulang ini tidak bisa gagal untuk index yang lolos get di atas. */
+    Value modules = json_call(0, "parse", 5, &arg, 1);
+    value_free(arg);
+    value_free(raw);
+    if (modules.type != VAL_DICT) {
+        value_free(modules);
+        return 0;
+    }
+    int n = value_collection_length(modules);
+    RegistryEntryInfo *items = calloc((size_t)(n > 0 ? n : 1), sizeof *items);
+    if (!items) {
+        value_free(modules);
+        return 0;
+    }
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        const char *key = value_collection_key(modules, i);
+        int klen = value_collection_key_length(modules, i);
+        if (!key || klen <= 0 || klen > MODULE_NAME_MAX) continue;
+        char *name = dup_range(key, (size_t)klen);
+        if (!name || !valid_name(name)) { free(name); continue; }
+        RegistryEntryInfo *e = &items[kept];
+        snprintf(e->name, sizeof e->name, "%s", name);
+        free(name);
+        Value *entry = value_collection_at(modules, i);
+        if (entry && entry->type == VAL_DICT) {
+            Value *v = value_dict_get(*entry, "version", 7);
+            if (v && v->type == VAL_STRING)
+                copy_trunc(e->version, sizeof e->version, v->sval, v->slen);
+            Value *d = value_dict_get(*entry, "description", 11);
+            if (d && d->type == VAL_STRING)
+                copy_trunc(e->description, sizeof e->description, d->sval, d->slen);
+        }
+        kept++;
+    }
+    value_free(modules);
+    qsort(items, (size_t)kept, sizeof *items, cmp_registry_entry);
+    *out = items;
+    *count = kept;
+    return 1;
+}
+
+static void candidates_add(Candidates *c, const char *name, int installed) {
+    if (!name || !valid_name(name) || strlen(name) > MODULE_NAME_MAX) return;
+    for (int i = 0; i < c->count; i++) {
+        if (strcmp(c->items[i].name, name) == 0) {
+            if (installed) c->items[i].installed = 1;
+            return;
+        }
+    }
+    if (c->count == c->cap) {
+        int next = c->cap ? c->cap * 2 : 8;
+        Candidate *grown = realloc(c->items, sizeof *grown * (size_t)next);
+        if (!grown) return;
+        c->items = grown;
+        c->cap = next;
+    }
+    Candidate *item = &c->items[c->count++];
+    memset(item, 0, sizeof *item);
+    snprintf(item->name, sizeof item->name, "%s", name);
+    item->installed = installed;
+}
+
+static void candidates_free(Candidates *c) {
+    free(c->items);
+    c->items = NULL;
+    c->count = c->cap = 0;
+}
+
+/* Tambahkan nama (tanpa ekstensi .cp) dari setiap file *.cp di dir. */
+static void scan_cp_dir(Candidates *c, const char *dir, int installed) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        size_t len = strlen(ent->d_name);
+        if (len <= 3 || strcmp(ent->d_name + len - 3, ".cp") != 0) continue;
+        char *name = dup_range(ent->d_name, len - 3);
+        if (name) candidates_add(c, name, installed);
+        free(name);
+    }
+    closedir(d);
+}
+
+static int levenshtein(const char *a, const char *b) {
+    size_t na = strlen(a), nb = strlen(b);
+    int *prev = malloc((nb + 1) * sizeof *prev);
+    int *cur = malloc((nb + 1) * sizeof *cur);
+    if (!prev || !cur) { free(prev); free(cur); return INT_MAX / 2; }
+    for (size_t j = 0; j <= nb; j++) prev[j] = (int)j;
+    for (size_t i = 1; i <= na; i++) {
+        cur[0] = (int)i;
+        for (size_t j = 1; j <= nb; j++) {
+            int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+            int del = prev[j] + 1;
+            int ins = cur[j - 1] + 1;
+            int sub = prev[j - 1] + cost;
+            int best = del < ins ? del : ins;
+            cur[j] = best < sub ? best : sub;
+        }
+        int *swap = prev; prev = cur; cur = swap;
+    }
+    int result = prev[nb];
+    free(prev);
+    free(cur);
+    return result;
+}
+
+/* Setelah kegagalan nama modul: sarankan nama terdekat (jarak <= 2), atau
+ * daftar semua kandidat yang dikenal bila tidak ada yang dekat (#8). */
+static void print_suggestions(const char *requested, Candidates *c) {
+    if (c->count > 1)
+        qsort(c->items, (size_t)c->count, sizeof *c->items, cmp_candidate);
+    const Candidate *best = NULL;
+    int best_dist = 3;   /* hanya jarak <= 2 yang disarankan */
+    for (int i = 0; i < c->count; i++) {
+        if (strcmp(c->items[i].name, requested) == 0) continue;
+        int dist = levenshtein(requested, c->items[i].name);
+        if (!best || dist < best_dist ||
+            (dist == best_dist && c->items[i].installed && !best->installed)) {
+            best = &c->items[i];
+            best_dist = dist;
+        }
+    }
+    if (best && best_dist <= 2) {
+        if (best->installed)
+            fprintf(stderr, "Did you mean '%s'? ('%s' is already installed.)\n",
+                    best->name, best->name);
+        else
+            fprintf(stderr, "Did you mean '%s'?\n", best->name);
+        return;
+    }
+    if (c->count == 0) {
+        fprintf(stderr, "Run 'cplus list --available' to see modules in the registry.\n");
+        return;
+    }
+    size_t width = 0;
+    for (int i = 0; i < c->count; i++) {
+        size_t len = strlen(c->items[i].name);
+        if (len > width) width = len;
+    }
+    fprintf(stderr, "\nKnown modules:\n");
+    for (int i = 0; i < c->count; i++) {
+        fprintf(stderr, "  - %s", c->items[i].name);
+        if (c->items[i].installed) {
+            for (size_t k = strlen(c->items[i].name); k < width; k++)
+                fputc(' ', stderr);
+            fprintf(stderr, " (installed)");
+        }
+        fputc('\n', stderr);
+    }
+}
+
+static int contains_ci(const char *haystack, const char *needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0) return 1;
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+/* Kumpulkan kandidat nama modul dari registry (bila doc ada), manifest
+ * instalasi, direktori modul pengguna, dan modules/ di direktori berjalan. */
+static void collect_candidates(Candidates *c, const char *doc,
+                               const InstalledModules *manifest,
+                               const char *module_dir) {
+    memset(c, 0, sizeof *c);
+    if (doc) {
+        RegistryEntryInfo *entries = NULL;
+        int count = 0;
+        if (registry_entries(doc, &entries, &count)) {
+            for (int i = 0; i < count; i++)
+                candidates_add(c, entries[i].name, 0);
+            free(entries);
+        }
+    }
+    if (manifest)
+        for (int i = 0; i < manifest->count; i++)
+            candidates_add(c, manifest->items[i].name, 1);
+    if (module_dir && *module_dir)
+        scan_cp_dir(c, module_dir, 1);
+    scan_cp_dir(c, "modules", 0);
+}
+
+static int fetch_registry_index(const char *temp, char registry_dir[PATH_MAX],
+                                char index_path[PATH_MAX], char **doc);
+
+static int fetch_registry_doc(char *doc_out[1], char temp[PATH_MAX]) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        fprintf(stderr, "cplus: HOME is not set; cannot choose a temporary directory\n");
+        return 0;
+    }
+    if (!sys_make_temp_dir(temp, PATH_MAX, home, "cplus-install-XXXXXX")) {
+        fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
+        return 0;
+    }
+    char registry_dir[PATH_MAX], index_path[PATH_MAX];
+    if (!fetch_registry_index(temp, registry_dir, index_path, doc_out)) {
+        sys_remove_tree(temp);
+        return 0;
+    }
+    return 1;
+}
+
 static int fetch_registry_index(const char *temp, char registry_dir[PATH_MAX],
                                 char index_path[PATH_MAX], char **doc) {
     if (!sys_join_path(registry_dir, PATH_MAX, temp, "registry") ||
@@ -607,9 +879,16 @@ int package_install(const char *name) {
     char registry_dir[PATH_MAX], index_path[PATH_MAX], entry_path[PATH_MAX];
     char *doc = NULL, stage[PATH_MAX], checksum[17];
     RegistryModule module;
-    int ok = fetch_registry_index(temp, registry_dir, index_path, &doc) &&
-             registry_module_lookup(doc, name, &module) &&
-             fetch_module_entry(temp, name, &module, 0, entry_path);
+    int ok = fetch_registry_index(temp, registry_dir, index_path, &doc);
+    if (ok && !registry_module_lookup(doc, name, &module)) {
+        Candidates candidates;
+        collect_candidates(&candidates, doc, &installed_modules, module_dir);
+        print_suggestions(name, &candidates);
+        candidates_free(&candidates);
+        ok = 0;
+    }
+    if (ok && !fetch_module_entry(temp, name, &module, 0, entry_path))
+        ok = 0;
     if (ok && !copy_to_stage(entry_path, module_dir, name, stage, sizeof stage)) {
         fprintf(stderr, "cplus: failed to stage module '%s'\n", name);
         ok = 0;
@@ -723,6 +1002,10 @@ int package_update(int name_count, char *const names[], int yes, int force) {
         struct stat st;
         if (lstat(installed_path, &st) != 0) {
             fprintf(stderr, "cplus: module '%s' is not installed (use cplus install)\n", name);
+            Candidates candidates;
+            collect_candidates(&candidates, NULL, &installed, module_dir);
+            print_suggestions(name, &candidates);
+            candidates_free(&candidates);
             result = 1;
             continue;
         }
@@ -780,6 +1063,10 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     int fetch_errors = 0;
     for (int i = 0; i < plan_count; i++) {
         if (!registry_module_lookup(doc, plans[i].name, &plans[i].latest)) {
+            Candidates candidates;
+            collect_candidates(&candidates, doc, &installed, module_dir);
+            print_suggestions(plans[i].name, &candidates);
+            candidates_free(&candidates);
             fetch_errors = 1;
             plans[i].name[0] = '\0';
             continue;
@@ -876,4 +1163,120 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     free(plans);
     installed_modules_free(&installed);
     return result;
+}
+
+static int module_file_present(const char *module_dir, const char *name) {
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/%s.cp", module_dir, name) >= (int)sizeof path)
+        return 0;
+    struct stat st;
+    return lstat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode));
+}
+
+/* cplus list [--available]: tanpa flag, tampilkan modul terpasang pengguna
+ * (versi dari manifest bila tersedia); dengan --available, tampilkan semua
+ * modul registry dan tandai yang sudah terpasang. */
+int package_list(int available) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        fprintf(stderr, "cplus: HOME is not set; cannot find the user modules directory\n");
+        return 1;
+    }
+    char module_dir[PATH_MAX];
+    if (snprintf(module_dir, sizeof module_dir, "%s/.local/share/cplus/modules",
+                 home) >= (int)sizeof module_dir) {
+        fprintf(stderr, "cplus: module install path is too long\n");
+        return 1;
+    }
+
+    if (!available) {
+        Candidates candidates;
+        memset(&candidates, 0, sizeof candidates);
+        scan_cp_dir(&candidates, module_dir, 1);
+        if (candidates.count == 0) {
+            printf("No modules are installed.\n");
+            candidates_free(&candidates);
+            return 0;
+        }
+        qsort(candidates.items, (size_t)candidates.count,
+              sizeof *candidates.items, cmp_candidate);
+
+        char manifest_path[PATH_MAX];
+        InstalledModules manifest;
+        int have_manifest = 0;
+        if (snprintf(manifest_path, sizeof manifest_path, "%s/%s", module_dir,
+                     MODULE_MANIFEST) < (int)sizeof manifest_path &&
+            installed_load(manifest_path, &manifest))
+            have_manifest = 1;
+
+        printf("Installed modules:\n");
+        for (int i = 0; i < candidates.count; i++) {
+            printf("  - %s", candidates.items[i].name);
+            if (have_manifest) {
+                InstalledModule *m = installed_find(&manifest, candidates.items[i].name);
+                if (m) printf(" %s", m->version);
+            }
+            printf("\n");
+        }
+        if (have_manifest) installed_modules_free(&manifest);
+        candidates_free(&candidates);
+        return 0;
+    }
+
+    char temp[PATH_MAX];
+    char *doc = NULL;
+    if (!fetch_registry_doc(&doc, temp)) return 1;
+    RegistryEntryInfo *entries = NULL;
+    int count = 0;
+    if (!registry_entries(doc, &entries, &count)) {
+        fprintf(stderr, "cplus: registry index has no readable modules list\n");
+        free(doc);
+        sys_remove_tree(temp);
+        return 1;
+    }
+    printf("Available modules:\n");
+    for (int i = 0; i < count; i++) {
+        printf("  - %s", entries[i].name);
+        if (entries[i].version[0]) printf(" %s", entries[i].version);
+        if (module_file_present(module_dir, entries[i].name))
+            printf(" (installed)");
+        printf("\n");
+    }
+    free(entries);
+    free(doc);
+    sys_remove_tree(temp);
+    return 0;
+}
+
+/* cplus search TERM: cari modul registry berdasarkan nama atau deskripsi
+ * (substring, tidak peka huruf besar/kecil). Field description dipakai bila
+ * registry menyediakannya. */
+int package_search(const char *term) {
+    char temp[PATH_MAX];
+    char *doc = NULL;
+    if (!fetch_registry_doc(&doc, temp)) return 1;
+    RegistryEntryInfo *entries = NULL;
+    int count = 0;
+    if (!registry_entries(doc, &entries, &count)) {
+        fprintf(stderr, "cplus: registry index has no readable modules list\n");
+        free(doc);
+        sys_remove_tree(temp);
+        return 1;
+    }
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        if (!contains_ci(entries[i].name, term) &&
+            !contains_ci(entries[i].description, term))
+            continue;
+        printf("  - %s", entries[i].name);
+        if (entries[i].version[0]) printf(" %s", entries[i].version);
+        if (entries[i].description[0]) printf(" -- %s", entries[i].description);
+        printf("\n");
+        found = 1;
+    }
+    if (!found) printf("No modules match '%s'.\n", term);
+    free(entries);
+    free(doc);
+    sys_remove_tree(temp);
+    return 0;
 }

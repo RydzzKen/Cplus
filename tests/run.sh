@@ -79,6 +79,45 @@ expect_eq "update modified module safely skips" \
     "Skipped harbor (local modifications detected; use --force to overwrite)" \
     "$(HOME="$update_home" "$CPLUS" update)"
 rm -rf "$update_home"
+list_home=$(mktemp -d)
+expect_eq "list kosong" "No modules are installed." \
+    "$(HOME="$list_home" "$CPLUS" list)"
+expect_eq "list help" "Usage: cplus list [--available]" \
+    "$("$CPLUS" list --help | head -1)"
+expect_err "list opsi tidak dikenal" "unknown list option '--nope'" 2 "$CPLUS" list --nope
+expect_err "search tanpa kata" "usage: cplus search TERM" 2 "$CPLUS" search
+mkdir -p "$list_home/.local/share/cplus/modules"
+printf 'print("local")\n' > "$list_home/.local/share/cplus/modules/harbor.cp"
+printf 'print("local")\n' > "$list_home/.local/share/cplus/modules/sqlite.cp"
+printf 'CPLUS-MODULES\t1\nharbor\t0.3.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\nsqlite\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\n' \
+    > "$list_home/.local/share/cplus/modules/.cplus-manifest"
+expect_eq "list terpasang" "Installed modules:
+  - harbor 0.3.0
+  - sqlite 0.1.0" \
+    "$(HOME="$list_home" "$CPLUS" list)"
+expect_err "update salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \
+    env "HOME=$list_home" "$CPLUS" update harbur
+expect_err "update jauh: daftar dikenal" "Known modules:" 1 \
+    env "HOME=$list_home" "$CPLUS" update zzzunknown
+if git ls-remote https://github.com/RydzzKen/cplus-registry.git HEAD >/dev/null 2>&1; then
+    expect_err "install salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \
+        env "HOME=$list_home" "$CPLUS" install harbur
+    expect_err "install jauh: daftar dikenal" "Known modules:" 1 \
+        env "HOME=$list_home" "$CPLUS" install zzzunknown
+    expect_eq "search nama" "yes" \
+        "$(HOME="$list_home" "$CPLUS" search harb | grep -q harbor && echo yes)"
+    expect_eq "search tidak peka huruf" "yes" \
+        "$(HOME="$list_home" "$CPLUS" search HARBOR | grep -q harbor && echo yes)"
+    expect_eq "search tidak ketemu" "No modules match 'zzznope'." \
+        "$(HOME="$list_home" "$CPLUS" search zzznope)"
+    expect_eq "list available" "yes" \
+        "$(HOME="$list_home" "$CPLUS" list --available | grep -q float_utils && echo yes)"
+    expect_eq "list available tanda terpasang" "yes" \
+        "$(HOME="$list_home" "$CPLUS" list --available | grep -q 'harbor .* (installed)' && echo yes)"
+else
+    echo "  skip  list/search/install jaringan (registry tidak terjangkau)"
+fi
+rm -rf "$list_home"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
 
 echo "== upgrade interpreter"
@@ -193,6 +232,30 @@ EOF
             "$CPLUS" upgrade --yes --prefix "$upgrade_tmp/trav-prefix"
     else
         echo "  skip  upgrade menolak tar traversal (tar tanpa --transform)"
+    fi
+
+    # Prefix tak bisa ditulis (mis. /usr/local milik root di desktop x86)
+    # harus ditolak di awal, sebelum unduhan, dengan saran sudo berpath absolut.
+    if [ "$(id -u)" != "0" ]; then
+        ro_prefix=$upgrade_tmp/readonly
+        mkdir -p "$ro_prefix"
+        chmod 0555 "$ro_prefix"
+        expect_err "upgrade prefix tidak bisa ditulis" "is not writable" 1 \
+            env CPLUS_UPGRADE_ELEVATED=1 CPLUS_UPGRADE_BASE_URL="$upgrade_base" \
+            "$CPLUS" upgrade --yes --prefix "$ro_prefix/sub"
+        upgrade_exe=$(readlink -f "$CPLUS" 2>/dev/null || printf '%s' "$CPLUS")
+        expect_err "upgrade prefix tidak bisa ditulis: saran sudo absolut" \
+            "sudo $upgrade_exe upgrade" 1 \
+            env CPLUS_UPGRADE_ELEVATED=1 CPLUS_UPGRADE_BASE_URL="$upgrade_base" \
+            "$CPLUS" upgrade --yes --prefix "$ro_prefix/sub"
+        if [ ! -e "$ro_prefix/sub" ]; then
+            ok "upgrade prefix read-only tidak membuat apa-apa"
+        else
+            bad "upgrade prefix read-only tidak membuat apa-apa" "sub terbuat"
+        fi
+        chmod 0755 "$ro_prefix"
+    else
+        echo "  skip  upgrade prefix tidak bisa ditulis (berjalan sebagai root)"
     fi
 
     srcfix=$upgrade_tmp/srcfix
@@ -1162,6 +1225,7 @@ expect_eq "petik satu: escape kutip" "it's" "$("$CPLUS" -e "print('it\\'s')")"
 expect_eq "petik satu: interpolasi" "halo Budi" "$("$CPLUS" -e "let n = \"Budi\"
 print('halo \${n}')")"
 expect_eq "petik satu: berisi kutip ganda" 'dia "hebat"' "$("$CPLUS" -e "print('dia \"hebat\"')")"
+expect_eq "interpolasi: string bersarang berinterpolasi" "3" "$("$CPLUS" -e "print('\${len(\"a\${1}b\")}')")"
 expect_eq "petik dua: berisi petik satu" "it's" "$("$CPLUS" -e "print(\"it's\")")"
 expect_eq "petik satu: multi-baris" "a
 b" "$("$CPLUS" -e "print('a
@@ -1179,6 +1243,18 @@ expect_err "parameter fungsi"     "found number 1"            1 "$CPLUS" -e 'fn 
 expect_err "parameter wajib sesudah default" "required parameters must come before" 1 "$CPLUS" -e 'fn f(a = 1, b) { }'
 expect_err "import bukan string"  "found number 42"           1 "$CPLUS" -e 'import 42'
 expect_err "interpolasi: sisa"    "invalid expression"        1 "$CPLUS" -e 'print("${1 2}")'
+expect_eq "interpolasi: kutip sama" "3" "$("$CPLUS" -e 'print("${len("abc")}")')"
+expect_eq "interpolasi: kutip sama petik satu" "3" "$("$CPLUS" -e "print('\${len('abc')}')")"
+expect_eq "interpolasi: kutip sama isi tanda baca" "3" "$("$CPLUS" -e 'print("${len("hi!")}")')"
+expect_eq "interpolasi: string langsung di dalam" "katak" "$("$CPLUS" -e 'print("${"katak"}")')"
+expect_eq "interpolasi: kutip sama metode" "cba" "$("$CPLUS" -e 'import "text"
+print("${text.reverse("abc")}")')"
+expect_eq "interpolasi: kutip sama berinterpolasi" "3" "$("$CPLUS" -e 'print("${len("a${1}b")}")')"
+expect_eq "interpolasi: '}' di string dalam" "1" "$("$CPLUS" -e 'print("${len('\''}'\'')}")')"
+expect_eq "interpolasi: '}' di string dalam kutip sama" "1" "$("$CPLUS" -e 'print("${len("}")}")')"
+expect_err "interpolasi: dict di dalam ekspresi" "cannot contain '}'" 1 "$CPLUS" -e 'print("${ {'\''a'\'': 42}['\''a'\''] }")'
+expect_err "interpolasi: belum tertutup diikuti kode" "unclosed" 1 "$CPLUS" -e 'print("${1")
+print("ok }")'
 expect_err "blok belum ditutup"   "opened at line 1"          1 "$CPLUS" -e 'if true {'
 expect_err "tipe operator"        "got number and boolean"    1 "$CPLUS" -e 'print(1 + true)'
 expect_err "tipe len()"           "got number"                1 "$CPLUS" -e 'print(len(5))'

@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.1. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -50,7 +50,7 @@ Installer source tersedia di root repo:
 ```sh
 sh install.sh                    # pasang ke $HOME/.local (Linux)
 sh install.sh --prefix /lokasi   # pilih prefix sendiri
-sh install.sh --tag v1.1      # pasang tag rilis tertentu
+sh install.sh --tag v1.2      # pasang tag rilis tertentu
 ```
 
 Di Termux, siapkan compiler dan alat build (mis. `pkg install clang make tar curl`); installer
@@ -141,9 +141,9 @@ Escape lain dibiarkan apa adanya, termasuk `\x`/`\u` yang tidak diikuti digit he
 `\x00`, `\000`, dan `\u0000` ditolak karena string C+ tidak boleh berisi NUL.
 String multi-baris menyimpan baris baru apa adanya; indentasi tidak dibuang.
 
-Di dalam `${...}`, string bersarang harus memakai jenis kutip yang berbeda dari kutip luar, mis.
-`"${len('abc')}"`. Ekspresi yang mengandung `}` di dalam `${...}` belum didukung; hitung dulu dan
-simpan hasilnya ke variabel.
+Di dalam `${...}`, string bersarang boleh memakai kutip yang sama dengan kutip luar, mis.
+`"${len("abc")}"`, dan boleh berisi `}`. Literal dict di dalam ekspresi `${...}` belum didukung;
+hitung dulu dan simpan hasilnya ke variabel.
 
 Operator `+` menyambung string jika salah satu operand adalah string:
 

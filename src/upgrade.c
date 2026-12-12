@@ -216,7 +216,7 @@ static void usage(FILE *out) {
         "  --check           report the available version without installing\n"
         "  --source          build and install from source (needs make and a C compiler)\n"
         "  --force           reinstall even if already up to date; allow dev builds\n"
-        "  --version TAG     install a specific release tag (e.g. v1.1)\n"
+        "  --version TAG     install a specific release tag (e.g. v1.2)\n"
         "  --prefix PATH     install under PATH (default: the current prefix)\n"
         "  -y, --yes         do not ask for confirmation (automatic when not a terminal)\n"
         "  -q, --quiet       only print the final result line\n"
@@ -631,6 +631,106 @@ static void report_path(const char *installed) {
     }
 }
 
+static char g_exe_path[PATH_MAX] = "";
+
+/* Path bisa dibuat/diakses bila path itu sendiri atau nenek moyang terdekat
+ * yang ada adalah direktori yang bisa ditulis. */
+static int path_creatable_writable(const char *path) {
+    char buf[PATH_MAX];
+    if (snprintf(buf, sizeof buf, "%s", path) >= (int)sizeof buf) return 0;
+    for (;;) {
+        struct stat st;
+        if (stat(buf, &st) == 0)
+            return S_ISDIR(st.st_mode) && access(buf, W_OK | X_OK) == 0;
+        char *slash = strrchr(buf, '/');
+        if (!slash) return 0;
+        if (slash == buf) slash[1] = '\0';
+        else *slash = '\0';
+    }
+}
+
+static int target_writable(const Target *target) {
+    return path_creatable_writable(target->bindir) &&
+           path_creatable_writable(target->libdir);
+}
+
+static void print_elevation_hint(const Options *opt, const char *exe) {
+    fprintf(stderr, "  Try: sudo %s upgrade", exe);
+    if (opt) {
+        if (opt->source) fprintf(stderr, " --source");
+        if (opt->force) fprintf(stderr, " --force");
+        if (opt->yes) fprintf(stderr, " --yes");
+        if (opt->quiet) fprintf(stderr, " --quiet");
+        if (opt->version) fprintf(stderr, " --version %s", opt->version);
+        if (opt->prefix) fprintf(stderr, " --prefix %s", opt->prefix);
+        if (opt->color == COLOR_ALWAYS) fprintf(stderr, " --color=always");
+        if (opt->color == COLOR_NEVER) fprintf(stderr, " --color=never");
+    }
+    fputc('\n', stderr);
+}
+
+/* Petunjuk setelah kegagalan tulis di langkah instalasi (jalur balap setelah
+ * pemeriksaan awal lolos). Path absolut binary dipakai supaya perintah tidak
+ * bergantung pada PATH milik sudo, yang sering tidak berisi /usr/local/bin
+ * atau ~/.local/bin di desktop x86. */
+static void report_not_writable(const Target *target) {
+    (void)target;
+    if (geteuid() != 0 && g_exe_path[0])
+        print_elevation_hint(NULL, g_exe_path);
+    fprintf(stderr, "  Or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+}
+
+/* Pemeriksaan writability di awal, sebelum unduh/build apa pun: prefix
+ * sistem seperti /usr/local pada desktop x86 umumnya milik root. Di terminal,
+ * proses direstart dengan sudo memakai path absolut binary dan argumen asli;
+ * CPLUS_UPGRADE_ELEVATED mencegah restart berulang. Di luar itu (pipe/CI,
+ * tanpa sudo, sudah root), gagal di sini dengan perintah eksplisit. */
+static int ensure_target_writable(const Options *opt, const Target *target,
+                                  const char *exe, char **argv, int argc) {
+    if (target_writable(target)) return 1;
+
+    char sudo_path[PATH_MAX];
+    int can_elevate = geteuid() != 0 &&
+                      !getenv("CPLUS_UPGRADE_ELEVATED") &&
+                      isatty(STDIN_FILENO) &&
+                      find_on_path("sudo", sudo_path, sizeof sudo_path);
+    if (can_elevate) {
+        fprintf(stderr, "%s!%s %s is not writable; restarting with sudo...\n",
+                ansi(ANSI_YELLOW), ansi(ANSI_RESET), target->prefix);
+        char **sargv = calloc((size_t)argc + 6, sizeof *sargv);
+        char base_env[PATH_MAX + 64], archive_env[PATH_MAX + 64];
+        int n = 0;
+        const char *base_url = getenv("CPLUS_UPGRADE_BASE_URL");
+        const char *archive_url = getenv("CPLUS_ARCHIVE_URL");
+        if (sargv) {
+            sargv[n++] = "sudo";
+            if (base_url && *base_url &&
+                snprintf(base_env, sizeof base_env, "CPLUS_UPGRADE_BASE_URL=%s",
+                         base_url) < (int)sizeof base_env)
+                sargv[n++] = base_env;
+            if (archive_url && *archive_url &&
+                snprintf(archive_env, sizeof archive_env,
+                         "CPLUS_ARCHIVE_URL=%s", archive_url) <
+                    (int)sizeof archive_env)
+                sargv[n++] = archive_env;
+            sargv[n++] = (char *)exe;
+            sargv[n++] = "upgrade";
+            for (int i = 1; i < argc; i++) sargv[n++] = argv[i];
+            sargv[n] = NULL;
+            setenv("CPLUS_UPGRADE_ELEVATED", "1", 1);
+            execvp(sudo_path, sargv);
+            ui_error("could not restart with sudo: %s", strerror(errno));
+            free(sargv);
+        }
+    }
+
+    ui_error("%s is not writable", target->prefix);
+    if (geteuid() != 0)
+        print_elevation_hint(opt, exe);
+    fprintf(stderr, "  Or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+    return 0;
+}
+
 static int detect_platform(char *out, size_t cap) {
     struct utsname u;
     if (uname(&u) != 0 || strcmp(u.sysname, "Linux") != 0) return 0;
@@ -937,12 +1037,13 @@ static int install_from_source(const Target *target, const char *tag,
     if (!sys_mkdir_p(target->bindir) || !sys_mkdir_p(target->libdir)) {
         ui_step_failed();
         ui_error("cannot create %s or %s", target->bindir, target->libdir);
+        report_not_writable(target);
         return 1;
     }
     if (access(target->bindir, W_OK) != 0 || access(target->libdir, W_OK) != 0) {
         ui_step_failed();
         ui_error("%s is not writable", target->prefix);
-        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        report_not_writable(target);
         return 1;
     }
 
@@ -1144,13 +1245,13 @@ static int install_release(const Target *target, const char *tmp, const char *ta
     if (!sys_mkdir_p(target->bindir) || !sys_mkdir_p(target->libdir)) {
         ui_step_failed();
         ui_error("cannot create %s or %s", target->bindir, target->libdir);
-        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        report_not_writable(target);
         return 1;
     }
     if (access(target->bindir, W_OK) != 0 || access(target->libdir, W_OK) != 0) {
         ui_step_failed();
         ui_error("%s is not writable", target->prefix);
-        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        report_not_writable(target);
         return 1;
     }
 
@@ -1284,6 +1385,7 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
 
     char exe[PATH_MAX], exedir[PATH_MAX];
     self_path(argv0, exe, sizeof exe);
+    snprintf(g_exe_path, sizeof g_exe_path, "%s", exe);
     path_dir(exe, exedir, sizeof exedir);
     if (opt.prefix && (!*opt.prefix || opt.prefix[0] != '/')) {
         ui_error("--prefix must be an absolute path");
@@ -1311,6 +1413,11 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
             sys_remove_tree(tmp);
             return 1;
         }
+    }
+
+    if (!ensure_target_writable(&opt, &target, exe, argv, argc)) {
+        sys_remove_tree(tmp);
+        return 1;
     }
 
     char log[PATH_MAX];
