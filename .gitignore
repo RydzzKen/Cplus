@@ -7,6 +7,8 @@
 /cplus-asan-coroutine-test
 /cplus-ubsan-coroutine-test
 /cplus-tsan-coroutine-test
+/cplus-upgrade-unit
+/cplus-asan-upgrade-unit
 /.prefix
 *.o
 *.dSYM/

@@ -50,12 +50,21 @@ Installer source tersedia di root repo:
 ```sh
 sh install.sh                    # pasang ke $HOME/.local (Linux)
 sh install.sh --prefix /lokasi   # pilih prefix sendiri
+sh install.sh --tag v0.10.0      # pasang tag rilis tertentu
 ```
 
 Di Termux, siapkan compiler dan alat build (mis. `pkg install clang make tar curl`); installer
-memakai `$PREFIX`. Jalankan kembali installer untuk membangun dan memasang versi terbaru. Perintah
-bawaan `cplus upgrade` belum tersedia. Dari source checkout, pemasangan manual juga bisa dilakukan
-dengan `make install PREFIX="$HOME/.local"`.
+memakai `$PREFIX`. Untuk pembaruan runtime setelah terpasang:
+
+```sh
+cplus upgrade --check   # 0 = terbaru, 1 = ada update, 2 = gagal cek
+cplus upgrade           # binary release (Linux x86_64/aarch64)
+cplus upgrade --source  # paksa build dari source
+```
+
+`cplus upgrade` memperbarui interpreter; `cplus update` hanya memperbarui modul registry.
+Dari source checkout, pemasangan manual juga bisa dilakukan dengan
+`make install PREFIX="$HOME/.local"`.
 
 ## Sintaks dasar
 

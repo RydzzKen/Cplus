@@ -11,10 +11,23 @@
   `finally` blocks but cannot be caught by `try/catch`; non-daemon threads are not drained.
 - `docs/threading.md`: in-depth `threading` guide with a producer–consumer example and common
   pitfalls.
+- `cplus upgrade`: self-update for the interpreter, separate from `cplus update` (registry
+  modules). It verifies SHA-256 checksums, installs atomically with rollback, supports
+  `--check`, `--version TAG`, `--prefix`, and falls back to a source build when no release asset
+  matches the platform.
+- `VERSION` as the single version source; the Makefile passes it to the binary.
+- GitHub Releases workflow building `linux-x86_64` and `linux-aarch64` assets plus `SHA256SUMS`
+  and `VERSION`.
 
 ### Changed
 
 - Error messages flush pending stdout first, so preceding output and diagnostics stay in order.
+- `make install` replaces the binary and standard-library files atomically and warns when another
+  `cplus` shadows the installed one in `PATH`.
+- Standard-library lookup also checks `<binary>/../share/cplus/lib`, so release binaries work in
+  any install prefix.
+- `install.sh` supports `--branch`, `--tag`, verifies the installed binary, warns about a shadowed
+  `PATH` entry, and reports missing libcurl/OpenSSL development files.
 
 ## [0.9] - 2026-12-11
 

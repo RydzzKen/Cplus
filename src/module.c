@@ -39,8 +39,9 @@ static char g_user_modules[PATH_MAX] = "";
 /* Library standar dicari berurutan di:
  *   1. $CPLUS_HOME/lib                (override manual)
  *   2. <folder binary>/lib            (hasil unzip / build di tempat)
- *   3. <PREFIX>/share/cplus/lib       (hasil make install)            */
-#define LIB_DIRS 3
+ *   3. <folder binary>/../share/cplus/lib  (layout bin/ + share/, relocatable)
+ *   4. <PREFIX>/share/cplus/lib       (hasil make install)            */
+#define LIB_DIRS 4
 static char g_lib_dirs[LIB_DIRS][PATH_MAX + 32];
 
 /* Per-eksekusi: folder file yang sedang dijalankan, dipakai untuk me-resolve
@@ -74,7 +75,8 @@ void module_init(const char *argv0, const char *script_path) {
     if (home && *home) snprintf(g_lib_dirs[0], sizeof(g_lib_dirs[0]), "%s/lib", home);
     else               g_lib_dirs[0][0] = '\0';
     snprintf(g_lib_dirs[1], sizeof(g_lib_dirs[1]), "%s/lib", exedir);
-    snprintf(g_lib_dirs[2], sizeof(g_lib_dirs[2]), "%s/share/cplus/lib", CPLUS_PREFIX);
+    snprintf(g_lib_dirs[2], sizeof(g_lib_dirs[2]), "%s/../share/cplus/lib", exedir);
+    snprintf(g_lib_dirs[3], sizeof(g_lib_dirs[3]), "%s/share/cplus/lib", CPLUS_PREFIX);
     if (user_home && *user_home)
         snprintf(g_user_modules, sizeof(g_user_modules), "%s/.local/share/cplus/modules", user_home);
     else

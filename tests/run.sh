@@ -44,12 +44,13 @@ done
 
 echo "== flag interpreter"
 if sh -n install.sh; then ok "install.sh syntax"; else bad "install.sh syntax" "syntax error"; fi
-expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH]" "$(sh install.sh --help | head -1)"
-expect_eq "--version"  "C+ v0.9" "$("$CPLUS" --version)"
-expect_eq "-v"         "C+ v0.9" "$("$CPLUS" -v)"
+expected_version="C+ v$(cat VERSION)"
+expect_eq "install.sh help" "Usage: sh install.sh [--prefix PATH] [--branch REF | --tag TAG]" "$(sh install.sh --help | head -1)"
+expect_eq "--version"  "$expected_version" "$("$CPLUS" --version)"
+expect_eq "-v"         "$expected_version" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
-expect_eq "--help"     "C+ v0.9" "$("$CPLUS" --help | head -1)"
-expect_eq "warna prompt REPL" "C+ v0.9 - type 'exit' or press Ctrl+D to quit
+expect_eq "--help"     "$expected_version" "$("$CPLUS" --help | head -1)"
+expect_eq "warna prompt REPL" "$expected_version - type 'exit' or press Ctrl+D to quit
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
@@ -64,7 +65,8 @@ expect_eq "update help" "Usage: cplus update [--yes] [--force] [MODULE...]" \
     "$("$CPLUS" update --help | head -1)"
 expect_err "update unknown option" "unknown update option '--nope'" 2 "$CPLUS" update --nope
 update_home=$(mktemp -d)
-expect_eq "update without tracked modules" "No registry-installed modules are tracked." \
+expect_eq "update without tracked modules" "No registry-installed modules are tracked.
+To update the C+ interpreter, run 'cplus upgrade'." \
     "$(HOME="$update_home" "$CPLUS" update)"
 mkdir -p "$update_home/.local/share/cplus/modules"
 printf 'print("local")\n' > "$update_home/.local/share/cplus/modules/harbor.cp"
@@ -78,6 +80,144 @@ expect_eq "update modified module safely skips" \
     "$(HOME="$update_home" "$CPLUS" update)"
 rm -rf "$update_home"
 expect_err "file tidak ada"     "cannot open"    1 "$CPLUS" tidak_ada.cp
+
+echo "== upgrade interpreter"
+expect_eq "upgrade help" "Usage: cplus upgrade [OPTIONS]" \
+    "$("$CPLUS" upgrade --help | head -1)"
+expect_err "upgrade opsi tidak dikenal" "unknown upgrade option '--nope'" 2 \
+    "$CPLUS" upgrade --nope
+expect_err "upgrade prefix relatif" "must be an absolute path" 2 \
+    "$CPLUS" upgrade --prefix relative
+expect_err "upgrade menolak checkout dev" "refusing to overwrite a development build" 1 \
+    "$CPLUS" upgrade
+
+upgrade_tmp=$(mktemp -d)
+case "$(uname -s):$(uname -m)" in
+    Linux:x86_64|Linux:amd64) upgrade_platform=linux-x86_64 ;;
+    Linux:aarch64|Linux:arm64) upgrade_platform=linux-aarch64 ;;
+    *) upgrade_platform= ;;
+esac
+if [ -n "$upgrade_platform" ] && command -v sha256sum >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+    fixture=$upgrade_tmp/fixture
+    stage=$upgrade_tmp/stage
+    mkdir -p "$fixture" "$stage"
+    cp "$CPLUS" "$stage/cplus"
+    cp -R lib "$stage/lib"
+    cp VERSION LICENSE "$stage/"
+    upgrade_asset="cplus-$upgrade_platform.tar.gz"
+    tar -czf "$fixture/$upgrade_asset" -C "$stage" cplus lib VERSION LICENSE
+    cp VERSION "$fixture/VERSION"
+    (cd "$fixture" && sha256sum "$upgrade_asset" > SHA256SUMS)
+    upgrade_base="file://$fixture"
+
+    expect_eq "upgrade --check terbaru" "C+ $(cat VERSION) is up to date." \
+        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check | tail -1)"
+    printf '9.9.9\n' > "$fixture/VERSION"
+    expect_eq "upgrade --check ada update" "Update available: run 'cplus upgrade'." \
+        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check | tail -1)"
+    CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check >/dev/null 2>&1
+    if [ $? -eq 1 ]; then ok "upgrade --check exit 1 saat ada update"
+    else bad "upgrade --check exit 1 saat ada update" "exit bukan 1"; fi
+
+    upgrade_prefix=$upgrade_tmp/prefix
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --prefix "$upgrade_prefix" >/dev/null 2>&1; then
+        ok "upgrade memasang binary"
+    else
+        bad "upgrade memasang binary" "exit bukan 0"
+    fi
+    expect_eq "binary hasil upgrade berjalan" "$expected_version" \
+        "$("$upgrade_prefix/bin/cplus" --version)"
+    expect_eq "library hasil upgrade ditemukan" "7" \
+        "$("$upgrade_prefix/bin/cplus" -e 'import "math"; print(math.max(2, 7))')"
+    if [ ! -e "$upgrade_prefix/bin/cplus.bak" ]; then
+        ok "upgrade membersihkan backup binary"
+    else
+        bad "upgrade membersihkan backup binary" "cplus.bak masih ada"
+    fi
+
+    # Binary palsu lolos self-test di folder ekstraksi, tetapi gagal setelah
+    # dipasang. Upgrade harus mengembalikan binary dan library lama.
+    rb=$upgrade_tmp/rollback
+    rb_stage=$upgrade_tmp/rollback-stage
+    rb_prefix=$upgrade_tmp/rollback-prefix
+    mkdir -p "$rb" "$rb_stage/lib" "$rb_prefix/bin" "$rb_prefix/share/cplus/lib"
+    cat > "$rb_stage/cplus" <<'EOF'
+#!/bin/sh
+case "$0" in
+    */extract/*) echo "C+ v9.9.9"; exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$rb_stage/cplus"
+    printf 'new\n' > "$rb_stage/lib/new.cp"
+    printf '9.9.9\n' > "$rb_stage/VERSION"
+    printf 'old binary\n' > "$rb_prefix/bin/cplus"
+    chmod +x "$rb_prefix/bin/cplus"
+    printf 'old lib\n' > "$rb_prefix/share/cplus/lib/old.cp"
+    tar -czf "$rb/$upgrade_asset" -C "$rb_stage" cplus lib VERSION
+    cp "$rb_stage/VERSION" "$rb/VERSION"
+    (cd "$rb" && sha256sum "$upgrade_asset" > SHA256SUMS)
+    expect_err "upgrade rollback saat self-test gagal" "rolled back" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$rb" \
+        "$CPLUS" upgrade --prefix "$rb_prefix"
+    expect_eq "rollback mengembalikan binary lama" "old binary" \
+        "$(cat "$rb_prefix/bin/cplus")"
+    expect_eq "rollback mengembalikan library lama" "old lib" \
+        "$(cat "$rb_prefix/share/cplus/lib/old.cp")"
+    if [ ! -e "$rb_prefix/share/cplus/lib/new.cp" ]; then
+        ok "rollback menghapus library baru"
+    else
+        bad "rollback menghapus library baru" "new.cp masih ada"
+    fi
+
+    badfix=$upgrade_tmp/bad
+    cp -R "$fixture" "$badfix"
+    printf 'rusak' >> "$badfix/$upgrade_asset"
+    expect_err "upgrade menolak checksum salah" "checksum mismatch" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$badfix" \
+        "$CPLUS" upgrade --prefix "$upgrade_tmp/badprefix"
+
+    trav=$upgrade_tmp/trav
+    trav_stage=$upgrade_tmp/trav-stage
+    mkdir -p "$trav" "$trav_stage"
+    cp "$CPLUS" "$trav_stage/cplus"
+    cp -R lib "$trav_stage/lib"
+    cp VERSION LICENSE "$trav_stage/"
+    if tar -czf "$trav/$upgrade_asset" -C "$trav_stage" \
+        --transform='s|^VERSION$|../evil|' cplus lib VERSION LICENSE 2>/dev/null; then
+        printf '9.9.9\n' > "$trav/VERSION"
+        (cd "$trav" && sha256sum "$upgrade_asset" > SHA256SUMS)
+        expect_err "upgrade menolak tar traversal" "unsafe path" 1 \
+            env CPLUS_UPGRADE_BASE_URL="file://$trav" \
+            "$CPLUS" upgrade --prefix "$upgrade_tmp/trav-prefix"
+    else
+        echo "  skip  upgrade menolak tar traversal (tar tanpa --transform)"
+    fi
+
+    cat > "$fixture/install-fake.sh" <<'EOF'
+#!/bin/sh
+prefix=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --prefix) shift; prefix=$1 ;;
+    esac
+    shift
+done
+[ -n "$prefix" ] || exit 1
+mkdir -p "$prefix/bin"
+printf '#!/bin/sh\necho "C+ v0.9"\n' > "$prefix/bin/cplus"
+chmod +x "$prefix/bin/cplus"
+EOF
+    if CPLUS_INSTALLER_URL="file://$fixture/install-fake.sh" \
+        "$CPLUS" upgrade --source --prefix "$upgrade_tmp/source-prefix" >/dev/null 2>&1; then
+        ok "upgrade --source memakai installer"
+    else
+        bad "upgrade --source memakai installer" "exit bukan 0"
+    fi
+else
+    echo "  skip  upgrade binary (platform atau sha256sum tidak tersedia)"
+fi
+rm -rf "$upgrade_tmp"
 
 echo "== syntax check"
 expect_eq "check file tanpa eval" "" "$("$CPLUS" --check examples/hello.cp 2>&1)"

@@ -6,12 +6,15 @@
 #include "env.h"
 #include "module.h"
 #include "package.h"
+#include "upgrade.h"
 #include "error.h"
 #include "coroutine.h"
 #include "async_io.h"
 #include <errno.h>
 
-#define CPLUS_VERSION "0.9"
+#ifndef CPLUS_VERSION
+#define CPLUS_VERSION "0.0.0"
+#endif
 
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)
@@ -179,6 +182,7 @@ static void usage(FILE *out) {
         "  cplus                      start the REPL\n"
         "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
+        "  cplus upgrade [OPTIONS]    update the C+ interpreter itself\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "  cplus --check FILE         check syntax without running the script\n"
@@ -191,10 +195,15 @@ static void usage(FILE *out) {
         "  --check FILE      parse a file without evaluating it\n"
         "  --check-stdin NAME  parse stdin without evaluating it\n"
         "  -h, --help        show this help\n"
-        "  -v, --version     show the version\n");
+        "  -v, --version     show the version\n"
+        "\n"
+        "`cplus update` updates registry modules. To update the interpreter, run\n"
+        "`cplus upgrade` (see `cplus upgrade --help`).\n");
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "upgrade") == 0)
+        return upgrade_run(argc - 1, argv + 1, argv[0]);
     if (argc >= 2 && strcmp(argv[1], "install") == 0) {
         if (argc < 3) {
             fprintf(stderr, "cplus: usage: cplus install MODULE [MODULE...]\n");
@@ -222,7 +231,10 @@ int main(int argc, char **argv) {
                         "Usage: cplus update [--yes] [--force] [MODULE...]\n"
                         "Without MODULE, update all tracked registry modules.\n"
                         "  -y, --yes  skip confirmation\n"
-                        "  --force    overwrite modules with local modifications\n");
+                        "  --force    overwrite modules with local modifications\n"
+                        "\n"
+                        "This updates registry modules only. To update the interpreter,\n"
+                        "run `cplus upgrade`.\n");
                 free(names);
                 return 0;
             } else if (argv[j][0] == '-') {

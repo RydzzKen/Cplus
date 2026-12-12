@@ -1,11 +1,14 @@
 CC      = gcc
 PREFIX ?= /usr/local
+VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.0.0)
 # C11 dibutuhkan untuk _Thread_local: state runtime per-eksekusi harus
 # terpisah antar coroutine/thread (lihat src/context.h).
-CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/secret.c src/sqlite.c src/threading.c src/error.c src/main.c
+CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\" \
+          -DCPLUS_VERSION=\"$(VERSION)\"
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/secret.c src/sqlite.c src/threading.c src/error.c src/main.c src/sha256.c src/sysutil.c src/download.c src/version.c src/upgrade.c
 CORE_SRC = $(filter-out src/main.c,$(SRC))
 TARGET  = cplus
+UPGRADE_UNIT = cplus-upgrade-unit
 LDLIBS += -pthread
 
 # Modul `http` butuh libcurl (paket libcurl-dev). Kalau tidak ada, C+ tetap
@@ -44,18 +47,35 @@ $(TARGET): $(SRC) .prefix
 	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDLIBS)
 
 install: $(TARGET)
-	install -d $(BINDIR) $(LIBDIR)
-	install -m 755 $(TARGET) $(BINDIR)/$(TARGET)
-	install -m 644 lib/*.cp $(LIBDIR)/
+	install -d -m 755 $(BINDIR) $(LIBDIR)
+	install -m 755 $(TARGET) "$(BINDIR)/.$(TARGET).tmp.$$$$" && \
+		mv -f "$(BINDIR)/.$(TARGET).tmp.$$$$" "$(BINDIR)/$(TARGET)"
+	@for f in lib/*.cp; do \
+		base=$${f##*/}; \
+		install -m 644 "$$f" "$(LIBDIR)/.$$base.tmp.$$$$" && \
+			mv -f "$(LIBDIR)/.$$base.tmp.$$$$" "$(LIBDIR)/$$base" || exit 1; \
+	done
 	@echo "Terpasang: $(BINDIR)/$(TARGET)"
 	@echo "Library  : $(LIBDIR)"
+	@if [ -z "$(DESTDIR)" ] && [ -z "$$CPLUS_SUPPRESS_INSTALL_PATH_WARNING" ] && command -v cplus >/dev/null 2>&1; then \
+		resolved=$$(command -v cplus); \
+		target=$(BINDIR)/$(TARGET); \
+		if [ "$$resolved" != "$$target" ] && [ "$$(readlink -f "$$resolved")" != "$$(readlink -f "$$target")" ]; then \
+			echo "Peringatan: 'cplus' di PATH menunjuk ke $$resolved, bukan $$target."; \
+			echo "            Jalankan 'hash -r' dan pastikan $(BINDIR) ada di depan PATH."; \
+		fi; \
+	fi
 
 uninstall:
 	rm -f $(BINDIR)/$(TARGET)
 	rm -rf $(DESTDIR)$(PREFIX)/share/cplus
 
-test: $(TARGET) cplus-coroutine-test
+test: $(TARGET) cplus-coroutine-test $(UPGRADE_UNIT)
+	./$(UPGRADE_UNIT)
 	CPLUS_CO_TEST=./cplus-coroutine-test sh tests/run.sh ./$(TARGET)
+
+$(UPGRADE_UNIT): tests/upgrade_unit.c src/sha256.c src/version.c
+	$(CC) $(CFLAGS) -Isrc tests/upgrade_unit.c src/sha256.c src/version.c -o $@
 
 # --- Build sanitizer (B1) dan coroutine test harness (B5) -----------------
 # Binary sengaja dibuat di root repo supaya <exedir>/lib tetap ditemukan,
@@ -87,9 +107,15 @@ cplus-ubsan: $(SRC) .prefix
 cplus-tsan: $(SRC) .prefix
 	$(CC) $(CFLAGS) $(SAN_TSAN) $(SRC) -o $@ $(LDLIBS)
 
+cplus-asan-upgrade-unit: tests/upgrade_unit.c src/sha256.c src/version.c
+	$(CC) $(CFLAGS) -Isrc $(SAN_ASAN) tests/upgrade_unit.c src/sha256.c src/version.c -o $@
+
 # detect_leaks=0: AST modul/program memang hidup seumur proses. Kebocoran
 # selain AST diperiksa terpisah oleh target `leaks` dengan suppressions.
-asan: cplus-asan cplus-asan-coroutine-test
+asan: cplus-asan cplus-asan-coroutine-test cplus-asan-upgrade-unit
+	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+		./cplus-asan-upgrade-unit
 	ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 		CPLUS_CO_TEST=./cplus-asan-coroutine-test sh tests/run.sh ./cplus-asan
@@ -116,7 +142,8 @@ tsan: cplus-tsan-coroutine-test
 
 clean:
 	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan cplus-coroutine-test \
-		cplus-asan-coroutine-test cplus-ubsan-coroutine-test cplus-tsan-coroutine-test .prefix
+		cplus-asan-coroutine-test cplus-ubsan-coroutine-test cplus-tsan-coroutine-test \
+		$(UPGRADE_UNIT) cplus-asan-upgrade-unit .prefix
 
 FORCE:
 .PHONY: all install uninstall test asan leaks ubsan tsan clean FORCE

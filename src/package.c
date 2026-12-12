@@ -2,6 +2,7 @@
 #include "package.h"
 #include "json.h"
 #include "env.h"
+#include "sysutil.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,73 +128,6 @@ static int regular_entry_without_symlinks(const char *root, const char *entry) {
 }
 
 /* Run git without a shell, so registry data can never become shell syntax. */
-static int run_git(char *const argv[]) {
-    pid_t pid = fork();
-    if (pid < 0) return 0;
-    if (pid == 0) {
-        execvp("git", argv);
-        _exit(127);
-    }
-    int status;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return 0;
-    }
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-static void remove_tree(const char *path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return;
-    if (!S_ISDIR(st.st_mode)) {
-        unlink(path);
-        return;
-    }
-    DIR *dir = opendir(path);
-    if (!dir) return;
-    struct dirent *item;
-    while ((item = readdir(dir)) != NULL) {
-        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0) continue;
-        char child[PATH_MAX];
-        if (snprintf(child, sizeof child, "%s/%s", path, item->d_name) < (int)sizeof child)
-            remove_tree(child);
-    }
-    closedir(dir);
-    rmdir(path);
-}
-
-static int mkdir_p(const char *path) {
-    char buf[PATH_MAX];
-    size_t n = strlen(path);
-    if (n == 0 || n >= sizeof buf) return 0;
-    memcpy(buf, path, n + 1);
-    for (char *p = buf + 1; ; p++) {
-        if (*p != '/' && *p != '\0') continue;
-        char saved = *p;
-        *p = '\0';
-        if (mkdir(buf, 0700) != 0 && errno != EEXIST) return 0;
-        struct stat st;
-        if (stat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
-        *p = saved;
-        if (!saved) break;
-    }
-    return 1;
-}
-
-static int make_temp_dir(char *out, size_t cap, const char *home) {
-    const char *tmpdir = getenv("TMPDIR");
-    if (tmpdir && tmpdir[0] == '/') {
-        if (snprintf(out, cap, "%s/cplus-install-XXXXXX", tmpdir) < (int)cap &&
-            mkdtemp(out))
-            return 1;
-    }
-
-    char fallback[PATH_MAX];
-    if (snprintf(fallback, sizeof fallback, "%s/.cache/cplus/tmp", home) >= (int)sizeof fallback ||
-        !mkdir_p(fallback))
-        return 0;
-    return snprintf(out, cap, "%s/cplus-install-XXXXXX", fallback) < (int)cap &&
-           mkdtemp(out) != NULL;
-}
 
 static char *read_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -207,15 +141,6 @@ static char *read_file(const char *path) {
     buf[got] = '\0';
     fclose(f);
     return buf;
-}
-
-static int join_path(char *out, size_t cap, const char *base, const char *leaf) {
-    size_t a = strlen(base), b = strlen(leaf);
-    if (a + b + 2 > cap) return 0;
-    memcpy(out, base, a);
-    out[a] = '/';
-    memcpy(out + a + 1, leaf, b + 1);
-    return 1;
 }
 
 static Value registry_field(const char *doc, const char *name, const char *field) {
@@ -473,14 +398,14 @@ static int registry_module_lookup(const char *doc, const char *name,
 
 static int fetch_registry_index(const char *temp, char registry_dir[PATH_MAX],
                                 char index_path[PATH_MAX], char **doc) {
-    if (!join_path(registry_dir, PATH_MAX, temp, "registry") ||
-        !join_path(index_path, PATH_MAX, registry_dir, "index.json")) {
+    if (!sys_join_path(registry_dir, PATH_MAX, temp, "registry") ||
+        !sys_join_path(index_path, PATH_MAX, registry_dir, "index.json")) {
         fprintf(stderr, "cplus: temporary registry path is too long\n");
         return 0;
     }
     char *clone[] = { "git", "clone", "--quiet", "--depth", "1",
                       REGISTRY_URL, registry_dir, NULL };
-    if (!run_git(clone)) {
+    if (!sys_run(clone)) {
         fprintf(stderr, "cplus: could not fetch the C+ module registry (check git and network)\n");
         return 0;
     }
@@ -498,14 +423,14 @@ static int fetch_module_entry(const char *temp, const char *name,
     char package_dir[PATH_MAX];
     char suffix[32];
     snprintf(suffix, sizeof suffix, "package-%d", sequence);
-    if (!join_path(package_dir, sizeof package_dir, temp, suffix) ||
+    if (!sys_join_path(package_dir, sizeof package_dir, temp, suffix) ||
         snprintf(entry_path, PATH_MAX, "%s/%s", package_dir, module->entry) >= PATH_MAX) {
         fprintf(stderr, "cplus: module entry path is too long\n");
         return 0;
     }
     char *clone[] = { "git", "clone", "--quiet", "--no-checkout",
                       (char *)module->git, package_dir, NULL };
-    if (!run_git(clone)) {
+    if (!sys_run(clone)) {
         fprintf(stderr, "cplus: could not clone repository for module '%s'\n", name);
         return 0;
     }
@@ -513,7 +438,7 @@ static int fetch_module_entry(const char *temp, const char *name,
                       "origin", (char *)module->commit, NULL };
     char *checkout[] = { "git", "-C", package_dir, "checkout", "--quiet", "--detach",
                          "FETCH_HEAD", NULL };
-    if (!run_git(fetch) || !run_git(checkout)) {
+    if (!sys_run(fetch) || !sys_run(checkout)) {
         fprintf(stderr, "cplus: could not check out module '%s' at the registered commit\n", name);
         return 0;
     }
@@ -659,7 +584,7 @@ int package_install(const char *name) {
         fprintf(stderr, "cplus: module '%s' is already installed\n", name);
         return 1;
     }
-    if (!mkdir_p(module_dir)) {
+    if (!sys_mkdir_p(module_dir)) {
         fprintf(stderr, "cplus: cannot create module directory '%s': %s\n",
                 module_dir, strerror(errno));
         return 1;
@@ -674,7 +599,7 @@ int package_install(const char *name) {
     if (!installed_load(manifest_path, &installed_modules)) return 1;
 
     char temp[PATH_MAX];
-    if (!make_temp_dir(temp, sizeof temp, home)) {
+    if (!sys_make_temp_dir(temp, sizeof temp, home, "cplus-install-XXXXXX")) {
         fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
         installed_modules_free(&installed_modules);
         return 1;
@@ -705,7 +630,7 @@ int package_install(const char *name) {
         ok = 0;
     if (ok) printf("Installed %s@%s to %s\n", name, module.version, installed);
     free(doc);
-    remove_tree(temp);
+    sys_remove_tree(temp);
     installed_modules_free(&installed_modules);
     return ok ? 0 : 1;
 }
@@ -763,6 +688,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     int capacity = all ? installed.count : name_count;
     if (capacity == 0) {
         printf("No registry-installed modules are tracked.\n");
+        printf("To update the C+ interpreter, run 'cplus upgrade'.\n");
         installed_modules_free(&installed);
         return 0;
     }
@@ -837,7 +763,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     }
 
     char temp[PATH_MAX], registry_dir[PATH_MAX], index_path[PATH_MAX];
-    if (!make_temp_dir(temp, sizeof temp, home)) {
+    if (!sys_make_temp_dir(temp, sizeof temp, home, "cplus-install-XXXXXX")) {
         fprintf(stderr, "cplus: cannot create temporary directory: %s\n", strerror(errno));
         free(plans);
         installed_modules_free(&installed);
@@ -845,7 +771,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     }
     char *doc = NULL;
     if (!fetch_registry_index(temp, registry_dir, index_path, &doc)) {
-        remove_tree(temp);
+        sys_remove_tree(temp);
         free(plans);
         installed_modules_free(&installed);
         return 1;
@@ -878,7 +804,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     plan_count = active_count;
     if (plan_count == 0) {
         free(doc);
-        remove_tree(temp);
+        sys_remove_tree(temp);
         free(plans);
         installed_modules_free(&installed);
         return result;
@@ -887,7 +813,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     int confirmed = update_confirm(plans, plan_count, yes);
     if (confirmed <= 0) {
         free(doc);
-        remove_tree(temp);
+        sys_remove_tree(temp);
         free(plans);
         installed_modules_free(&installed);
         return confirmed == 0 ? result : 2;
@@ -946,7 +872,7 @@ int package_update(int name_count, char *const names[], int yes, int force) {
     }
 
     free(doc);
-    remove_tree(temp);
+    sys_remove_tree(temp);
     free(plans);
     installed_modules_free(&installed);
     return result;

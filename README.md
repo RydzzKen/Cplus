@@ -38,7 +38,9 @@ for i in range(10) {
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
 - Pesan error dengan nama file, nomor baris, dan cuplikan kode
-- Installer/update satu langkah lewat `install.sh` (build dari source)
+- **Pembaruan runtime** lewat `cplus upgrade` (binary release untuk Linux x86_64/aarch64,
+  fallback build dari source), terpisah dari `cplus update` untuk modul registry
+- Installer source satu langkah lewat `install.sh`
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
 Panduan modul `threading` ada di [docs/threading.md](docs/threading.md).
@@ -68,9 +70,9 @@ Cara lain menjalankan:
 ./cplus --help
 ```
 
-### Memasang ke sistem
+### Memasang dan memperbarui
 
-Untuk instalasi/update tanpa `git clone`, unduh script installer lalu jalankan:
+Untuk instalasi awal tanpa `git clone`, unduh script installer lalu jalankan:
 
 ```sh
 curl -fsSLo "$HOME/cplus-install.sh" https://raw.githubusercontent.com/RydzzKen/Cplus/master/install.sh
@@ -78,10 +80,28 @@ sh "$HOME/cplus-install.sh"
 ```
 
 Script memasang ke `$HOME/.local` di Linux biasa, atau `$PREFIX` di Termux, tanpa `sudo`.
-Untuk memilih lokasi lain, tambahkan `--prefix /path/tujuan`. Jalankan lagi script yang sama untuk
-membangun dan memasang versi terbaru dari branch `master`; script mengunduh source archive, jadi `git`
-tidak diperlukan. Di Termux, siapkan compiler dan alat build terlebih dahulu, misalnya
-`pkg install clang make tar curl`.
+Untuk memilih lokasi lain, tambahkan `--prefix /path/tujuan`. Tambahkan `--branch REF` atau
+`--tag v0.10.0` untuk memilih sumber selain `master`. Di Termux, siapkan compiler dan alat build
+terlebih dahulu, misalnya `pkg install clang make tar curl`.
+
+Setelah terpasang, perbarui interpreter dengan:
+
+```sh
+cplus upgrade --check   # lihat versi terbaru tanpa mengubah apa pun
+cplus upgrade           # unduh binary release dan pasang
+cplus upgrade --source  # paksa build dari source (butuh compiler)
+```
+
+`cplus upgrade` memasang binary release bila tersedia untuk platform tersebut
+(Linux x86_64/aarch64, glibc), lalu otomatis memakai build dari source untuk platform lain
+seperti Termux. Binary glibc membutuhkan `libcurl` dan `libssl` yang kompatibel; kalau tidak
+tersedia, gunakan `cplus upgrade --source`. `--check` mengembalikan `0` bila sudah terbaru, `1`
+bila ada pembaruan, dan `2` bila gagal memeriksa. `cplus update` **hanya** memperbarui modul
+registry; gunakan `cplus upgrade` untuk interpreter.
+
+Jika setelah upgrade perintah `cplus` masih menjalankan versi lama, berarti ada binary lain
+yang lebih dulu di `PATH`. Jalankan `hash -r`, lalu pastikan direktori `bin` dari lokasi
+instalasi berada di depan `PATH`.
 
 Sebaiknya tinjau `install.sh` sebelum menjalankannya. File sementara memakai `TMPDIR` jika bisa ditulis,
 dan jika tidak, memakai `$HOME/.cache/cplus/tmp`.
@@ -94,15 +114,17 @@ make install PREFIX=$HOME/.local # tanpa root
 sudo make uninstall
 ```
 
-`make install` memasang binary `cplus` dan library standar. `PREFIX` ikut dikompilasi ke binary, jadi
-`import "math"` tetap ketemu di lokasi mana pun C+ dipasang. Variabel `DESTDIR` didukung untuk
-keperluan pengemasan.
+`make install` memasang binary `cplus` dan library standar secara atomik. `PREFIX` ikut dikompilasi
+ke binary, dan library juga dicari secara relatif (`<bin>/../share/cplus/lib`), jadi
+`import "math"` tetap ketemu meskipun binary dipindahkan ke prefix lain. Variabel `DESTDIR`
+didukung untuk keperluan pengemasan.
 
 Library standar dicari berurutan di:
 
 1. `$CPLUS_HOME/lib` (untuk mengganti secara manual)
 2. `lib/` di samping binary (supaya `make` lalu jalan di folder yang sama tetap bisa)
-3. `<PREFIX>/share/cplus/lib`
+3. `<folder binary>/../share/cplus/lib` (layout `bin/` + `share/`, termasuk hasil upgrade)
+4. `<PREFIX>/share/cplus/lib`
 
 Modul proyek dicari di `modules/` di samping skrip utama, lalu modul pengguna di
 `~/.local/share/cplus/modules` (hasil `cplus install`).
@@ -944,6 +966,7 @@ make clean
 Struktur kode:
 
 ```
+VERSION        satu sumber nomor versi
 install.sh     installer/update satu langkah dari source
 src/
   token.[ch]    kosakata bahasa
@@ -960,6 +983,11 @@ src/
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
   package.[ch]  perintah CLI `cplus install` dan `cplus update`
+  upgrade.[ch]  perintah CLI `cplus upgrade` (binary release / source)
+  download.[ch] unduhan HTTP dengan libcurl atau curl/wget
+  sha256.[ch]   verifikasi checksum unduhan
+  version.[ch]  perbandingan versi
+  sysutil.[ch]  helper proses dan filesystem
   env.[ch]      nilai dan scope
   module.[ch]   pencarian dan pemuatan modul
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
