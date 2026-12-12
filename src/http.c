@@ -20,6 +20,11 @@
 #define HTTP_WORKER_MAGIC 0x43504854U
 #define HTTP_WORKER_MAX_CONFIG (70U * 1024U * 1024U)
 
+#ifndef CPLUS_VERSION
+#define CPLUS_VERSION "0.0.0"
+#endif
+#define HTTP_DEFAULT_UA "cplus-http/" CPLUS_VERSION
+
 static CP_TLS int  g_status = 0;
 static CP_TLS char g_error[256] = "";
 #ifdef HAVE_CURL
@@ -420,8 +425,8 @@ static Value do_request(int line, const char *name, const char *method,
                                    proxy ? strlen(proxy) : 0,
                                    &config.proxy_len) &&
                   http_wire_string(&wire,
-                                   user_agent ? user_agent : "cplus-http/0.9",
-                                   strlen(user_agent ? user_agent : "cplus-http/0.9"),
+                                   user_agent ? user_agent : HTTP_DEFAULT_UA,
+                                   strlen(user_agent ? user_agent : HTTP_DEFAULT_UA),
                                    &config.user_agent_len);
     for (struct curl_slist *h = hdrs; wire_ok && h; h = h->next) {
         size_t len = strlen(h->data);

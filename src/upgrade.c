@@ -59,7 +59,7 @@ static void usage(FILE *out) {
         "  --check           report the available version without installing\n"
         "  --source          build and install from source via install.sh\n"
         "  --force           reinstall even if already up to date; allow dev builds\n"
-        "  --version TAG     install a specific release tag (e.g. v0.10.0)\n"
+        "  --version TAG     install a specific release tag (e.g. v1.0)\n"
         "  --prefix PATH     install under PATH (default: the current prefix)\n"
         "  -y, --yes         do not ask for confirmation (automatic when not a terminal)\n"
         "  -h, --help        show this help\n");

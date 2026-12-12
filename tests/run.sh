@@ -205,7 +205,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$prefix" ] || exit 1
 mkdir -p "$prefix/bin"
-printf '#!/bin/sh\necho "C+ v0.9"\n' > "$prefix/bin/cplus"
+printf '#!/bin/sh\necho "C+ v1.0"\n' > "$prefix/bin/cplus"
 chmod +x "$prefix/bin/cplus"
 EOF
     if CPLUS_INSTALLER_URL="file://$fixture/install-fake.sh" \

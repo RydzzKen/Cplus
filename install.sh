@@ -15,7 +15,7 @@ By default, installs to $PREFIX on Termux and $HOME/.local elsewhere.
 
   --prefix PATH   install under PATH (default: $PREFIX on Termux, ~/.local)
   --branch REF    build a branch (default: master; or set CPLUS_REF)
-  --tag TAG       build a release tag such as v0.9 (or set CPLUS_REF with
+  --tag TAG       build a release tag such as v1.0 (or set CPLUS_REF with
                   CPLUS_REF_KIND=tag)
   -h, --help      show this help
 
