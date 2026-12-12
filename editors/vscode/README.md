@@ -10,7 +10,7 @@ Editor support for C+ (`.cp`) files.
 - Associates `.cp` files with the C+ language mode.
 - Checks syntax while editing and reports parser errors in the Problems panel.
 - Completes C+ keywords, built-ins, standard modules, and functions declared in the current file.
-- Suggests common block snippets such as `if`, `for range`, and `try/catch`.
+- Suggests common block snippets such as `if`, `for range`, `try/catch`, and `try/finally`.
 
 Syntax highlighting works by itself. Diagnostics require a C+ interpreter with `--check-stdin` in
 `PATH`. To use a custom path, set `cplus.executable` in VS Code settings, for example:

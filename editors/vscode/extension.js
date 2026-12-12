@@ -3,7 +3,7 @@ const { spawn } = require("child_process");
 
 const KEYWORDS = [
   "let", "fn", "if", "else", "while", "for", "in", "return", "import",
-  "try", "catch", "break", "continue", "and", "or", "not",
+  "try", "catch", "finally", "break", "continue", "and", "or", "not",
 ];
 
 const BUILTINS = [
@@ -17,6 +17,7 @@ const BUILTINS = [
   { name: "argc", params: [], detail: "Get the script argument count" },
   { name: "arg", params: ["index"], detail: "Get a script argument" },
   { name: "range", params: ["stop"], detail: "Range for a for loop" },
+  { name: "exit", params: ["code"], detail: "Stop the program with a status code" },
 ];
 
 const MODULES = {
@@ -64,6 +65,11 @@ const SNIPPETS = [
     label: "try catch",
     insertText: "try {\n\t$1\n} catch ${2:e} {\n\t$0\n}",
     detail: "C+ error handling",
+  },
+  {
+    label: "try finally",
+    insertText: "try {\n\t$1\n} finally {\n\t$0\n}",
+    detail: "C+ cleanup block",
   },
 ];
 

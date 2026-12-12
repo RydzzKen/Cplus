@@ -678,7 +678,8 @@ static Node *parse_statement(Parser *p) {
     }
 
     if (t->type == TOK_TRY) {
-        /* try { ... } catch nama { ... }  -> then_branch = try, else_branch = catch */
+        /* try { ... } [catch nama { ... }] [finally { ... }]
+         * then_branch = try, else_branch = catch, finally_branch = finally */
         advance(p);
         Node *n = new_node(NODE_TRY, t->line);
         skip_newlines(p);
@@ -688,25 +689,36 @@ static Node *parse_statement(Parser *p) {
         }
         n->then_branch = parse_block(p);
         skip_newlines(p);
-        if (!match(p, TOK_CATCH)) {
-            cp_report("Parse error line %d: try must be followed by catch, e.g. try { ... } catch e { ... }\n", t->line);
+        if (match(p, TOK_CATCH)) {
+            Token *var = peek(p);
+            if (var->type != TOK_IDENT) {
+                cp_report("Parse error line %d: catch requires a variable name, found %s "
+                          "(e.g. catch e { ... })\n", t->line, token_desc(var));
+                cp_abort();
+            }
+            advance(p);
+            n->name = var->start;
+            n->name_len = var->length;
+            skip_newlines(p);
+            if (!check(p, TOK_LBRACE)) {
+                cp_report("Parse error line %d: catch requires a '{ ... }' block\n", t->line);
+                cp_abort();
+            }
+            n->else_branch = parse_block(p);
+            skip_newlines(p);
+        }
+        if (match(p, TOK_FINALLY)) {
+            skip_newlines(p);
+            if (!check(p, TOK_LBRACE)) {
+                cp_report("Parse error line %d: finally requires a '{ ... }' block\n", t->line);
+                cp_abort();
+            }
+            n->finally_branch = parse_block(p);
+        } else if (!n->else_branch) {
+            cp_report("Parse error line %d: try must be followed by 'catch' or 'finally', "
+                      "e.g. try { ... } catch e { ... } or try { ... } finally { ... }\n", t->line);
             cp_abort();
         }
-        Token *var = peek(p);
-        if (var->type != TOK_IDENT) {
-            cp_report("Parse error line %d: catch requires a variable name, found %s "
-                      "(e.g. catch e { ... })\n", t->line, token_desc(var));
-            cp_abort();
-        }
-        advance(p);
-        n->name = var->start;
-        n->name_len = var->length;
-        skip_newlines(p);
-        if (!check(p, TOK_LBRACE)) {
-            cp_report("Parse error line %d: catch requires a '{ ... }' block\n", t->line);
-            cp_abort();
-        }
-        n->else_branch = parse_block(p);
         return n;
     }
 

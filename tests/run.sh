@@ -770,8 +770,58 @@ try { r(0) } catch e { print("dalam") }
 print("lanjut")' | tr '\n' ' ' | sed 's/ $//')"
 expect_eq "import gagal"     "tangkap" "$("$CPLUS" -e 'try { import "tidak_ada" } catch e { print("tangkap") }')"
 expect_err "error di catch lolos" "unknown variable 'nope'" 1 "$CPLUS" -e 'try { print(1 / 0) } catch e { print(nope) }'
-expect_err "try tanpa catch"  "must be followed by catch" 1 "$CPLUS" -e 'try { print(1) }'
+expect_err "try tanpa catch/finally"  "must be followed by 'catch' or 'finally'" 1 "$CPLUS" -e 'try { print(1) }'
 expect_err "catch tanpa nama" "catch requires a variable name" 1 "$CPLUS" -e 'try { print(1) } catch { }'
+expect_err "finally tanpa blok" "finally requires a '{ ... }' block" 1 "$CPLUS" -e 'try { print(1) } finally print(2)'
+
+echo "== try / finally"
+expect_eq "finally jalan saat sukses" "coba selesai" \
+    "$("$CPLUS" -e 'try { print("coba") } finally { print("selesai") }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "finally jalan saat error tertangkap" "tangkap selesai" \
+    "$("$CPLUS" -e 'try { print(1 / 0) } catch e { print("tangkap") } finally { print("selesai") }' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "finally jalan saat error tak tertangkap" "selesai" \
+    "$("$CPLUS" -e 'try { print(1 / 0) } finally { print("selesai") }' 2>/dev/null)"
+expect_eq "finally sebelum return" "f 1" \
+    "$("$CPLUS" -e 'fn f() { try { return 1 } finally { print("f") } } print(f())' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "finally pada break/continue" "0 f0 f1 2 f2 f3" \
+    "$("$CPLUS" -e 'for i in range(5) {
+  try {
+    if i == 1 { continue }
+    if i == 3 { break }
+    print(i)
+  } finally { print("f" + str(i)) }
+}' | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "finally jalan saat error di catch" "bersih" \
+    "$("$CPLUS" -e 'try { print(1 / 0) } catch e { print(nope) } finally { print("bersih") }' 2>/dev/null)"
+expect_eq "error di finally menimpa alur" "c" \
+    "$("$CPLUS" -e 'try { print(1 / 0) } catch e { print("c") } finally { print(nope) }' 2>/dev/null)"
+expect_err "error di catch tetap diteruskan" "unknown variable 'nope'" 1 \
+    "$CPLUS" -e 'try { print(1 / 0) } catch e { print(nope) } finally { print("bersih") }'
+expect_err "return di finally ditolak" "return inside finally" 1 \
+    "$CPLUS" -e 'fn f() { try { return 1 } finally { return 2 } } print(f())'
+expect_err "break di finally ditolak" "break/continue inside finally" 1 \
+    "$CPLUS" -e 'for i in range(2) { try { print(i) } finally { break } }'
+expect_eq "try-finally bersarang" "dalam luar luar-fin" \
+    "$("$CPLUS" -e 'try {
+  try { print(1 / 0) } finally { print("dalam") }
+} catch e { print("luar") } finally { print("luar-fin") }' | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== exit"
+expect_eq "exit() default 0" "0" "$("$CPLUS" -e 'exit()'; echo $?)"
+expect_eq "exit(3) exit code" "3" "$("$CPLUS" -e 'exit(3)'; echo $?)"
+expect_eq "exit menghentikan skrip" "a 3" \
+    "$({ "$CPLUS" -e 'print("a"); exit(3); print("b")'; echo $?; } | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "exit tidak ditangkap catch" "5" \
+    "$("$CPLUS" -e 'try { exit(5) } catch e { print("tertangkap") }'; echo $?)"
+expect_eq "exit tetap menjalankan finally" "bersih 2" \
+    "$({ "$CPLUS" -e 'try { exit(2) } finally { print("bersih") }'; echo $?; } | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "exit di REPL mengakhiri sesi" "4" \
+    "$(printf 'exit(4)\nprint("tidak")\n' | "$CPLUS" >/dev/null 2>&1; echo $?)"
+expect_err "exit kode di luar rentang" "between 0 and 255" 1 "$CPLUS" -e 'exit(256)'
+expect_err "exit kode bukan angka" "requires a number" 1 "$CPLUS" -e 'exit("2")'
+expect_err "exit argumen berlebih" "at most 1 argument" 1 "$CPLUS" -e 'exit(1, 2)'
+expect_err "error di finally menggantikan exit" "unknown variable 'nope'" 1 \
+    "$CPLUS" -e 'try { exit(3) } finally { print(nope) }'
 
 echo "== modul http"
 expect_err "http: url bukan string"  "requires url to be a string" 1 "$CPLUS" -e 'import "http"

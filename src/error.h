@@ -25,6 +25,12 @@ void cp_error_source_restore(const CPErrorSource *source);
  * - mode REPL: lompat balik ke prompt (sesi tidak mati) */
 CP_NORETURN void cp_abort(void);
 
+/* exit([code]): minta program berhenti. Sinyal ini melewati blok `finally`
+ * (yang tetap dijalankan) tetapi tidak dapat ditangkap `catch`. Saat tidak ada
+ * `try` tersisa, proses keluar dengan `code`. */
+CP_NORETURN void cp_exit_request(int code);
+int cp_exit_pending(void);
+
 /* Cetak pesan error. Di luar `try` langsung ke stderr; di dalam `try` pesan
  * ditampung dan dibaca lewat cp_last_error() oleh blok catch. */
 void cp_report(const char *fmt, ...);

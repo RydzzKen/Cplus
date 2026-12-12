@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `try` / `catch` / `finally`: `finally` always runs on success, caught or uncaught errors, and
+  `return`/`break`/`continue`. Errors inside `finally` replace the previous flow, and control-flow
+  statements that escape `finally` are rejected. `try` may use `catch`, `finally`, or both.
+- Built-in `exit([code])` stops the program with status 0–255 (default 0). It runs pending
+  `finally` blocks but cannot be caught by `try/catch`; non-daemon threads are not drained.
+- `docs/threading.md`: in-depth `threading` guide with a producer–consumer example and common
+  pitfalls.
+
+### Changed
+
+- Error messages flush pending stdout first, so preceding output and diagnostics stay in order.
+
 ## [0.9] - 2026-12-11
 
 ### Added

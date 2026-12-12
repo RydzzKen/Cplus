@@ -68,10 +68,11 @@ struct Node {
     Node **stmts;
     int stmt_count;
 
-    /* if: cond + then + else */
+    /* if: cond + then + else; try: try + catch + finally */
     Node *cond;
     Node *then_branch;
     Node *else_branch;
+    Node *finally_branch;
 
     /* call: callee + args */
     Node **args;

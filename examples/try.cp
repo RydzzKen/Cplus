@@ -29,3 +29,18 @@ for i in range(3) {
     print("i = ${i}: ${e}")
   }
 }
+
+# finally selalu jalan: saat sukses, saat error tertangkap, dan saat cleanup
+try {
+  print("mulai")
+} finally {
+  print("selesai")
+}
+
+try {
+  print(1 / 0)
+} catch e {
+  print("tetap tertangkap")
+} finally {
+  print("cleanup")
+}

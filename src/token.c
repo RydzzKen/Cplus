@@ -23,6 +23,7 @@ const char *token_type_name(TokenType type) {
         case TOK_DOT:     return "TOK_DOT";
         case TOK_TRY:     return "TOK_TRY";
         case TOK_CATCH:   return "TOK_CATCH";
+        case TOK_FINALLY: return "TOK_FINALLY";
         case TOK_BREAK:   return "TOK_BREAK";
         case TOK_CONTINUE: return "TOK_CONTINUE";
         case TOK_PLUS:    return "TOK_PLUS";

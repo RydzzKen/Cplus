@@ -13,7 +13,7 @@ Ringkasan sintaks dan fitur C+ v0.9. Untuk penjelasan lebih panjang dan contoh p
 - [Operator](#operator)
 - [Kondisi dan perulangan](#kondisi-dan-perulangan)
 - [Fungsi dan closure](#fungsi-dan-closure)
-- [Error: try/catch](#error-trycatch)
+- [Error: try, catch, dan finally](#error-try-catch-dan-finally)
 - [Fungsi bawaan](#fungsi-bawaan)
 - [Modul](#modul)
 - [Library standar](#library-standar)
@@ -251,19 +251,38 @@ print(sapa("Ayu"), sapa("Budi", "Hai"))
 - `return` tanpa nilai menghasilkan `nil`.
 - Closure mengingat variabel dari scope tempat fungsi dibuat.
 
-## Error: try/catch
+## Error: try, catch, dan finally
 
 ```cplus
 try {
   print(10 / 0)
 } catch e {
   print("Terjadi error: ${e}")
+} finally {
+  print("selesai")
 }
 ```
 
 `e` berisi pesan error sebagai string. `try/catch` menangani error saat program berjalan; parse error
 karena sintaks salah tidak dapat ditangkap. Error di dalam blok `catch` juga tidak ditangkap oleh
-`try` yang sama. Blok `try` harus diikuti `catch nama { ... }`.
+`try` yang sama.
+
+`try` harus diikuti `catch`, `finally`, atau keduanya:
+
+```cplus
+try {
+  print("coba")
+} finally {
+  print("selalu jalan")
+}
+```
+
+- `finally` selalu dijalankan: saat sukses, saat error tertangkap, saat error tidak tertangkap,
+  dan saat `return`/`break`/`continue` keluar dari blok `try` atau `catch`.
+- Error di dalam `finally` menggantikan error/alur sebelumnya.
+- `return`, `break`, atau `continue` yang lolos keluar dari `finally` adalah error.
+- `exit([code])` menghentikan program dengan kode status 0–255 (default `0`). Blok `finally`
+  tetap dijalankan, tetapi `exit` **tidak** dapat ditangkap `catch`.
 
 ## Fungsi bawaan
 
@@ -282,6 +301,7 @@ karena sintaks salah tidak dapat ditangkap. Error di dalam blok `catch` juga tid
 | `chr(n)` | Satu byte `n` (1..255) sebagai string |
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
+| `exit([code])` | Akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan, `catch` tidak menangkapnya |
 
 ## Modul
 
@@ -669,6 +689,9 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
 - Timestamp integer 32-bit hanya mencakup sampai Januari 2038.
 
 ## Threading
+
+Panduan lengkap (model eksekusi, pola producer–consumer, dan jebakan) ada di
+[threading.md](threading.md). Ringkasan cepat:
 
 ```cplus
 import "threading"

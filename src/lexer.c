@@ -130,6 +130,7 @@ Token lexer_next(Lexer *lx) {
             KW("return", TOK_RETURN);
             KW("try", TOK_TRY);
             KW("catch", TOK_CATCH);
+            KW("finally", TOK_FINALLY);
             KW("break", TOK_BREAK);
             KW("continue", TOK_CONTINUE);
             KW("and", TOK_AND);

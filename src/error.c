@@ -31,6 +31,10 @@ static CP_TLS int  g_msg_len = 0;
 static CP_TLS char g_source_path[4096];
 static CP_TLS const char *g_source_text = NULL;
 
+/* exit() sedang berjalan: unwinding lewat try/finally, lalu proses keluar. */
+static CP_TLS int g_exit_pending = 0;
+static CP_TLS int g_exit_code = 0;
+
 static void message_append(const char *text) {
     size_t n = strlen(text);
     if (g_msg_len + (int)n >= (int)sizeof g_msg)
@@ -88,6 +92,8 @@ void cp_error_capture_unhandled(int on) {
 void cp_report(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
+    fflush(stdout);                  /* pesan error muncul setelah output sebelumnya */
+    g_exit_pending = 0;              /* error baru menggantikan exit yang sedang berjalan */
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
@@ -180,6 +186,18 @@ void cp_abort(void) {
     }
     fflush(stdout);
     cp_cleanup_unwind(0);
+    if (g_exit_pending) {            /* exit([code]): akhiri proses */
+        fflush(stderr);
+        exit(g_exit_code);
+    }
     if (g_armed) longjmp(g_jmp, 1);
     exit(1);
+}
+
+int cp_exit_pending(void) { return g_exit_pending; }
+
+void cp_exit_request(int code) {
+    g_exit_pending = 1;
+    g_exit_code = code;
+    cp_abort();
 }

@@ -30,6 +30,8 @@ for i in range(10) {
 - Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
+- `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
+  `exit([code])` untuk berhenti dengan kode status
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, dan `switch_interval`
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
@@ -39,6 +41,7 @@ for i in range(10) {
 - Installer/update satu langkah lewat `install.sh` (build dari source)
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
+Panduan modul `threading` ada di [docs/threading.md](docs/threading.md).
 Extension VS Code di [`editors/vscode/`](editors/vscode/README.md) menyediakan syntax highlighting,
 diagnostik sintaks, dan autocomplete.
 
@@ -273,7 +276,7 @@ hasil secara sinkron agar kode lama kompatibel; operasi blocking-nya dikerjakan
 worker sehingga coroutine lain dapat berjalan saat pemanggil menunggu.
 Contoh yang bisa langsung dijalankan: [`examples/async.cp`](examples/async.cp).
 
-### try / catch
+### try / catch / finally
 
 ```
 try {
@@ -282,6 +285,8 @@ try {
   print(10 / 0)
 } catch e {
   print("gagal: ${e}")     # e = pesan error (string), mis. "Error line 4: division by zero"
+} finally {
+  print("selesai")         # selalu jalan
 }
 ```
 
@@ -289,8 +294,27 @@ Error saat program jalan (bagi nol, variabel tidak ada, argumen salah, `http` ga
 rekursi terlalu dalam) menghentikan blok `try` dan menjalankan blok `catch`. `return`, `break`, dan `continue`
 di dalam `try` bekerja seperti biasa, `try` boleh bersarang, dan variabel `catch` hanya hidup di blok `catch`.
 Error di dalam blok `catch` tidak ditangkap oleh `try` yang sama. Parse error pada skrip utama (salah tulis kode)
-tidak bisa ditangkap. `try` dan `catch` sekarang kata kunci, jadi tidak bisa jadi nama variabel. `catch` wajib diikuti nama variabel dan `}` penutup `try` harus satu baris dengan `catch`
-(`} catch e {`), sama seperti `else`.
+tidak bisa ditangkap. `try`, `catch`, dan `finally` adalah kata kunci, jadi tidak bisa jadi nama variabel.
+`catch` wajib diikuti nama variabel.
+
+`try` harus diikuti `catch`, `finally`, atau keduanya. `finally` boleh dipakai tanpa `catch`:
+
+```
+try {
+  print("coba")
+} finally {
+  print("selalu jalan")
+}
+```
+
+`finally` selalu dijalankan, termasuk saat blok `try` sukses, error tertangkap, error tidak tertangkap,
+dan saat `return`/`break`/`continue` keluar dari blok `try` atau `catch`. Error di dalam `finally`
+menggantikan error/alur sebelumnya. `return`, `break`, atau `continue` yang lolos keluar dari `finally`
+adalah error.
+
+`exit([code])` menghentikan program dengan kode status 0–255 (default `0`). Blok `finally` yang aktif
+tetap dijalankan, tetapi `exit` tidak dapat ditangkap `catch`. Karena proses berhenti segera, thread
+non-daemon tidak ditunggu; hentikan thread secara eksplisit bila perlu cleanup.
 
 Untuk error yang tidak ditangkap `try/catch`, interpreter menampilkan nama file, nomor baris, dan cuplikan
 baris sumber. Pesan parse error juga menyebut apa yang ditemukan (mis. `found end of file`) dan, untuk
@@ -436,6 +460,7 @@ if argc() < 1 {
 | `spawn(fn, ...)` | jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
 | `argc()` | jumlah argumen skrip |
 | `arg(i)` | argumen ke-`i` (string) atau `nil` |
+| `exit([code])` | akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan |
 
 ## Library standar
 
@@ -772,7 +797,7 @@ Untuk web server siap pakai (routing, query, JSON, header), pasang modul externa
 registry (`cplus install harbor`); dokumentasinya ada di
 [`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
 
-**`threading`** (bawaan, ditulis dalam C). Thread sebagai objek, primitif sinkronisasi, timer, dan storage per-thread untuk model coroutine C+:
+**`threading`** (bawaan, ditulis dalam C). Thread sebagai objek, primitif sinkronisasi, timer, dan storage per-thread untuk model coroutine C+. Panduan mendalam ada di [`docs/threading.md`](docs/threading.md).
 
 ```cplus
 import "threading"
@@ -906,7 +931,7 @@ time.sleep(1)
 
 `./cplus` tanpa argumen membuka REPL. Blok `{ ... }` atau string multi-baris yang belum ditutup
 dilanjutkan di baris berikutnya, ekspresi polos langsung menampilkan hasilnya, dan error tidak menutup
-sesi. Keluar dengan `exit` atau Ctrl+D.
+sesi. Di REPL, ketik `exit`/`quit` atau Ctrl+D untuk keluar. Di skrip, panggil `exit([code])`.
 
 ## Pengembangan
 
@@ -940,7 +965,7 @@ src/
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
   main.c        CLI dan REPL
 lib/            library standar (ditulis dalam C+)
-docs/           cheat sheet bahasa dan fitur
+docs/           cheat sheet dan panduan (termasuk threading)
 examples/       contoh program
 tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 ```

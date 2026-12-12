@@ -39,6 +39,7 @@ static Value builtin_push(Node *call, Env *env);
 static Value builtin_keys(Node *call, Env *env);
 static Value builtin_chr(Node *call, Env *env);
 static Value builtin_spawn(Node *call, Env *env);
+static Value builtin_exit(Node *call, Env *env);
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -526,6 +527,36 @@ static Value builtin_arg(Node *call, Env *env) {
     return value_string(g_argv[i], (int)strlen(g_argv[i]));
 }
 
+/* exit([code]) -> akhiri program. Kode status default 0 (rentang 0..255).
+ * Berjalan melewati finally tetapi tidak dapat ditangkap catch. */
+static Value builtin_exit(Node *call, Env *env) {
+    int code = 0;
+    if (call->arg_count > 1) {
+        cp_report("Error line %d: exit() takes at most 1 argument (status code)\n",
+                  call->line);
+        cp_abort();
+    }
+    if (call->arg_count == 1) {
+        Value v = eval_expr(call->args[0], env);
+        if (v.type != VAL_NUMBER) {
+            const char *got = value_type_name(v);
+            value_free(v);
+            cp_report("Error line %d: exit() requires a number status code, got %s\n",
+                      call->line, got);
+            cp_abort();
+        }
+        code = v.ival;
+        value_free(v);
+        if (code < 0 || code > 255) {
+            cp_report("Error line %d: exit() status code must be between 0 and 255\n",
+                      call->line);
+            cp_abort();
+        }
+    }
+    cp_exit_request(code);
+    return value_nil();              /* unreachable */
+}
+
 /* substr(s, start, count) -> potongan string (indeks mulai dari 0) */
 static Value builtin_substr(Node *call, Env *env) {
     need_args(call, "substr", 3);
@@ -745,6 +776,7 @@ static Value eval_call(Node *n, Env *env) {
         if (name_is(id, "keys")) return builtin_keys(n, env);
         if (name_is(id, "chr")) return builtin_chr(n, env);
         if (name_is(id, "spawn")) return builtin_spawn(n, env);
+        if (name_is(id, "exit")) return builtin_exit(n, env);
     }
 
     Value f;
@@ -904,29 +936,86 @@ static int eval_block(Node *block, Env *env) {
     return sig;
 }
 
-/* try { ... } catch nama { ... }
+/* Jalankan blok finally. Blok ini tidak dilindungi try-entry miliknya sendiri,
+ * jadi error/exit di dalamnya diteruskan langsung ke luar (menggantikan alur
+ * sebelumnya). return/break/continue yang lolos keluar dari finally ditolak. */
+static void run_finally(Node *n, Env *env) {
+    int sig = eval_block(n->finally_branch, env);
+    if (sig == SIG_NONE) return;
+    cp_report("Error line %d: %s inside finally is not allowed\n",
+              n->finally_branch->line, sig == SIG_RETURN ? "return" : "break/continue");
+    cp_abort();
+}
+
+/* try { ... } [catch nama { ... }] [finally { ... }]
  * Sengaja fungsi tersendiri (bukan di dalam eval_stmt): jmp_buf dan ModMark besar,
  * dan eval_stmt dipanggil rekursif, jadi frame-nya harus tetap kecil. */
 static CP_NOINLINE int eval_try(Node *n, Env *env) {
-    /* error di blok try -> cp_abort() melompat ke sini, lalu blok catch jalan */
     jmp_buf jb;
+    jmp_buf catch_jb;
     ModMark mark;
     int saved_depth = g_depth;
+    char pending[1024];
+    pending[0] = '\0';
     module_mark(&mark);
     cp_try_push(&jb);
     if (setjmp(jb) == 0) {
         int sig = eval_block(n->then_branch, env);
         cp_try_pop();
+        if (n->finally_branch) run_finally(n, env);
         return sig;
     }
+
+    /* blok try gagal: exit tidak ditangkap, error normal masuk catch */
     g_depth = saved_depth;
     module_rollback(&mark);
-    const char *msg = cp_last_error();
-    Env *scope = eval_scope_new(env);
-    env_define(scope, n->name, n->name_len, value_string(msg, (int)strlen(msg)));
-    int sig = eval_block(n->else_branch, scope);
-    eval_scope_release(scope);
-    return sig;
+
+    if (cp_exit_pending()) {
+        if (n->finally_branch) run_finally(n, env);
+        cp_abort();                  /* teruskan exit ke luar */
+    }
+
+    snprintf(pending, sizeof pending, "%s", cp_last_error());
+
+    if (n->else_branch) {
+        if (!n->finally_branch) {
+            /* perilaku lama: error di blok catch langsung diteruskan */
+            Env *scope = eval_scope_new(env);
+            env_define(scope, n->name, n->name_len,
+                       value_string(pending, (int)strlen(pending)));
+            int sig = eval_block(n->else_branch, scope);
+            eval_scope_release(scope);
+            return sig;
+        }
+        /* ada finally: error di blok catch pun harus menjalankan finally */
+        cp_try_push(&catch_jb);
+        if (setjmp(catch_jb) == 0) {
+            Env *scope = eval_scope_new(env);
+            env_define(scope, n->name, n->name_len,
+                       value_string(pending, (int)strlen(pending)));
+            int sig = eval_block(n->else_branch, scope);
+            eval_scope_release(scope);
+            cp_try_pop();
+            run_finally(n, env);
+            return sig;
+        }
+        g_depth = saved_depth;
+        module_rollback(&mark);
+        if (cp_exit_pending()) {
+            run_finally(n, env);
+            cp_abort();
+        }
+        snprintf(pending, sizeof pending, "%s", cp_last_error());
+        run_finally(n, env);
+        cp_report("%s", pending);
+        cp_abort();
+    }
+
+    /* tidak ada catch: jalankan finally lalu teruskan error asli */
+    if (n->finally_branch) run_finally(n, env);
+    cp_report("%s", pending);
+    cp_abort();
+    return SIG_NONE;                 /* unreachable */
 }
 
 static int eval_stmt(Node *n, Env *env) {
