@@ -61,11 +61,17 @@ cplus upgrade --check   # 0 = terbaru, 1 = ada update, 2 = gagal cek
 cplus upgrade           # binary release (Linux x86_64/aarch64)
 cplus upgrade --yes     # lewati konfirmasi (otomatis saat bukan terminal)
 cplus upgrade --source  # paksa build dari source
+cplus upgrade --quiet   # hanya baris hasil akhir
+cplus upgrade --no-color  # matikan warna ANSI
 ```
 
 `cplus upgrade` memperbarui interpreter; `cplus update` hanya memperbarui modul registry.
 Jika sudah terbaru, tidak ada yang dipasang (`--force` memasang ulang). Jalur binary release
-tidak menjalankan `make`; hanya `--source`/fallback yang memakai `install.sh` + `make install`.
+tidak menjalankan `make`; `--source`/fallback mengunduh arsip source lalu membangunnya dengan
+`make` dan memasang binary/library secara atomik. Progres ditampilkan per langkah, dengan
+durasi build dan path log; build yang gagal menampilkan ringkasan error. Warna mengikuti
+terminal (bisa dipaksa dengan `--color=always|never` atau `--no-color`), dan `--quiet` hanya
+mencetak baris hasil akhir.
 Dari source checkout, pemasangan manual juga bisa dilakukan dengan
 `make install PREFIX="$HOME/.local"`.
 

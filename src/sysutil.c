@@ -51,6 +51,30 @@ int sys_run_quiet(char *const argv[]) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+int sys_run_log(char *const argv[], const char *log, int append) {
+    int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+    int fd = open(log, flags, 0644);
+    if (fd < 0) return 0;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fd);
+        return 0;
+    }
+    if (pid == 0) {
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(fd);
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 0;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 int sys_run_capture(char *const argv[], char *out, size_t cap) {
     if (cap == 0) return 0;
     out[0] = '\0';
@@ -165,6 +189,11 @@ void sys_remove_tree(const char *path) {
 int sys_is_dir(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+int sys_is_dir_nosymlink(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 int sys_is_regular(const char *path) {

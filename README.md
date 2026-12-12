@@ -93,9 +93,27 @@ cplus upgrade --source  # paksa build dari source (butuh compiler)
 ```
 
 Jalur binary release tidak menjalankan `make`: C+ mengunduh arsip rilis, memverifikasi
-checksum, lalu memasang binary dan library secara atomik. Hanya `--source` (atau fallback
-otomatis untuk Termux/musl) yang menjalankan `install.sh` dan `make install` di direktori
-sementara.
+checksum, lalu memasang binary dan library secara atomik. `--source` (atau fallback otomatis
+untuk Termux/musl) mengunduh arsip source, membangunnya dengan `make`, lalu memasang binary
+dan library secara atomik.
+
+```text
+[1/4] Checking for prebuilt binary... not available for this platform
+[2/4] Downloading source (branch: master)... done (1.2 MB)
+[3/4] Building with gcc... done in 3.4s (log: /tmp/cplus-build.log)
+[4/4] Installing binary and library... done
+
+OK C+ upgraded: 0.9 -> 1.0
+  Binary  : /home/user/.local/bin/cplus
+  Library : /home/user/.local/share/cplus/lib
+  Build   : source (log: /tmp/cplus-build.log)
+```
+
+Warna ANSI aktif otomatis di terminal. Gunakan `--color=always|never` atau `--no-color`
+untuk memaksa, dan `--quiet` untuk hanya menampilkan baris hasil akhir. Saat build gagal,
+ringkasan error beserta path log lengkap ikut ditampilkan. Di Termux, log build memakai
+`$TMPDIR` atau `$PREFIX/tmp`; jika keduanya tidak bisa ditulis, C+ memakai
+`$HOME/.cache/cplus/cplus-build.log`.
 
 `cplus upgrade` menampilkan konfirmasi sebelum memasang bila dijalankan di terminal.
 Gunakan `-y`/`--yes` untuk melewatinya; saat bukan terminal (skrip/CI) konfirmasi dilewati

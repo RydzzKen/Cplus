@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `cplus upgrade` now reports four progress steps with build/install durations and a log path,
+  summarizes compiler errors when a source build fails, and prints a compact success summary
+  (`✓ C+ upgraded: 0.9 → 1.0`). Output falls back to ASCII when colors are disabled.
+- `cplus upgrade --quiet` prints only the final result line. `--color=auto|always|never` and
+  `--no-color` control ANSI output; colors also honor `NO_COLOR` and `TERM=dumb`.
+- `cplus upgrade --check` prints `✓ C+ is up to date (VERSION)` or
+  `! Update available: OLD → NEW` and keeps exit codes 0/1/2.
+
+### Changed
+
+- Source upgrades download the source archive, build it with `make`, and install the binary and
+  libraries atomically instead of delegating to `install.sh`, so progress, timing, and build
+  errors can be reported per step.
+- Build logs use `$TMPDIR`, `$PREFIX/tmp` on Termux, or `$HOME/.cache/cplus` instead of assuming
+  that `/tmp` is writable.
+
 ## [1.0] - 2026-12-12
 
 ### Added

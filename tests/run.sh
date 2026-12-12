@@ -110,11 +110,12 @@ if [ -n "$upgrade_platform" ] && command -v sha256sum >/dev/null 2>&1 && command
     (cd "$fixture" && sha256sum "$upgrade_asset" > SHA256SUMS)
     upgrade_base="file://$fixture"
 
-    expect_eq "upgrade --check terbaru" "C+ $(cat VERSION) is up to date." \
-        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check | tail -1)"
+    expect_eq "upgrade --check terbaru" "OK C+ is up to date ($(cat VERSION))" \
+        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check)"
     printf '9.9.9\n' > "$fixture/VERSION"
-    expect_eq "upgrade --check ada update" "Update available: run 'cplus upgrade'." \
-        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check | tail -1)"
+    expect_eq "upgrade --check ada update" "! Update available: $(cat VERSION) -> 9.9.9
+    Run 'cplus upgrade' to install." \
+        "$(CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check)"
     CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check >/dev/null 2>&1
     if [ $? -eq 1 ]; then ok "upgrade --check exit 1 saat ada update"
     else bad "upgrade --check exit 1 saat ada update" "exit bukan 1"; fi
@@ -194,25 +195,71 @@ EOF
         echo "  skip  upgrade menolak tar traversal (tar tanpa --transform)"
     fi
 
-    cat > "$fixture/install-fake.sh" <<'EOF'
-#!/bin/sh
-prefix=
-while [ "$#" -gt 0 ]; do
-    case $1 in
-        --prefix) shift; prefix=$1 ;;
-    esac
-    shift
-done
-[ -n "$prefix" ] || exit 1
-mkdir -p "$prefix/bin"
-printf '#!/bin/sh\necho "C+ v1.0"\n' > "$prefix/bin/cplus"
-chmod +x "$prefix/bin/cplus"
+    srcfix=$upgrade_tmp/srcfix
+    mkdir -p "$srcfix/pkg/lib"
+    printf 'let answer = 42\n' > "$srcfix/pkg/lib/test.cp"
+    cat > "$srcfix/pkg/Makefile" <<'EOF'
+PREFIX ?= /usr/local
+all: cplus
+cplus:
+	printf '#!/bin/sh\necho "C+ v9.9.9"\n' > cplus
+	chmod +x cplus
 EOF
-    if CPLUS_INSTALLER_URL="file://$fixture/install-fake.sh" \
-        "$CPLUS" upgrade --yes --source --prefix "$upgrade_tmp/source-prefix" >/dev/null 2>&1; then
-        ok "upgrade --source memakai installer"
+    tar -czf "$srcfix/source.tar.gz" -C "$srcfix" pkg
+    if CPLUS_ARCHIVE_URL="file://$srcfix/source.tar.gz" \
+        "$CPLUS" upgrade --yes --source --prefix "$upgrade_tmp/source-prefix" \
+        > "$upgrade_tmp/source.out" 2>&1; then
+        ok "upgrade --source membangun dari source"
     else
-        bad "upgrade --source memakai installer" "exit bukan 0"
+        bad "upgrade --source membangun dari source" "exit bukan 0"
+    fi
+    expect_eq "upgrade --source memasang binary" "C+ v9.9.9" \
+        "$("$upgrade_tmp/source-prefix/bin/cplus" --version)"
+    if [ -f "$upgrade_tmp/source-prefix/share/cplus/lib/test.cp" ]; then
+        ok "upgrade --source memasang library"
+    else
+        bad "upgrade --source memasang library" "test.cp tidak ada"
+    fi
+    expect_eq "upgrade --source menampilkan langkah" "1" \
+        "$(grep -c '^\[1/4\] Checking for prebuilt binary... skipped' "$upgrade_tmp/source.out")"
+
+    termux_prefix=$upgrade_tmp/termux/com.termux/files/usr
+    mkdir -p "$termux_prefix/tmp"
+    if TMPDIR=/proc PREFIX="$termux_prefix" \
+        CPLUS_ARCHIVE_URL="file://$srcfix/source.tar.gz" \
+        "$CPLUS" upgrade --yes --source --prefix "$upgrade_tmp/termux-prefix" \
+        > "$upgrade_tmp/termux.out" 2>&1; then
+        ok "upgrade --source memakai \$PREFIX/tmp di Termux"
+    else
+        bad "upgrade --source memakai \$PREFIX/tmp di Termux" "exit bukan 0"
+    fi
+    case "$(cat "$upgrade_tmp/termux.out")" in
+        *"log: $termux_prefix/tmp/cplus-build.log"*)
+            ok "upgrade menaruh log build di \$PREFIX/tmp" ;;
+        *) bad "upgrade menaruh log build di \$PREFIX/tmp" \
+               "$(grep 'Build' "$upgrade_tmp/termux.out")" ;;
+    esac
+
+    CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --yes --quiet \
+        --prefix "$upgrade_tmp/quiet-prefix" > "$upgrade_tmp/quiet.out" 2>&1
+    expect_eq "upgrade --quiet hanya hasil akhir" "1" \
+        "$(wc -l < "$upgrade_tmp/quiet.out" | tr -d ' ')"
+    case "$(cat "$upgrade_tmp/quiet.out")" in
+        "OK C+ upgraded: "*) ok "upgrade --quiet menampilkan hasil" ;;
+        *) bad "upgrade --quiet menampilkan hasil" "$(cat "$upgrade_tmp/quiet.out")" ;;
+    esac
+
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check \
+        --color=always 2>/dev/null | grep -qF "$(printf '\033[33m')"; then
+        ok "upgrade --color=always memakai ANSI"
+    else
+        bad "upgrade --color=always memakai ANSI" "tidak ada kode warna"
+    fi
+    if CPLUS_UPGRADE_BASE_URL="$upgrade_base" "$CPLUS" upgrade --check \
+        --color=always --no-color 2>/dev/null | grep -qF "$(printf '\033[')"; then
+        bad "upgrade --no-color mematikan ANSI" "masih ada kode warna"
+    else
+        ok "upgrade --no-color mematikan ANSI"
     fi
 else
     echo "  skip  upgrade binary (platform atau sha256sum tidak tersedia)"

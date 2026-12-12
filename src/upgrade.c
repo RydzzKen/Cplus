@@ -7,12 +7,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -31,14 +33,169 @@
 #define RELEASE_LATEST "https://github.com/" REPO_SLUG "/releases/latest/download"
 #define RELEASE_BASE "https://github.com/" REPO_SLUG "/releases/download/"
 #define RAW_MASTER "https://raw.githubusercontent.com/" REPO_SLUG "/master"
-#define INSTALLER_URL RAW_MASTER "/install.sh"
 #define SUMS_NAME "SHA256SUMS"
+
+/* --- Tampilan terminal ---------------------------------------------------
+ * Warna hanya dipakai bila stdout adalah terminal, NO_COLOR tidak diisi, dan
+ * TERM bukan "dumb". Mode polos memakai penanda ASCII agar aman di pipe,
+ * CI, dan terminal lama. */
+
+typedef enum {
+    COLOR_AUTO = 0,
+    COLOR_ALWAYS,
+    COLOR_NEVER
+} ColorMode;
+
+#define ANSI_RESET  "\033[0m"
+#define ANSI_GREEN  "\033[32m"
+#define ANSI_RED    "\033[31m"
+#define ANSI_YELLOW "\033[33m"
+#define ANSI_CYAN   "\033[36m"
+#define ANSI_DIM    "\033[2m"
+
+static int ui_color = 0;
+static int ui_quiet = 0;
+static int ui_step = 0;
+
+static void trim(char *s);
+
+static int want_color(ColorMode mode) {
+    if (mode == COLOR_ALWAYS) return 1;
+    if (mode == COLOR_NEVER) return 0;
+    const char *no_color = getenv("NO_COLOR");
+    if (no_color && *no_color) return 0;
+    const char *term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0) return 0;
+    return isatty(STDOUT_FILENO);
+}
+
+static const char *ansi(const char *code) {
+    return ui_color ? code : "";
+}
+
+/* ✓/✗/→ menjadi OK/ERR/-> saat warna dimatikan. */
+static const char *mark_ok(void) {
+    return ui_color ? "\xE2\x9C\x93" : "OK";
+}
+
+static const char *mark_err(void) {
+    return ui_color ? "\xE2\x9C\x97" : "ERR";
+}
+
+static const char *mark_arrow(void) {
+    return ui_color ? "\xE2\x86\x92" : "->";
+}
+
+static void ui_step_begin(int total, const char *fmt, ...) {
+    ui_step++;
+    if (ui_quiet) return;
+    printf("[%d/%d] ", ui_step, total);
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    printf("... ");
+    fflush(stdout);
+}
+
+static void ui_step_done(const char *note) {
+    if (ui_quiet) return;
+    printf("%sdone%s", ansi(ANSI_GREEN), ansi(ANSI_RESET));
+    if (note && *note)
+        printf(" %s%s%s", ansi(ANSI_DIM), note, ansi(ANSI_RESET));
+    putchar('\n');
+    fflush(stdout);
+}
+
+static void ui_step_note(const char *text) {
+    if (ui_quiet) return;
+    printf("%s%s%s\n", ansi(ANSI_DIM), text, ansi(ANSI_RESET));
+    fflush(stdout);
+}
+
+static void ui_step_failed(void) {
+    if (ui_quiet) return;
+    printf("%sFAILED%s\n", ansi(ANSI_RED), ansi(ANSI_RESET));
+    fflush(stdout);
+}
+
+static void ui_up_to_date(const char *version) {
+    printf("%s%s%s C+ is up to date (%s%s%s)\n",
+           ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET),
+           ansi(ANSI_CYAN), version, ansi(ANSI_RESET));
+}
+
+static void ui_update_available(const char *current, const char *remote) {
+    printf("%s!%s Update available: %s%s %s %s%s\n",
+           ansi(ANSI_YELLOW), ansi(ANSI_RESET),
+           ansi(ANSI_CYAN), current, mark_arrow(), remote, ansi(ANSI_RESET));
+    if (!ui_quiet)
+        printf("    Run %s'cplus upgrade'%s to install.\n",
+               ansi(ANSI_DIM), ansi(ANSI_RESET));
+}
+
+static void ui_already_current(const char *version) {
+    printf("%s%s%s C+ %s is already up to date.\n",
+           ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET), version);
+}
+
+static void ui_newer(const char *current, const char *remote) {
+    printf("%s%s%s C+ %s is newer than the available release %s; nothing to do.\n",
+           ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET), current, remote);
+}
+
+static void ui_upgraded(const char *from, const char *to, const char *binary,
+                        const char *libdir, const char *build) {
+    if (!ui_quiet) putchar('\n');
+    printf("%s%s%s C+ upgraded: %s%s %s %s%s\n",
+           ansi(ANSI_GREEN), mark_ok(), ansi(ANSI_RESET),
+           ansi(ANSI_CYAN), from, mark_arrow(), to, ansi(ANSI_RESET));
+    if (ui_quiet) return;
+    printf("  Binary  : %s%s%s\n", ansi(ANSI_CYAN), binary, ansi(ANSI_RESET));
+    printf("  Library : %s%s%s\n", ansi(ANSI_CYAN), libdir, ansi(ANSI_RESET));
+    printf("  Build   : %s%s%s\n", ansi(ANSI_DIM), build, ansi(ANSI_RESET));
+}
+
+static void ui_error(const char *fmt, ...) {
+    fprintf(stderr, "%s%s%s ", ansi(ANSI_RED), mark_err(), ansi(ANSI_RESET));
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+static double now_seconds(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void format_size(long long bytes, char *out, size_t cap) {
+    if (bytes >= 1024LL * 1024LL)
+        snprintf(out, cap, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    else if (bytes >= 1024LL)
+        snprintf(out, cap, "%.0f KB", (double)bytes / 1024.0);
+    else
+        snprintf(out, cap, "%lld B", bytes);
+}
+
+static void clean_version(char *version) {
+    trim(version);
+    if (strncmp(version, "C+ v", 4) == 0)
+        memmove(version, version + 4, strlen(version + 4) + 1);
+    else if (strncmp(version, "C+ ", 3) == 0)
+        memmove(version, version + 3, strlen(version + 3) + 1);
+    trim(version);
+}
 
 typedef struct {
     int check_only;
     int source;
     int force;
     int yes;
+    int quiet;
+    int color;
     const char *version;
     const char *prefix;
 } Options;
@@ -57,11 +214,14 @@ static void usage(FILE *out) {
         "\n"
         "Options:\n"
         "  --check           report the available version without installing\n"
-        "  --source          build and install from source via install.sh\n"
+        "  --source          build and install from source (needs make and a C compiler)\n"
         "  --force           reinstall even if already up to date; allow dev builds\n"
         "  --version TAG     install a specific release tag (e.g. v1.0)\n"
         "  --prefix PATH     install under PATH (default: the current prefix)\n"
         "  -y, --yes         do not ask for confirmation (automatic when not a terminal)\n"
+        "  -q, --quiet       only print the final result line\n"
+        "  --color=WHEN      colorize output: auto (default), always, or never\n"
+        "  --no-color        same as --color=never\n"
         "  -h, --help        show this help\n");
 }
 
@@ -453,16 +613,21 @@ static int find_on_path(const char *name, char *out, size_t cap) {
 }
 
 static void report_path(const char *installed) {
+    if (ui_quiet) return;
     char found[PATH_MAX];
     if (find_on_path("cplus", found, sizeof found)) {
         if (!same_file(found, installed))
-            printf("Warning: 'cplus' in PATH is %s, not %s.\n"
-                   "         Run 'hash -r' and put the install directory first in PATH.\n",
-                   found, installed);
+            printf("%s!%s Warning: 'cplus' in PATH is %s%s%s, not %s%s%s.\n"
+                   "  Run 'hash -r' and put the install directory first in PATH.\n",
+                   ansi(ANSI_YELLOW), ansi(ANSI_RESET),
+                   ansi(ANSI_CYAN), found, ansi(ANSI_RESET),
+                   ansi(ANSI_CYAN), installed, ansi(ANSI_RESET));
     } else {
         char dir[PATH_MAX];
         path_dir(installed, dir, sizeof dir);
-        printf("Add this to your shell config: export PATH=\"%s:$PATH\"\n", dir);
+        printf("%s!%s Add this to your shell config: export PATH=\"%s%s%s:$PATH\"\n",
+               ansi(ANSI_YELLOW), ansi(ANSI_RESET),
+               ansi(ANSI_CYAN), dir, ansi(ANSI_RESET));
     }
 }
 
@@ -507,6 +672,32 @@ static int parse_options(int argc, char **argv, Options *opt) {
             opt->force = 1;
         } else if (!strcmp(a, "-y") || !strcmp(a, "--yes")) {
             opt->yes = 1;
+        } else if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) {
+            opt->quiet = 1;
+        } else if (!strcmp(a, "--no-color")) {
+            opt->color = COLOR_NEVER;
+        } else if (!strcmp(a, "--color")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "cplus: --color requires auto, always, or never\n");
+                return 2;
+            }
+            const char *when = argv[++i];
+            if (!strcmp(when, "auto")) opt->color = COLOR_AUTO;
+            else if (!strcmp(when, "always")) opt->color = COLOR_ALWAYS;
+            else if (!strcmp(when, "never")) opt->color = COLOR_NEVER;
+            else {
+                fprintf(stderr, "cplus: invalid --color value '%s'\n", when);
+                return 2;
+            }
+        } else if (!strncmp(a, "--color=", 8)) {
+            const char *when = a + 8;
+            if (!strcmp(when, "auto")) opt->color = COLOR_AUTO;
+            else if (!strcmp(when, "always")) opt->color = COLOR_ALWAYS;
+            else if (!strcmp(when, "never")) opt->color = COLOR_NEVER;
+            else {
+                fprintf(stderr, "cplus: invalid --color value '%s'\n", when);
+                return 2;
+            }
         } else if (!strcmp(a, "--version")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "cplus: --version requires a tag\n");
@@ -527,52 +718,290 @@ static int parse_options(int argc, char **argv, Options *opt) {
     return 0;
 }
 
-static int install_from_source(const char *prefix, const char *tag,
-                               const char *tmp) {
-    const char *installer = getenv("CPLUS_INSTALLER_URL");
-    if (!installer || !*installer) installer = INSTALLER_URL;
+static int dir_writable(const char *path) {
+    return sys_is_dir(path) && access(path, W_OK) == 0;
+}
 
-    char script[PATH_MAX];
-    char url[PATH_MAX * 2];
-    if (!sys_join_path(script, sizeof script, tmp, "install.sh") ||
-        snprintf(url, sizeof url, "%s", installer) >= (int)sizeof url) {
-        fprintf(stderr, "cplus: installer path is too long\n");
-        return 1;
+static void build_log_path(char *out, size_t cap, const char *home) {
+    const char *tmp = getenv("TMPDIR");
+    if (tmp && tmp[0] == '/' && dir_writable(tmp)) {
+        snprintf(out, cap, "%s/cplus-build.log", tmp);
+        return;
     }
+
+    /* Termux tidak punya /tmp yang bisa ditulis; $PREFIX/tmp adalah lokasi
+     * standarnya bila TMPDIR tidak diwariskan ke proses ini. */
+    const char *prefix = getenv("PREFIX");
+    if (prefix && strstr(prefix, "com.termux")) {
+        char termux_tmp[PATH_MAX];
+        if (snprintf(termux_tmp, sizeof termux_tmp, "%s/tmp", prefix) <
+                (int)sizeof termux_tmp &&
+            dir_writable(termux_tmp)) {
+            snprintf(out, cap, "%s/cplus-build.log", termux_tmp);
+            return;
+        }
+    }
+
+    if (dir_writable("/tmp")) {
+        snprintf(out, cap, "/tmp/cplus-build.log");
+        return;
+    }
+
+    char cache[PATH_MAX];
+    if (snprintf(cache, sizeof cache, "%s/.cache/cplus", home) <
+            (int)sizeof cache &&
+        sys_mkdir_p(cache)) {
+        snprintf(out, cap, "%s/cplus-build.log", cache);
+        return;
+    }
+    snprintf(out, cap, "%s/cplus-build.log", home);
+}
+
+static long long file_size(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? (long long)st.st_size : 0;
+}
+
+static int source_url(const char *tag, char *out, size_t cap) {
+    const char *override = getenv("CPLUS_ARCHIVE_URL");
+    if (override && *override)
+        return snprintf(out, cap, "%s", override) < (int)cap;
+    if (tag && *tag)
+        return snprintf(out, cap,
+                        "https://codeload.github.com/%s/tar.gz/refs/tags/%s",
+                        REPO_SLUG, tag) < (int)cap;
+    return snprintf(out, cap,
+                    "https://codeload.github.com/%s/tar.gz/refs/heads/master",
+                    REPO_SLUG) < (int)cap;
+}
+
+static int find_source_dir(const char *root, char *out, size_t cap) {
+    char makefile[PATH_MAX];
+    if (sys_join_path(makefile, sizeof makefile, root, "Makefile") &&
+        access(makefile, R_OK) == 0)
+        return snprintf(out, cap, "%s", root) < (int)cap;
+
+    DIR *dir = opendir(root);
+    if (!dir) return 0;
+    struct dirent *item;
+    int found = 0;
+    while ((item = readdir(dir)) != NULL) {
+        if (item->d_name[0] == '.') continue;
+        char child[PATH_MAX];
+        if (!sys_join_path(child, sizeof child, root, item->d_name) ||
+            !sys_is_dir_nosymlink(child) ||
+            !sys_join_path(makefile, sizeof makefile, child, "Makefile"))
+            continue;
+        if (access(makefile, R_OK) == 0) {
+            found = snprintf(out, cap, "%s", child) < (int)cap;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static void report_build_failure(const char *log, const char *what) {
+    char lines[3][512];
+    int total = 0;
+    FILE *f = fopen(log, "r");
+    if (f) {
+        char line[1024];
+        while (fgets(line, sizeof line, f)) {
+            if (!strstr(line, "error:") && !strstr(line, "Error:") &&
+                !strstr(line, "undefined reference"))
+                continue;
+            total++;
+            if (total <= 3) {
+                trim(line);
+                snprintf(lines[total - 1], sizeof lines[0], "%.511s", line);
+            }
+        }
+        fclose(f);
+    }
+    fputc('\n', stderr);
+    if (total > 0) {
+        fprintf(stderr, "%sError:%s %s failed with %d error(s).\n",
+                ansi(ANSI_RED), ansi(ANSI_RESET), what, total);
+        for (int i = 0; i < 3 && i < total; i++)
+            fprintf(stderr, "  %s\n", lines[i]);
+    } else {
+        fprintf(stderr, "%sError:%s %s failed.\n",
+                ansi(ANSI_RED), ansi(ANSI_RESET), what);
+    }
+    fprintf(stderr, "\n%sFull log:%s %s\n",
+            ansi(ANSI_YELLOW), ansi(ANSI_RESET), log);
+}
+
+static int install_from_source(const Target *target, const char *tag,
+                               const char *tmp, const char *log) {
+    char url[PATH_MAX * 2], archive[PATH_MAX], extract[PATH_MAX], srcdir[PATH_MAX];
     char err[512];
-    printf("Downloading the C+ source installer...\n");
-    if (!cp_download(url, script, err, sizeof err)) {
-        fprintf(stderr, "cplus: could not download install.sh: %s\n", err);
+
+    if (!source_url(tag, url, sizeof url) ||
+        !sys_join_path(archive, sizeof archive, tmp, "cplus-source.tar.gz") ||
+        !sys_join_path(extract, sizeof extract, tmp, "source")) {
+        ui_error("source download path is too long");
         return 1;
     }
 
-    char *args[7];
-    int n = 0;
-    args[n++] = "sh";
-    args[n++] = script;
-    args[n++] = "--prefix";
-    args[n++] = (char *)prefix;
-    if (tag && *tag) {
-        args[n++] = "--tag";
-        args[n++] = (char *)tag;
+    const char *kind = (tag && *tag) ? "tag" : "branch";
+    const char *ref = (tag && *tag) ? tag : "master";
+    ui_step_begin(4, "Downloading source (%s: %s)", kind, ref);
+    if (!cp_download(url, archive, err, sizeof err)) {
+        ui_step_failed();
+        ui_error("source download failed: %s", err);
+        return 1;
     }
-    args[n] = NULL;
-    if (!sys_run(args)) {
-        fprintf(stderr, "cplus: source build failed\n");
+    long long bytes = file_size(archive);
+    if (!sys_mkdir_p(extract)) {
+        ui_step_failed();
+        ui_error("cannot create the source extraction directory");
+        return 1;
+    }
+    {
+        char *argv[] = { "tar", "-xzf", archive, "-C", extract, NULL };
+        if (!sys_run(argv)) {
+            ui_step_failed();
+            ui_error("could not extract the source archive");
+            return 1;
+        }
+    }
+    if (!find_source_dir(extract, srcdir, sizeof srcdir)) {
+        ui_step_failed();
+        ui_error("the source archive has an unexpected layout");
+        return 1;
+    }
+    {
+        char note[128] = "";
+        if (bytes > 0) {
+            char size[64];
+            format_size(bytes, size, sizeof size);
+            snprintf(note, sizeof note, "(%s)", size);
+        }
+        ui_step_done(note);
+    }
+
+    char make_tool[PATH_MAX], compiler[PATH_MAX];
+    if (!find_on_path("make", make_tool, sizeof make_tool)) {
+        ui_error("required command 'make' was not found in PATH");
+        return 1;
+    }
+    const char *names[] = { "gcc", "clang", "cc", NULL };
+    const char *compiler_name = NULL;
+    for (int i = 0; names[i]; i++) {
+        if (find_on_path(names[i], compiler, sizeof compiler)) {
+            compiler_name = names[i];
+            break;
+        }
+    }
+    if (!compiler_name) {
+        ui_error("a C compiler (gcc, clang, or cc) is required");
         return 1;
     }
 
-    char bindir[PATH_MAX], installed[PATH_MAX], version[256];
-    if (!sys_join_path(bindir, sizeof bindir, prefix, "bin") ||
-        !sys_join_path(installed, sizeof installed, bindir, "cplus") ||
-        !sys_is_regular(installed) ||
-        !run_version(installed, version, sizeof version)) {
-        fprintf(stderr, "cplus: the source build did not install a working binary\n");
+    char cc_arg[PATH_MAX + 8], prefix_arg[PATH_MAX + 16];
+    if (snprintf(cc_arg, sizeof cc_arg, "CC=%s", compiler) >= (int)sizeof cc_arg ||
+        snprintf(prefix_arg, sizeof prefix_arg, "PREFIX=%s", target->prefix) >=
+            (int)sizeof prefix_arg) {
+        ui_error("build arguments are too long");
         return 1;
     }
-    trim(version);
-    printf("C+ installed: %s\n", version);
-    printf("Binary      : %s\n", installed);
+
+    ui_step_begin(4, "Building with %s", compiler_name);
+    double started = now_seconds();
+    {
+        char *argv[] = { make_tool, "-C", srcdir, cc_arg, prefix_arg, NULL };
+        if (!sys_run_log(argv, log, 0)) {
+            ui_step_failed();
+            report_build_failure(log, "compilation");
+            return 1;
+        }
+    }
+    double elapsed = now_seconds() - started;
+    char note[PATH_MAX + 64];
+    snprintf(note, sizeof note, "in %.1fs (log: %s)", elapsed, log);
+    ui_step_done(note);
+
+    ui_step_begin(4, "Installing binary and library");
+    char built[PATH_MAX], built_lib[PATH_MAX], version[256];
+    if (!sys_join_path(built, sizeof built, srcdir, "cplus") ||
+        !sys_join_path(built_lib, sizeof built_lib, srcdir, "lib") ||
+        !sys_is_regular(built) || !sys_is_dir(built_lib) ||
+        !run_version(built, version, sizeof version)) {
+        ui_step_failed();
+        ui_error("the source build did not produce a working binary");
+        return 1;
+    }
+
+    if (!sys_mkdir_p(target->bindir) || !sys_mkdir_p(target->libdir)) {
+        ui_step_failed();
+        ui_error("cannot create %s or %s", target->bindir, target->libdir);
+        return 1;
+    }
+    if (access(target->bindir, W_OK) != 0 || access(target->libdir, W_OK) != 0) {
+        ui_step_failed();
+        ui_error("%s is not writable", target->prefix);
+        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        return 1;
+    }
+
+    char installed[PATH_MAX], backup[PATH_MAX], lib_backup[PATH_MAX];
+    if (!sys_join_path(installed, sizeof installed, target->bindir, "cplus") ||
+        !sys_join_path(backup, sizeof backup, target->bindir, "cplus.bak") ||
+        !sys_join_path(lib_backup, sizeof lib_backup, tmp, "lib-backup")) {
+        ui_step_failed();
+        ui_error("install path is too long");
+        return 1;
+    }
+    if (!sys_mkdir_p(lib_backup)) {
+        ui_step_failed();
+        ui_error("cannot create a library backup directory");
+        return 1;
+    }
+    if (sys_is_dir(target->libdir)) {
+        int old_libs = 0;
+        if (!copy_libs(target->libdir, lib_backup, &old_libs, err, sizeof err)) {
+            ui_step_failed();
+            ui_error("cannot back up the installed libraries: %s", err);
+            return 1;
+        }
+    }
+
+    int had_previous = sys_is_regular(installed);
+    if (had_previous && !sys_copy_file_atomic(installed, backup, 0755)) {
+        ui_step_failed();
+        ui_error("cannot back up the existing binary");
+        return 1;
+    }
+    int copied = 0;
+    if (!copy_libs(built_lib, target->libdir, &copied, err, sizeof err)) {
+        rollback_install(installed, backup, had_previous, target->libdir, lib_backup);
+        ui_step_failed();
+        ui_error("%s", err);
+        return 1;
+    }
+    if (!sys_copy_file_atomic(built, installed, 0755)) {
+        rollback_install(installed, backup, had_previous, target->libdir, lib_backup);
+        ui_step_failed();
+        ui_error("cannot install the new binary");
+        return 1;
+    }
+
+    char installed_version[256];
+    if (!run_version(installed, installed_version, sizeof installed_version)) {
+        rollback_install(installed, backup, had_previous, target->libdir, lib_backup);
+        ui_step_failed();
+        ui_error("the installed binary failed its self-test; rolled back");
+        return 1;
+    }
+    if (had_previous) unlink(backup);
+    clean_version(installed_version);
+    ui_step_done(NULL);
+
+    char build[PATH_MAX + 64];
+    snprintf(build, sizeof build, "source (log: %s)", log);
+    ui_upgraded(CPLUS_VERSION, installed_version, installed, target->libdir, build);
     report_path(installed);
     return 0;
 }
@@ -591,55 +1020,29 @@ static int do_check(const Options *opt, const char *tmp) {
 
     char remote[128], err[512];
     int ok = fetch_version(base, tmp, remote, sizeof remote, err, sizeof err);
-    const char *channel = "release";
     int default_channel = !*tag && (!getenv("CPLUS_UPGRADE_BASE_URL") ||
                                     !*getenv("CPLUS_UPGRADE_BASE_URL"));
     if (!ok && default_channel &&
-        fetch_version(RAW_MASTER, tmp, remote, sizeof remote, err, sizeof err)) {
+        fetch_version(RAW_MASTER, tmp, remote, sizeof remote, err, sizeof err))
         ok = 1;
-        channel = "master (unreleased)";
-    }
     if (!ok) {
-        fprintf(stderr, "cplus: could not determine the available version: %s\n", err);
+        ui_error("could not determine the available version: %s", err);
         return 2;
     }
 
-    printf("Current: C+ %s\n", CPLUS_VERSION);
-    printf("Latest:  %s (%s)\n", remote, channel);
     if (cp_version_cmp(CPLUS_VERSION, remote) < 0) {
-        printf("Update available: run 'cplus upgrade'.\n");
+        ui_update_available(CPLUS_VERSION, remote);
         return 1;
     }
-    printf("C+ %s is up to date.\n", CPLUS_VERSION);
+    ui_up_to_date(CPLUS_VERSION);
     return 0;
 }
 
-static int install_release(const Options *opt, const Target *target,
-                           const char *tmp, const char *tag) {
+static int install_release(const Target *target, const char *tmp, const char *tag,
+                           const char *remote, const char *platform) {
     char base[PATH_MAX * 2];
     if (!base_url(base, sizeof base, tag && *tag ? tag : NULL)) {
-        fprintf(stderr, "cplus: release URL is too long\n");
-        return 1;
-    }
-
-    char err[512], remote[128];
-    if (!fetch_version(base, tmp, remote, sizeof remote, err, sizeof err)) {
-        fprintf(stderr, "cplus: no release metadata available: %s\n", err);
-        return 1;
-    }
-    if (cp_version_cmp(CPLUS_VERSION, remote) > 0 && !opt->force) {
-        printf("C+ %s is newer than the available release %s; nothing to do.\n",
-               CPLUS_VERSION, remote);
-        return 0;
-    }
-    if (cp_version_cmp(CPLUS_VERSION, remote) == 0 && !opt->force) {
-        printf("C+ %s is already up to date.\n", CPLUS_VERSION);
-        return 0;
-    }
-
-    char platform[128];
-    if (!detect_platform(platform, sizeof platform)) {
-        fprintf(stderr, "cplus: no prebuilt binary is available for this platform\n");
+        ui_error("release URL is too long");
         return 1;
     }
 
@@ -654,49 +1057,67 @@ static int install_release(const Options *opt, const Target *target,
             (int)sizeof archive_url ||
         snprintf(sums_url, sizeof sums_url, "%s/%s", base, SUMS_NAME) >=
             (int)sizeof sums_url) {
-        fprintf(stderr, "cplus: download path is too long\n");
+        ui_error("download path is too long");
         return 1;
     }
 
-    printf("Downloading C+ %s for %s...\n", remote, platform);
+    char err[512];
+    ui_step_begin(4, "Downloading C+ %s for %s", remote, platform);
     if (!cp_download(archive_url, archive, err, sizeof err)) {
-        fprintf(stderr, "cplus: download failed: %s\n", err);
+        ui_step_failed();
+        ui_error("download failed: %s", err);
         return 1;
     }
+    long long bytes = file_size(archive);
     if (!cp_download(sums_url, sums, err, sizeof err)) {
-        fprintf(stderr, "cplus: checksum download failed: %s\n", err);
+        ui_step_failed();
+        ui_error("checksum download failed: %s", err);
         return 1;
+    }
+    {
+        char note[128] = "", size[64];
+        if (bytes > 0) {
+            format_size(bytes, size, sizeof size);
+            snprintf(note, sizeof note, "(%s)", size);
+        }
+        ui_step_done(note);
     }
 
+    ui_step_begin(4, "Verifying checksum");
     char expected[65], actual[65];
     if (!checksum_lookup(sums, asset, expected, err, sizeof err)) {
-        fprintf(stderr, "cplus: %s\n", err);
+        ui_step_failed();
+        ui_error("%s", err);
         return 1;
     }
     if (!cp_sha256_file_hex(archive, actual)) {
-        fprintf(stderr, "cplus: cannot hash the downloaded archive\n");
+        ui_step_failed();
+        ui_error("cannot hash the downloaded archive");
         return 1;
     }
     if (strcmp(expected, actual) != 0) {
-        fprintf(stderr, "cplus: checksum mismatch for %s\n", asset);
+        ui_step_failed();
+        ui_error("checksum mismatch for %s", asset);
         return 1;
     }
-
     if (!validate_tar(archive, err, sizeof err)) {
-        fprintf(stderr, "cplus: %s\n", err);
+        ui_step_failed();
+        ui_error("%s", err);
         return 1;
     }
 
     char extract[PATH_MAX];
     if (!sys_join_path(extract, sizeof extract, tmp, "extract") ||
         !sys_mkdir_p(extract)) {
-        fprintf(stderr, "cplus: cannot create the extraction directory\n");
+        ui_step_failed();
+        ui_error("cannot create the extraction directory");
         return 1;
     }
     {
         char *argv[] = { "tar", "-xzf", (char *)archive, "-C", extract, NULL };
         if (!sys_run(argv)) {
-            fprintf(stderr, "cplus: could not extract the archive\n");
+            ui_step_failed();
+            ui_error("could not extract the archive");
             return 1;
         }
     }
@@ -705,26 +1126,31 @@ static int install_release(const Options *opt, const Target *target,
     if (!sys_join_path(staged, sizeof staged, extract, "cplus") ||
         !sys_join_path(staged_lib, sizeof staged_lib, extract, "lib") ||
         !sys_is_regular_nosymlink(staged) || !sys_is_dir(staged_lib)) {
-        fprintf(stderr, "cplus: the archive does not contain cplus and lib/\n");
+        ui_step_failed();
+        ui_error("the archive does not contain cplus and lib/");
         return 1;
     }
     chmod(staged, 0755);
 
     char staged_version[256];
     if (!run_version(staged, staged_version, sizeof staged_version)) {
-        fprintf(stderr, "cplus: the downloaded binary cannot run on this system\n");
+        ui_step_failed();
+        ui_error("the downloaded binary cannot run on this system");
         return 1;
     }
-    trim(staged_version);
+    ui_step_done(NULL);
 
+    ui_step_begin(4, "Installing binary and library");
     if (!sys_mkdir_p(target->bindir) || !sys_mkdir_p(target->libdir)) {
-        fprintf(stderr, "cplus: cannot create %s or %s\n", target->bindir, target->libdir);
-        fprintf(stderr, "       Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        ui_step_failed();
+        ui_error("cannot create %s or %s", target->bindir, target->libdir);
+        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
         return 1;
     }
     if (access(target->bindir, W_OK) != 0 || access(target->libdir, W_OK) != 0) {
-        fprintf(stderr, "cplus: %s is not writable\n", target->prefix);
-        fprintf(stderr, "       Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
+        ui_step_failed();
+        ui_error("%s is not writable", target->prefix);
+        fprintf(stderr, "  Try sudo, or choose a writable prefix with --prefix \"$HOME/.local\".\n");
         return 1;
     }
 
@@ -732,52 +1158,60 @@ static int install_release(const Options *opt, const Target *target,
     if (!sys_join_path(installed, sizeof installed, target->bindir, "cplus") ||
         !sys_join_path(backup, sizeof backup, target->bindir, "cplus.bak") ||
         !sys_join_path(lib_backup, sizeof lib_backup, tmp, "lib-backup")) {
-        fprintf(stderr, "cplus: install path is too long\n");
+        ui_step_failed();
+        ui_error("install path is too long");
         return 1;
     }
     if (!sys_mkdir_p(lib_backup)) {
-        fprintf(stderr, "cplus: cannot create a library backup directory\n");
+        ui_step_failed();
+        ui_error("cannot create a library backup directory");
         return 1;
     }
     if (sys_is_dir(target->libdir)) {
         int old_libs = 0;
         if (!copy_libs(target->libdir, lib_backup, &old_libs, err, sizeof err)) {
-            fprintf(stderr, "cplus: cannot back up the installed libraries: %s\n", err);
+            ui_step_failed();
+            ui_error("cannot back up the installed libraries: %s", err);
             return 1;
         }
     }
 
     int had_previous = sys_is_regular(installed);
     if (had_previous && !sys_copy_file_atomic(installed, backup, 0755)) {
-        fprintf(stderr, "cplus: cannot back up the existing binary\n");
+        ui_step_failed();
+        ui_error("cannot back up the existing binary");
         return 1;
     }
     if (!sys_copy_file_atomic(staged, installed, 0755)) {
         if (had_previous) unlink(backup);
-        fprintf(stderr, "cplus: cannot install the new binary\n");
+        ui_step_failed();
+        ui_error("cannot install the new binary");
         return 1;
     }
 
     int copied = 0;
     if (!copy_libs(staged_lib, target->libdir, &copied, err, sizeof err)) {
         rollback_install(installed, backup, had_previous, target->libdir, lib_backup);
-        fprintf(stderr, "cplus: %s\n", err);
+        ui_step_failed();
+        ui_error("%s", err);
         return 1;
     }
 
     char installed_version[256];
     if (!run_version(installed, installed_version, sizeof installed_version)) {
         rollback_install(installed, backup, had_previous, target->libdir, lib_backup);
-        fprintf(stderr, "cplus: the installed binary failed its self-test; rolled back\n");
+        ui_step_failed();
+        ui_error("the installed binary failed its self-test; rolled back");
         return 1;
     }
-    trim(installed_version);
+    clean_version(installed_version);
 
     if (had_previous) unlink(backup);
+    ui_step_done(NULL);
 
-    printf("C+ upgraded: %s -> %s\n", CPLUS_VERSION, installed_version);
-    printf("Binary  : %s\n", installed);
-    printf("Library : %s (%d files)\n", target->libdir, copied);
+    char build[256];
+    snprintf(build, sizeof build, "release (%s)", platform);
+    ui_upgraded(CPLUS_VERSION, installed_version, installed, target->libdir, build);
     report_path(installed);
     return 0;
 }
@@ -826,15 +1260,18 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     const char *home = getenv("HOME");
     if (!home || !*home) home = "/tmp";
 
+    ui_color = want_color((ColorMode)opt.color);
+    ui_quiet = opt.quiet;
+
     char tmp[PATH_MAX];
     if (!sys_make_temp_dir(tmp, sizeof tmp, home, "cplus-upgrade-XXXXXX")) {
-        fprintf(stderr, "cplus: cannot create a temporary directory\n");
+        ui_error("cannot create a temporary directory");
         return 1;
     }
 
     char tag[128] = "";
     if (opt.version && !normalize_tag(opt.version, tag, sizeof tag)) {
-        fprintf(stderr, "cplus: invalid version tag\n");
+        ui_error("invalid version tag");
         sys_remove_tree(tmp);
         return 2;
     }
@@ -849,106 +1286,117 @@ int upgrade_run(int argc, char **argv, const char *argv0) {
     self_path(argv0, exe, sizeof exe);
     path_dir(exe, exedir, sizeof exedir);
     if (opt.prefix && (!*opt.prefix || opt.prefix[0] != '/')) {
-        fprintf(stderr, "cplus: --prefix must be an absolute path\n");
+        ui_error("--prefix must be an absolute path");
         sys_remove_tree(tmp);
         return 2;
     }
     Target target;
     if (!resolve_target(&opt, exe, &target)) {
-        fprintf(stderr, "cplus: install path is too long\n");
+        ui_error("install path is too long");
         sys_remove_tree(tmp);
         return 1;
     }
 
     if (!opt.prefix && looks_like_development(exedir)) {
         if (!opt.force) {
+            ui_error("refusing to overwrite a development build at %s", exedir);
             fprintf(stderr,
-                    "cplus: refusing to overwrite a development build at %s\n"
-                    "       Use `make install PREFIX=...` or `cplus upgrade --prefix \"$HOME/.local\"`.\n"
-                    "       Pass --force to replace this binary anyway.\n",
-                    exedir);
+                    "  Use `make install PREFIX=...` or `cplus upgrade --prefix \"$HOME/.local\"`.\n"
+                    "  Pass --force to replace this binary anyway.\n");
             sys_remove_tree(tmp);
             return 1;
         }
         if (!use_development_target(exedir, &target)) {
-            fprintf(stderr, "cplus: install path is too long\n");
+            ui_error("install path is too long");
             sys_remove_tree(tmp);
             return 1;
         }
     }
+
+    char log[PATH_MAX];
+    build_log_path(log, sizeof log, home);
 
     if (opt.source) {
         if (!confirm_source_build(&opt, target.prefix, tag[0] ? tag : NULL)) {
             sys_remove_tree(tmp);
             return 0;
         }
-        int status = install_from_source(target.prefix, tag[0] ? tag : NULL, tmp);
+        ui_step = 0;
+        ui_step_begin(4, "Checking for prebuilt binary");
+        ui_step_note("skipped (--source)");
+        int status = install_from_source(&target, tag[0] ? tag : NULL,
+                                         tmp, log);
         sys_remove_tree(tmp);
         return status;
     }
 
     char platform[128];
-    if (!detect_platform(platform, sizeof platform)) {
-        char remote[128], verr[512];
-        int known = fetch_remote_version(tmp, tag[0] ? tag : NULL,
-                                         remote, sizeof remote, verr, sizeof verr);
-        if (known && !opt.force && cp_version_cmp(CPLUS_VERSION, remote) >= 0) {
-            printf("C+ %s is already up to date.\n", CPLUS_VERSION);
+    int has_platform = detect_platform(platform, sizeof platform);
+    char remote[128], err[512];
+    int have_remote = fetch_remote_version(tmp, tag[0] ? tag : NULL,
+                                           remote, sizeof remote, err, sizeof err);
+
+    int default_channel = !tag[0] && (!getenv("CPLUS_UPGRADE_BASE_URL") ||
+                                      !*getenv("CPLUS_UPGRADE_BASE_URL"));
+    if (!have_remote) {
+        if (!default_channel) {
+            ui_error("%s", err);
+            sys_remove_tree(tmp);
+            return 1;
+        }
+        if (!confirm_source_build(&opt, target.prefix, tag[0] ? tag : NULL)) {
             sys_remove_tree(tmp);
             return 0;
         }
-        printf("No prebuilt binary for this platform; building from source instead.\n");
-        const char *shown = known ? remote : (tag[0] ? tag : NULL);
-        if (!confirm_source_build(&opt, target.prefix, shown)) {
-            sys_remove_tree(tmp);
-            return 0;
-        }
-        int status = install_from_source(target.prefix, tag[0] ? tag : NULL, tmp);
+        ui_step = 0;
+        ui_step_begin(4, "Checking for prebuilt binary");
+        ui_step_note(has_platform ? "release metadata unavailable"
+                                  : "not available for this platform");
+        int status = install_from_source(&target, tag[0] ? tag : NULL,
+                                         tmp, log);
         sys_remove_tree(tmp);
         return status;
     }
 
-    char base[PATH_MAX * 2];
-    if (!base_url(base, sizeof base, tag[0] ? tag : NULL)) {
-        fprintf(stderr, "cplus: release URL is too long\n");
+    int cmp = cp_version_cmp(CPLUS_VERSION, remote);
+    if (cmp == 0 && !opt.force) {
+        ui_already_current(CPLUS_VERSION);
         sys_remove_tree(tmp);
-        return 1;
+        return 0;
     }
-    char remote[128], err[512];
-    if (!fetch_version(base, tmp, remote, sizeof remote, err, sizeof err)) {
-        if (!tag[0] && (!getenv("CPLUS_UPGRADE_BASE_URL") || !*getenv("CPLUS_UPGRADE_BASE_URL"))) {
-            printf("No release metadata found; building from source instead.\n");
-            if (!confirm_source_build(&opt, target.prefix, NULL)) {
-                sys_remove_tree(tmp);
-                return 0;
-            }
-            int status = install_from_source(target.prefix, NULL, tmp);
-            sys_remove_tree(tmp);
-            return status;
-        }
-        fprintf(stderr, "cplus: %s\n", err);
+    if (cmp > 0 && !opt.force) {
+        ui_newer(CPLUS_VERSION, remote);
         sys_remove_tree(tmp);
-        return 1;
+        return 0;
     }
 
-    if (cp_version_cmp(CPLUS_VERSION, remote) == 0 && !opt.force) {
-        printf("C+ %s is already up to date.\n", CPLUS_VERSION);
+    if (!has_platform) {
+        if (!confirm_source_build(&opt, target.prefix, remote)) {
+            sys_remove_tree(tmp);
+            return 0;
+        }
+        ui_step = 0;
+        ui_step_begin(4, "Checking for prebuilt binary");
+        ui_step_note("not available for this platform");
+        int status = install_from_source(&target, tag[0] ? tag : NULL,
+                                         tmp, log);
         sys_remove_tree(tmp);
-        return 0;
-    }
-    if (cp_version_cmp(CPLUS_VERSION, remote) > 0 && !opt.force) {
-        printf("C+ %s is newer than the available release %s; nothing to do.\n",
-               CPLUS_VERSION, remote);
-        sys_remove_tree(tmp);
-        return 0;
+        return status;
     }
 
     if (!confirm_release_install(&opt, &target, remote)) {
         sys_remove_tree(tmp);
         return 0;
     }
-
-    int status = install_release(&opt, &target, tmp, tag[0] ? tag : NULL);
+    ui_step = 0;
+    ui_step_begin(4, "Checking for prebuilt binary");
+    {
+        char note[160];
+        snprintf(note, sizeof note, "(%s)", platform);
+        ui_step_done(note);
+    }
+    int status = install_release(&target, tmp, tag[0] ? tag : NULL,
+                                 remote, platform);
     sys_remove_tree(tmp);
     return status;
 }
