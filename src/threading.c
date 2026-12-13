@@ -974,6 +974,27 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
         thread_refresh(handle);
         return value_bool(handle->started && !handle->finished);
     }
+    if (fn_is(fn, fnlen, "thread_cancel")) {
+        want_count_range(line, "thread_cancel", argc, 1, 2);
+        SyncHandle *handle = sync_at(line, "thread_cancel", args[0], SYNC_THREAD);
+        if (handle->is_main) {
+            cp_report("Error line %d: threading.thread_cancel() cannot cancel the main thread\n",
+                      line);
+            cp_abort();
+        }
+        thread_refresh(handle);
+        if (!handle->started) return value_bool(0);
+        if (handle->finished) return value_bool(1);
+        if (handle->co_id == cp_co_self_id()) {
+            cp_report("Error line %d: threading.thread_cancel() cannot cancel the current thread\n",
+                      line);
+            cp_abort();
+        }
+        int timeout_ms = sync_opt_timeout(line, "thread_cancel", args, argc);
+        handle->cancelled = 1;
+        cp_co_cancel(handle->co_id);
+        return value_bool(thread_join_impl(line, "thread_cancel", handle, timeout_ms));
+    }
     if (fn_is(fn, fnlen, "thread_name")) {
         want_count(line, "thread_name", argc, 1);
         SyncHandle *handle = sync_at(line, "thread_name", args[0], SYNC_THREAD);

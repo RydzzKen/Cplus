@@ -850,6 +850,35 @@ print(threading.thread_join(t), threading.thread_is_alive(t))
 let e = threading.thread_error(t)
 print(e != nil, text.contains(e, "unlocked lock"))
 print(threading.thread_join(t))')"
+expect_eq "thread cancel menghentikan tidur" "true
+true false nil" "$("$CPLUS" -e 'import "threading"
+fn worker() { while true { threading.sleep(5) } }
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.sleep(30)
+print(threading.thread_cancel(t, 2000))
+print(threading.thread_join(t), threading.thread_is_alive(t), threading.thread_error(t))')"
+expect_eq "thread cancel thread selesai" "true" "$("$CPLUS" -e 'import "threading"
+fn worker() { return 1 }
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+print(threading.thread_cancel(t))')"
+expect_err "thread cancel main ditolak" "main thread" 1 "$CPLUS" -e 'import "threading"
+threading.thread_cancel(threading.main_thread())'
+expect_eq "thread cancel diri sendiri ditolak" "true" "$("$CPLUS" -e 'import "threading"
+let seen = {"err": false}
+async fn worker() {
+  try {
+    threading.thread_cancel(threading.current_thread())
+  } catch e {
+    seen["err"] = true
+  }
+}
+let t = threading.thread_new(worker)
+threading.thread_start(t)
+threading.thread_join(t)
+print(seen["err"])')"
 expect_eq "thread current main enumerate" "true true 2 true true true" "$("$CPLUS" -e 'import "threading"
 let seen = {}
 async fn worker() {
@@ -1664,6 +1693,12 @@ expect_err "crypto: random_hex melebihi batas" "0 <= n <= 1048576" 1 "$CPLUS" -e
 crypto.random_hex(1048577)'
 expect_err "crypto: random_hex negatif" "0 <= n" 1 "$CPLUS" -e 'import "crypto"
 crypto.random_hex(-1)'
+expect_err "crypto: random_repr negatif" "0 <= n" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_repr(-1)'
+expect_err "crypto: random_repr melebihi batas" "0 <= n <= 1048576" 1 "$CPLUS" -e 'import "crypto"
+crypto.random_repr(1048577)'
+expect_err "crypto: repr tipe argumen" "to be a string" 1 "$CPLUS" -e 'import "crypto"
+crypto.repr(1)'
 expect_err "crypto: random_int urutan" "min <= max" 1 "$CPLUS" -e 'import "crypto"
 crypto.random_int(5, 1)'
 expect_err "crypto: tipe argumen" "to be a string" 1 "$CPLUS" -e 'import "crypto"
@@ -2453,8 +2488,159 @@ fi
 echo "== stress alokasi (B1)"
 expect_eq "stress alokasi" "ok 46500 610" "$("$CPLUS" tests/stress.cp 2>&1)"
 
+echo "== supervisor"
+expect_eq "supervisor start stop" "running
+a 0
+a 1
+true
+stopped" "$("$CPLUS" -e 'import "supervisor_native"
+fn w() {
+  let i = 0
+  while i < 2 { print("a", i); i = i + 1 }
+}
+let h = supervisor_native.start([
+  {"id": "a", "start": w, "restart": "temporary"}
+], {"tick_ms": 2})
+print(supervisor_native.status(h))
+print(supervisor_native.stop(h, 2000))
+print(supervisor_native.status(h))')"
+expect_eq "supervisor strategi one_for_one/one_for_all/rest_for_one" "one_for_one a= 1 b= 2 c= 1
+one_for_all a= 2 b= 2 c= 2
+rest_for_one a= 1 b= 2 c= 2" "$("$CPLUS" -e 'import "supervisor_native"
+import "threading"
+fn run_for(strategy) {
+  let state = {"a": 0, "b": 0, "c": 0}
+  fn worker_a() {
+    state["a"] = state["a"] + 1
+    while true { threading.sleep(20) }
+  }
+  fn worker_b() {
+    state["b"] = state["b"] + 1
+    if state["b"] == 1 { error("b crashes once") }
+    while true { threading.sleep(20) }
+  }
+  fn worker_c() {
+    state["c"] = state["c"] + 1
+    while true { threading.sleep(20) }
+  }
+  let h = supervisor_native.start([
+    {"id": "a", "start": worker_a},
+    {"id": "b", "start": worker_b},
+    {"id": "c", "start": worker_c}
+  ], {"strategy": strategy, "max_restarts": 10, "tick_ms": 2})
+  threading.sleep(200)
+  supervisor_native.stop(h, 3000)
+  print(strategy, "a=", state["a"], "b=", state["b"], "c=", state["c"])
+}
+run_for("one_for_one")
+run_for("one_for_all")
+run_for("rest_for_one")')"
+expect_eq "supervisor restart permanent/transient/temporary" "temporary runs= 1 alive= false
+transient runs= 2 alive= false
+permanent runs= 3 alive= true" "$("$CPLUS" -e 'import "supervisor_native"
+import "threading"
+fn scenario(policy) {
+  let runs = {"n": 0}
+  fn child() {
+    runs["n"] = runs["n"] + 1
+    if runs["n"] == 1 { error("first run fails") }
+    if runs["n"] == 2 { threading.sleep(30); return }
+    while true { threading.sleep(20) }
+  }
+  let h = supervisor_native.start([
+    {"id": "c", "start": child, "restart": policy}
+  ], {"tick_ms": 2, "max_restarts": 5})
+  threading.sleep(250)
+  print(policy, "runs=", runs["n"], "alive=", supervisor_native.which_children(h)[0]["alive"])
+  supervisor_native.stop(h, 3000)
+}
+scenario("temporary")
+scenario("transient")
+scenario("permanent")')"
+expect_eq "supervisor restart intensity raise" "caught true
+failed
+run raised" "$("$CPLUS" -e 'import "supervisor_native"
+import "text"
+fn bad() { error("boom") }
+let h = supervisor_native.start([
+  {"id": "a", "start": bad}
+], {"max_restarts": 2, "max_seconds": 1, "tick_ms": 2})
+try {
+  supervisor_native.wait(h)
+} catch e {
+  print("caught", text.contains(e, "exceeded restart intensity"))
+}
+print(supervisor_native.status(h))
+try {
+  supervisor_native.run([{"id": "a", "start": bad}], {"max_restarts": 0, "tick_ms": 2})
+} catch e {
+  print("run raised")
+}')"
+expect_eq "supervisor terminate dan restart child" "true false 1
+true true 1
+runs= 2 specs= 1 active= 1 supervisors= 0" "$("$CPLUS" -e 'import "supervisor_native"
+import "threading"
+let runs = {"n": 0}
+fn w() {
+  runs["n"] = runs["n"] + 1
+  while true { threading.sleep(20) }
+}
+let h = supervisor_native.start([
+  {"id": "w", "start": w}
+], {"tick_ms": 2})
+threading.sleep(100)
+print(supervisor_native.terminate_child(h, "w"), supervisor_native.which_children(h)[0]["alive"], runs["n"])
+threading.sleep(30)
+print(supervisor_native.restart_child(h, "w"), supervisor_native.which_children(h)[0]["alive"], runs["n"])
+threading.sleep(80)
+let counts = supervisor_native.count_children(h)
+print("runs=", runs["n"], "specs=", counts["specs"], "active=", counts["active"], "supervisors=", counts["supervisors"])
+supervisor_native.stop(h, 2000)')"
+expect_eq "supervisor anak bertipe supervisor" "true running true" "$("$CPLUS" -e 'import "supervisor_native"
+import "threading"
+fn leaf() { threading.sleep(10) }
+fn group() {
+  let inner = supervisor_native.start([
+    {"id": "leaf", "start": leaf, "restart": "temporary"}
+  ], {"tick_ms": 2})
+  supervisor_native.wait(inner)
+}
+let outer = supervisor_native.start([
+  {"id": "g", "start": group, "type": "supervisor"}
+], {"tick_ms": 2})
+threading.sleep(80)
+let child = supervisor_native.which_children(outer)[0]
+print(child["type"] == "supervisor", supervisor_native.status(outer), supervisor_native.stop(outer, 2000))')"
+expect_err "supervisor id duplikat" "unique" 1 "$CPLUS" -e 'import "supervisor_native"
+fn w() { return 1 }
+supervisor_native.start([
+  {"id": "a", "start": w},
+  {"id": "a", "start": w}
+])'
+expect_err "supervisor spec bukan dict" "dictionary" 1 "$CPLUS" -e 'import "supervisor_native"
+supervisor_native.start([1])'
+expect_err "supervisor start wajib fungsi" "requires start to be a function" 1 "$CPLUS" -e 'import "supervisor_native"
+supervisor_native.start([{"id": "a", "start": 1}])'
+expect_err "supervisor strategi tidak dikenal" "one_for_one" 1 "$CPLUS" -e 'import "supervisor_native"
+fn w() { return 1 }
+supervisor_native.start([], {"strategy": "nope"})'
+expect_err "supervisor restart tidak dikenal" "permanent" 1 "$CPLUS" -e 'import "supervisor_native"
+fn w() { return 1 }
+supervisor_native.start([{"id": "a", "start": w, "restart": "nope"}])'
+expect_err "supervisor child tidak dikenal" "unknown child id" 1 "$CPLUS" -e 'import "supervisor_native"
+fn w() { return 1 }
+let h = supervisor_native.start([], {"tick_ms": 2})
+supervisor_native.terminate_child(h, "ghost")'
+expect_eq "builtin error bisa ditangkap" "true" "$("$CPLUS" -e 'import "text"
+try {
+  error("pesan khusus")
+} catch e {
+  print(text.contains(e, "pesan khusus"))
+}')"
+
 echo "== ownership & closure (B3)"
-expect_eq "member access dalam loop" "leaks 312500" "$("$CPLUS" tests/leaks.cp 2>&1)"
+expect_eq "member access dalam loop" "leaks 312500
+supervisor true 1" "$("$CPLUS" tests/leaks.cp 2>&1)"
 expect_eq "member chain dari hasil index" "6 2" "$("$CPLUS" -e 'let d = {"a": [{"b": 6}, 2]}
 print(d["a"][0].b, d["a"][1])' 2>&1)"
 expect_eq "modul tetap hidup setelah scope import" "61 62" "$("$CPLUS" -e 'fn first() {

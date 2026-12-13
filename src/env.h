@@ -36,6 +36,7 @@ enum {
     CP_BI_CHR,
     CP_BI_SPAWN,
     CP_BI_EXIT,
+    CP_BI_ERROR,
     CP_BI_COUNT
 };
 

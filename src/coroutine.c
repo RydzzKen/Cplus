@@ -77,7 +77,9 @@ static int g_next_id = 1;
 static int g_active = 0;
 static int g_shutdown = 0;
 static int g_inited = 0;
-static CpCoFinishHook g_finish_hook = NULL;
+#define CP_MAX_FINISH_HOOKS 8
+static CpCoFinishHook g_finish_hooks[CP_MAX_FINISH_HOOKS];
+static int g_finish_hook_count = 0;
 
 /* Coroutine pemilik thread ini (main thread ikut sebagai coroutine 0). */
 static CP_TLS CpCo *tls_co = NULL;
@@ -248,6 +250,8 @@ static void co_entry_cleanup(CpCo *co) {
 }
 
 static void co_finish(CpCo *co) {
+    CpCoFinishHook hooks[CP_MAX_FINISH_HOOKS];
+    int hook_count;
     pthread_mutex_lock(&g_mu);
     if (!co->done) {
         co->done = 1;
@@ -256,8 +260,11 @@ static void co_finish(CpCo *co) {
     if (co->state != CO_CANCELLED) co->state = CO_DONE;
     if (g_current == co) g_current = NULL;
     if (!g_shutdown) pick_next_locked();
+    hook_count = g_finish_hook_count;
+    memcpy(hooks, g_finish_hooks, sizeof(CpCoFinishHook) * (size_t)hook_count);
     pthread_mutex_unlock(&g_mu);
-    if (g_finish_hook) g_finish_hook(co->id);
+    for (int i = 0; i < hook_count; i++)
+        if (hooks[i]) hooks[i](co->id);
 }
 
 static void *co_entry(void *arg) {
@@ -286,7 +293,6 @@ static void *co_entry(void *arg) {
     cp_try_reset();
     cp_error_capture_unhandled(1);
     cp_error_arm(1);
-    co->cancel = 0;
     if (setjmp(*cp_error_jmp()) == 0) {
         Value r;
         if (co->native_entry) {
@@ -302,9 +308,11 @@ static void *co_entry(void *arg) {
     } else {
         co->result = value_nil();
         co->failed = co->cancel ? 0 : 1;
-        const char *message = cp_last_error();
-        snprintf(co->error, sizeof(co->error), "%s",
-                 message[0] ? message : "uncaught error in async task");
+        if (co->failed) {
+            const char *message = cp_last_error();
+            snprintf(co->error, sizeof(co->error), "%s",
+                     message[0] ? message : "uncaught error in async task");
+        }
         eval_reset();
     }
     cp_error_capture_unhandled(0);
@@ -425,9 +433,93 @@ int cp_co_spawn_native(CpCoNativeEntry entry, void *arg) {
 }
 
 void cp_co_set_finish_hook(CpCoFinishHook hook) {
+    cp_co_add_finish_hook(hook);
+}
+
+void cp_co_add_finish_hook(CpCoFinishHook hook) {
+    if (!hook) return;
     pthread_mutex_lock(&g_mu);
-    g_finish_hook = hook;
+    for (int i = 0; i < g_finish_hook_count; i++) {
+        if (g_finish_hooks[i] == hook) {
+            pthread_mutex_unlock(&g_mu);
+            return;
+        }
+    }
+    if (g_finish_hook_count < CP_MAX_FINISH_HOOKS)
+        g_finish_hooks[g_finish_hook_count++] = hook;
     pthread_mutex_unlock(&g_mu);
+}
+
+void cp_co_remove_finish_hook(CpCoFinishHook hook) {
+    if (!hook) return;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < g_finish_hook_count; i++) {
+        if (g_finish_hooks[i] != hook) continue;
+        for (int j = i + 1; j < g_finish_hook_count; j++)
+            g_finish_hooks[j - 1] = g_finish_hooks[j];
+        g_finish_hook_count--;
+        break;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* Minta coroutine berhenti. Cancel bersifat kooperatif: coroutine yang sedang
+ * park langsung dipindah ke ready queue, sedangkan yang READY/RUNNING akan
+ * memeriksa flag di checkpoint, yield, park, atau akhir operasi blocking.
+ * Coroutine yang dibatalkan tidak ditandai failed (lihat co_entry). */
+int cp_co_cancel(int id) {
+    if (!g_inited) return 0;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    if (!co || co == g_main || co->done) {
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    co->cancel = 1;
+    if (co->state == CO_PARKED) {
+        if (co->park_queue) park_remove_locked(co->park_queue, co);
+        park_to_ready_locked(co);
+        if (!g_current) pick_next_locked();
+    }
+    pthread_mutex_unlock(&g_mu);
+    return 1;
+}
+
+/* Lepas coroutine yang sudah selesai: join thread OS lalu bebaskan struct.
+ * Hanya boleh dipanggil untuk coroutine yang sudah done dan bukan coroutine
+ * pemanggil. Slot id tidak dipakai ulang, jadi id lama otomatis invalid. */
+int cp_co_forget(int id) {
+    if (!g_inited) return 0;
+    pthread_t thread;
+    int do_join = 0;
+    pthread_mutex_lock(&g_mu);
+    CpCo *co = co_find_locked(id);
+    if (!co || co == g_main || !co->done) {
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    if (co->thread_valid && !co->joined) {
+        co->joined = 1;
+        thread = co->thread;
+        do_join = 1;
+    }
+    if (g_list == co) {
+        g_list = co->registry_next;
+    } else {
+        CpCo *prev = g_list;
+        while (prev && prev->registry_next != co) prev = prev->registry_next;
+        if (prev) prev->registry_next = co->registry_next;
+    }
+    pthread_mutex_unlock(&g_mu);
+
+    if (do_join) pthread_join(thread, NULL);
+    value_free(co->fn);
+    for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
+    free(co->args);
+    value_free(co->result);
+    pthread_cond_destroy(&co->cv);
+    free(co);
+    return 1;
 }
 
 int cp_co_is_done(int id) {
@@ -514,13 +606,20 @@ void cp_co_yield(void) {
     self->state = CO_RUNNING;
     co_slice_reset();
     pthread_mutex_unlock(&g_mu);
+    if (self->cancel) cp_abort();
 }
 
 void cp_co_checkpoint(void) {
     if (!tls_co || tls_checkpoint_suppression > 0) return;
     pthread_mutex_lock(&g_mu);
     int shutting_down = g_shutdown && tls_co != g_main;
+    int cancelled = tls_co->cancel;
     pthread_mutex_unlock(&g_mu);
+    if (cancelled) {
+        /* Cancel eksplisit (thread_cancel/supervisor) atau shutdown: keluar
+         * lewat jalur error yang sama tanpa ditandai failed. */
+        cp_abort();
+    }
     if (shutting_down) {
         /* Batalkan coroutine ini di checkpoint pertama sesudah shutdown:
          * keluar lewat jalur error yang sama, tanpa ditandai failed. */
@@ -593,6 +692,7 @@ void cp_co_block_end(void) {
     }
     tls_blocked = 0;
     pthread_mutex_unlock(&g_mu);
+    if (self->cancel) cp_abort();
 }
 
 CpCoWaitQueue *cp_co_wait_queue_new(void) {
@@ -662,6 +762,10 @@ int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
         pthread_mutex_unlock(&g_mu);
         return CP_CO_PARK_CANCELLED;
     }
+    if (self->cancel) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
     if (g_current != self || self->state != CO_RUNNING) {
         pthread_mutex_unlock(&g_mu);
         return CP_CO_PARK_INVALID;
@@ -710,8 +814,9 @@ int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
     if (g_current == self) {
         self->state = CO_RUNNING;
         co_slice_reset();
+        int cancelled = self->cancel;
         pthread_mutex_unlock(&g_mu);
-        return result;
+        return cancelled ? CP_CO_PARK_CANCELLED : result;
     }
     self->cancel = 1;
     pthread_mutex_unlock(&g_mu);

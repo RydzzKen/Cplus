@@ -11,6 +11,7 @@
 #include "secret.h"
 #include "sqlite.h"
 #include "threading.h"
+#include "supervisor.h"
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
@@ -42,6 +43,7 @@ static Value builtin_keys(Node *call, Env *env);
 static Value builtin_chr(Node *call, Env *env);
 static Value builtin_spawn(Node *call, Env *env);
 static Value builtin_exit(Node *call, Env *env);
+static Value builtin_error(Node *call, Env *env);
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -486,7 +488,7 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
 static int builtin_id_for_name(const char *name, int len) {
     static const char *const names[CP_BI_COUNT] = {
         "print", "input", "int", "str", "type", "len", "argc", "arg",
-        "substr", "push", "keys", "chr", "spawn", "exit"
+        "substr", "push", "keys", "chr", "spawn", "exit", "error"
     };
     for (int i = 0; i < CP_BI_COUNT; i++)
         if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
@@ -652,6 +654,24 @@ static Value builtin_exit(Node *call, Env *env) {
         }
     }
     cp_exit_request((int)code);
+    return value_nil();              /* unreachable */
+}
+
+/* error(msg) -> runtime error yang bisa ditangkap try/catch. */
+static Value builtin_error(Node *call, Env *env) {
+    need_args(call, "error", 1);
+    Value v = eval_expr(call->args[0], env);
+    if (v.type != VAL_STRING) {
+        const char *got = value_type_name(v);
+        value_free(v);
+        cp_report("Error line %d: error() requires a string message, got %s\n",
+                  call->line, got);
+        cp_abort();
+    }
+    cp_report("Error line %d: %.*s\n", call->line, v.slen,
+              v.sval ? v.sval : "");
+    value_free(v);
+    cp_abort();
     return value_nil();              /* unreachable */
 }
 
@@ -861,6 +881,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "threading") == 0)
         r = threading_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "supervisor_native") == 0)
+        r = supervisor_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     cp_cleanup_pop(1);
     return r;
@@ -887,6 +909,7 @@ static Value call_builtin_value(int id, Node *call, Env *env) {
         case CP_BI_CHR:    return builtin_chr(call, env);
         case CP_BI_SPAWN:  return builtin_spawn(call, env);
         case CP_BI_EXIT:   return builtin_exit(call, env);
+        case CP_BI_ERROR:  return builtin_error(call, env);
         default:           break;
     }
     cp_report("Error line %d: unknown builtin function\n", call->line);

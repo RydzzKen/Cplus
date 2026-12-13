@@ -7,3 +7,5 @@ bytes: 3 roundtrip: true
 token hex length: 32
 secure compare: true
 hash shape: true
+repr: b'6\x00ab\xff\n\''
+random repr: true true

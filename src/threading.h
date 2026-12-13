@@ -33,6 +33,8 @@
  * thread_new(fn [, args [, name [, daemon]]]), thread_start(t),
  * thread_daemon(t), thread_set_daemon(t, bool) (hanya sebelum start),
  * thread_join(t [, timeout_ms]) -> bool, thread_is_alive(t),
+ * thread_cancel(t [, timeout_ms]) -> bool (minta berhenti di checkpoint/park,
+ * lalu tunggu sampai selesai; thread yang dibatalkan bukan error),
  * thread_name(t), thread_error(t) (nil bila tidak ada error),
  * thread_ident(t), thread_native_id(t),
  * current_thread(), main_thread(), active_count(), thread_enumerate().

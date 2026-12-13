@@ -35,8 +35,12 @@ int   cp_co_spawn(Value fn, Value *args, int nargs);  /* mengambil alih fn/args 
 typedef Value (*CpCoNativeEntry)(void *arg);
 int   cp_co_spawn_native(CpCoNativeEntry entry, void *arg); /* arg berpindah ke coroutine */
 typedef void (*CpCoFinishHook)(int co_id);
-void  cp_co_set_finish_hook(CpCoFinishHook hook); /* dipanggil setelah coroutine selesai */
+void  cp_co_set_finish_hook(CpCoFinishHook hook); /* tambah hook (idempoten); dipanggil setelah coroutine selesai */
+void  cp_co_add_finish_hook(CpCoFinishHook hook); /* seperti cp_co_set_finish_hook */
+void  cp_co_remove_finish_hook(CpCoFinishHook hook);
 int   cp_co_is_done(int id);            /* 1 selesai, 0 belum, -1 invalid */
+int   cp_co_cancel(int id);             /* minta coroutine berhenti di checkpoint/park; 1 bila ditandai */
+int   cp_co_forget(int id);             /* lepas coroutine yang sudah selesai (join + free); 1 bila dilepas */
 int   cp_co_failed(int id);             /* 1 error tak tertangkap, 0 tidak, -1 invalid */
 void  cp_co_error_copy(int id, char *buf, size_t size); /* pesan error coroutine, kosong bila tidak ada */
 int   cp_co_native_id(int id);          /* id thread OS coroutine, -1 belum diketahui */

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.4.1](https://img.shields.io/badge/version-1.4.1-orange.svg)
+![Version: 1.5.0](https://img.shields.io/badge/version-1.5.0-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -32,9 +32,10 @@ for i in range(10) {
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
-  `exit([code])` untuk berhenti dengan kode status
+  `exit([code])` untuk berhenti dengan kode status dan `error(pesan)` untuk error yang dapat ditangkap
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
-- Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, dan `switch_interval`
+- Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
+- **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
@@ -44,7 +45,8 @@ for i in range(10) {
 - Installer source satu langkah lewat `install.sh`
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
-Panduan modul `threading` ada di [docs/threading.md](docs/threading.md).
+Panduan modul `threading` ada di [docs/threading.md](docs/threading.md), dan supervisor native di
+[docs/supervisor.md](docs/supervisor.md).
 Extension VS Code di [`editors/vscode/`](editors/vscode/README.md) menyediakan syntax highlighting,
 diagnostik sintaks, dan autocomplete.
 
@@ -778,6 +780,8 @@ print(crypto.sha256("abc"))                     # ba7816bf...
 | `crypto.random_bytes(n)` | `n` byte acak dari `/dev/urandom` (0–1 MiB, boleh berisi NUL) |
 | `crypto.random_hex(n)` | `2n` karakter hex acak |
 | `crypto.random_int(min, max)` | integer acak inklusif antara `min` dan `max` |
+| `crypto.random_repr(n)` | `n` byte acak dalam bentuk repr ala Python, mis. `b'6\xab@.'` |
+| `crypto.repr(s)` | repr ala Python dari byte string, mis. `b'6\x00ab\xff'` (selalu ASCII) |
 | `crypto.timing_safe_equal(a, b)` | perbandingan constant-time |
 | `crypto.hmac_sha256(key, data)` | HMAC-SHA256, hasil hex |
 | `crypto.pbkdf2(password, salt, iterations, len)` | PBKDF2-HMAC-SHA256, `len` byte hasil (1–1 MiB), hasil hex |
@@ -944,6 +948,7 @@ print(threading.thread_is_alive(t), threading.thread_name(t), threading.thread_e
 | `threading.thread_start(t)` / `threading.thread_join(t [, timeout_ms])` | mulai thread / tunggu selesai, kembalikan bool |
 | `threading.thread_is_alive(t)`, `threading.thread_name(t)`, `threading.thread_ident(t)`, `threading.thread_native_id(t)` | status, nama (`Thread-<n>` default), id coroutine, id thread OS |
 | `threading.thread_error(t)` | pesan error tak tertangkap di thread itu, atau `nil` |
+| `threading.thread_cancel(t [, timeout_ms])` | minta thread berhenti secara kooperatif lalu tunggu selesai, kembalikan bool; thread yang dibatalkan bukan error |
 | `threading.thread_daemon(t)` / `threading.thread_set_daemon(t, bool)` | baca/set daemon (set hanya sebelum start) |
 | `threading.current_thread()`, `threading.main_thread()`, `threading.active_count()`, `threading.thread_enumerate()` | handle thread aktif/main (termasuk main), jumlah & daftar thread hidup |
 
@@ -974,6 +979,8 @@ Perbedaan yang disengaja dari API `threading` bahasa lain:
   bawaan C+ memakai gaya yang sama.
 - **`thread_join` tidak melempar error thread**: ia mengembalikan bool selesai; pesan errornya
   dibaca lewat `threading.thread_error(t)`. (Berbeda dengan `await` task, yang tetap melempar.)
+- **`thread_cancel` bersifat kooperatif**: thread berhenti di checkpoint/park berikutnya dan
+  `thread_error(t)` tetap `nil`; panggilan C yang panjang baru berhenti setelah kembali.
 - **Daemon**: saat program berakhir, thread non-daemon ditunggu sampai selesai; thread daemon
   dibatalkan dan tidak ditunggu pekerjaannya.
 - Timeout selalu dalam **milidetik** (integer), mengikuti `threading.sleep(ms)`.
@@ -981,6 +988,34 @@ Perbedaan yang disengaja dari API `threading` bahasa lain:
   melepas lock itu, menunggu, lalu mengakuisisi ulang sebelum kembali.
 - Pemakaian salah (start dua kali, release lock yang tidak dipegang, release semaphore
   berlebih pada bounded, join thread sendiri) adalah error keras, bukan nilai balik.
+
+**Supervisor gaya OTP**. Driver bawaan `supervisor_native` menjalankan child sebagai coroutine,
+memantau selesainya lewat finish hook, lalu menerapkan strategi `one_for_one`, `one_for_all`, atau
+`rest_for_one`. Paket external **`supervisor`** membungkus driver tersebut dengan API method-style;
+pasang dengan `cplus install supervisor`. Panduan lengkap ada di
+[docs/supervisor.md](docs/supervisor.md) dan
+[cplus-registry/packages/supervisor](https://github.com/RydzzKen/cplus-registry/tree/master/packages/supervisor).
+
+```cplus
+import "supervisor"
+import "threading"
+
+fn worker() {
+  while true { threading.sleep(100) }
+}
+
+let sup = supervisor.start([
+  supervisor.child("worker", worker, {"restart": "permanent"})
+], {"strategy": "rest_for_one", "max_restarts": 3, "max_seconds": 5})
+
+print(sup.status(), sup.which_children()[0]["alive"])
+sup.stop(2000)
+```
+
+Child spec memakai key `id`, `start`, `args`, `restart` (`permanent`/`transient`/`temporary`),
+`shutdown` (ms atau `"brutal_kill"`), dan `type` (`worker`/`supervisor`). Bila restart melewati
+`max_restarts` dalam `max_seconds`, `wait()`/`run()` melempar error yang dapat ditangkap
+`try/catch`. Penghentian bersifat kooperatif; restart tidak me-reset global modul yang dibagi.
 
 **`time`** dan **`datetime`** (bawaan, ditulis dalam C). Waktu dinyatakan sebagai *timestamp*: detik sejak
 1970-01-01 UTC (integer 64-bit). `datetime` memakai zona waktu
@@ -1065,6 +1100,7 @@ src/
   json.[ch]     modul bawaan `json` (parse, baca, dan tulis JSON)
   fs.[ch]       modul bawaan `fs` (file teks dan direktori)
   sqlite.[ch]   driver native internal untuk paket external `sqlite`
+  supervisor.[ch] driver native internal untuk paket external `supervisor`
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
@@ -1079,7 +1115,7 @@ src/
   error.[ch]    penghentian error (keluar di mode file, kembali ke prompt di REPL)
   main.c        CLI dan REPL
 lib/            library standar (ditulis dalam C+)
-docs/           cheat sheet dan panduan (termasuk threading)
+docs/           cheat sheet dan panduan (termasuk threading dan supervisor)
 examples/       contoh program
 tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 ```
@@ -1104,6 +1140,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
   `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
+- Supervisor bersifat kooperatif: tidak ada kill preemptif, link, mailbox, atau reset global saat restart.
 - Baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.
 
 ## Rencana
@@ -1118,4 +1155,5 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server
 - [x] Modul `crypto` fase 1–3 (encoding, random, utilitas, hashing, dan verifikasi)
-- [x] Modul `threading` (thread sebagai objek, lock/event/condition/barrier/semaphore, timer, local, dan `switch_interval`)
+- [x] Modul `threading` (thread sebagai objek, lock/event/condition/barrier/semaphore, timer, local, `thread_cancel`, dan `switch_interval`)
+- [x] Supervisor gaya OTP (`supervisor_native` + paket external `supervisor`)

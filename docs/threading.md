@@ -70,12 +70,32 @@ print(threading.thread_error(t))      # nil kalau tidak ada error
 | `thread_ident(t)` | id coroutine (`nil` sebelum start) |
 | `thread_native_id(t)` | id thread OS (`nil` sebelum start) |
 | `thread_error(t)` | pesan error tak tertangkap di thread, atau `nil` |
+| `thread_cancel(t [, timeout_ms])` | minta thread berhenti, lalu tunggu selesai; `bool` |
 | `thread_daemon(t)` / `thread_set_daemon(t, bool)` | baca/set daemon (set hanya sebelum start) |
 | `current_thread()` / `main_thread()` | handle thread aktif / thread utama |
 | `active_count()` / `thread_enumerate()` | jumlah dan array handle thread hidup |
 
 `thread_join` **tidak** melempar error thread; hasilnya `bool`. Pesan error dibaca lewat
 `thread_error(t)`.
+
+`thread_cancel(t [, timeout_ms])` meminta thread berhenti secara **kooperatif**: flag cancel
+diperiksa di checkpoint evaluator, `yield`, park, dan akhir operasi blocking. Thread yang sedang
+tidur atau menunggu akan keluar pada kesempatan berikutnya; panggilan C yang panjang (misalnya
+HTTP) baru bisa dihentikan setelah panggilan itu kembali. Bila tenggat habis, fungsi
+mengembalikan `false` dan thread tetap ditandai untuk berhenti. Thread yang dibatalkan bukan
+thread gagal, jadi `thread_error(t)` tetap `nil`. Membatalkan main thread atau thread sendiri
+adalah error keras.
+
+```cplus
+fn pekerja() {
+  while true { threading.sleep(10) }
+}
+
+let t = threading.thread_new(pekerja)
+threading.thread_start(t)
+threading.sleep(30)
+print(threading.thread_cancel(t, 2000))   # true
+```
 
 ### Daemon dan akhir program
 
@@ -257,6 +277,7 @@ Pemakaian salah berikut adalah **error keras**, bukan nilai balik:
 - `semaphore_release` berlebihan pada bounded semaphore.
 - `condition_notify` tanpa memegang lock yang terikat.
 - `thread_join` pada thread sendiri.
+- `thread_cancel` pada main thread atau thread pemanggil sendiri.
 - `timeout_ms` negatif selain `-1`.
 - `threading.sleep` dengan nilai negatif.
 
@@ -275,5 +296,6 @@ try {
 ## Lihat juga
 
 - [`examples/async.cp`](../examples/async.cp) — `async fn`, `await`, `spawn`.
+- [Panduan `supervisor_native`](supervisor.md) — restart otomatis gaya OTP di atas coroutine.
 - [`tests/run.sh`](../tests/run.sh) — banyak contoh kecil untuk setiap primitif.
 - [Cheat sheet](cheatsheet.md#threading) — ringkasan API.

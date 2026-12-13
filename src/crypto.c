@@ -245,6 +245,78 @@ static Value crypto_random_hex(int line, Value *args, int argc) {
     return result;
 }
 
+/* ---------------------------------------------------------------- repr */
+
+/* Representasi byte string yang aman dicetak: b'6\xab@.\x0f\xa80'. Byte
+ * yang tidak printable di-escape menjadi \xHH, sehingga hasilnya selalu
+ * ASCII dan aman dicetak atau ditulis ke log. Aturan escape: \\ dan \'
+ * di-escape, \t/\n/\r memakai bentuk pendek, 0x20..0x7e apa adanya. */
+static Value bytes_repr(const char *s, int len) {
+    static const char HEX[] = "0123456789abcdef";
+    if (len < 0 || len > (INT_MAX - 3) / 4) {
+        cp_report("Error line 0: crypto: string is too large to repr\n");
+        cp_abort();
+    }
+    char *out = malloc((size_t)len * 4 + 4);
+    if (!out) {
+        cp_report("Error line 0: crypto: out of memory\n");
+        cp_abort();
+    }
+    size_t o = 0;
+    out[o++] = 'b';
+    out[o++] = '\'';
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
+        case '\'': out[o++] = '\\'; out[o++] = '\''; break;
+        case '\t': out[o++] = '\\'; out[o++] = 't';  break;
+        case '\n': out[o++] = '\\'; out[o++] = 'n';  break;
+        case '\r': out[o++] = '\\'; out[o++] = 'r';  break;
+        default:
+            if (c >= 0x20 && c <= 0x7e) {
+                out[o++] = (char)c;
+            } else {
+                out[o++] = '\\';
+                out[o++] = 'x';
+                out[o++] = HEX[c >> 4];
+                out[o++] = HEX[c & 15];
+            }
+            break;
+        }
+    }
+    out[o++] = '\'';
+    Value result = value_string(out, (int)o);
+    free(out);
+    return result;
+}
+
+static Value crypto_repr(int line, Value *args, int argc) {
+    need_count(line, "repr", argc, 1);
+    int len = 0;
+    const char *s = need_string(line, "repr", args[0], &len, "s");
+    return bytes_repr(s, len);
+}
+
+static Value crypto_random_repr(int line, Value *args, int argc) {
+    need_count(line, "random_repr", argc, 1);
+    int n = need_int(line, "random_repr", args[0], "n");
+    if (n < 0 || n > CRYPTO_MAX_RANDOM) {
+        cp_report("Error line %d: crypto.random_repr() requires 0 <= n <= %d\n",
+                  line, CRYPTO_MAX_RANDOM);
+        cp_abort();
+    }
+    unsigned char *buf = malloc((size_t)n + 1);
+    if (!buf) {
+        cp_report("Error line %d: crypto.random_repr() out of memory\n", line);
+        cp_abort();
+    }
+    random_fill(line, buf, (size_t)n);
+    Value out = bytes_repr((const char *)buf, n);
+    free(buf);
+    return out;
+}
+
 /* ---------------------------------------------------------------- base64 */
 
 static const char B64_STD[] =
@@ -1277,6 +1349,8 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "random_bytes")) return crypto_random_bytes(line, args, argc);
     if (fn_is(fn, fnlen, "random_hex"))   return crypto_random_hex(line, args, argc);
     if (fn_is(fn, fnlen, "random_int"))   return crypto_random_int(line, args, argc);
+    if (fn_is(fn, fnlen, "random_repr"))  return crypto_random_repr(line, args, argc);
+    if (fn_is(fn, fnlen, "repr"))         return crypto_repr(line, args, argc);
     if (fn_is(fn, fnlen, "hmac_sha256")) return crypto_hmac_sha256(line, args, argc);
     if (fn_is(fn, fnlen, "pbkdf2"))      return crypto_pbkdf2(line, args, argc);
     if (fn_is(fn, fnlen, "password_hash"))

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+### Added
+
+- `crypto.repr(s)` returns a Python-style representation of a byte string
+  (`b'6\xab@.'`), escaping non-printable bytes as `\xHH` so the result is always
+  ASCII; `crypto.random_repr(n)` does the same for `n` fresh random bytes from
+  `/dev/urandom` (0–1 MiB), matching the output shape of Python's `os.urandom`.
+- Built-in `error(msg)` raises a catchable runtime error with a string message.
+- `threading.thread_cancel(t [, timeout_ms])` cooperatively stops a thread at
+  its next checkpoint/park and waits for it to finish; cancelled threads are not
+  reported as failed.
+- New native `supervisor_native` driver for OTP-style supervision with
+  `one_for_one`, `one_for_all`, and `rest_for_one` strategies, restart-intensity
+  limits that raise a catchable error, nested supervisors, and cooperative
+  shutdown. The public method-style `supervisor` wrapper lives in cplus-registry.
+
 ## [1.4.1] - 2026-12-13
 
 ### Fixed

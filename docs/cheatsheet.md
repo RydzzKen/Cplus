@@ -23,6 +23,7 @@ Ringkasan sintaks dan fitur C+ v1.2. Untuk penjelasan lebih panjang dan contoh p
 - [HTTP dan JSON](#http-dan-json)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Threading](#threading)
+- [Supervisor](#supervisor)
 - [Argumen skrip](#argumen-skrip)
 - [Batasan penting](#batasan-penting)
 
@@ -312,6 +313,8 @@ try {
 - `return`, `break`, atau `continue` yang lolos keluar dari `finally` adalah error.
 - `exit([code])` menghentikan program dengan kode status 0–255 (default `0`). Blok `finally`
   tetap dijalankan, tetapi `exit` **tidak** dapat ditangkap `catch`.
+- `error(pesan)` melempar error runtime dengan pesan `pesan` (harus string). Error ini dapat
+  ditangkap `try/catch` dan dipakai untuk menandai kegagalan child supervisor.
 
 ## Fungsi bawaan
 
@@ -331,6 +334,7 @@ try {
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
 | `exit([code])` | Akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan, `catch` tidak menangkapnya |
+| `error(pesan)` | Lempar error runtime yang dapat ditangkap `try/catch` |
 
 ## Modul
 
@@ -648,7 +652,8 @@ print(len(binary))                             # 4, termasuk byte NUL
   decode mengembalikan `nil` untuk input invalid.
 - `url_encode/decode` memakai percent-encoding; decode juga mengubah `+` menjadi spasi.
 - `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
-  karakter. `random_int(min, max)` memakai batas inklusif.
+  karakter. `random_int(min, max)` memakai batas inklusif. `random_repr(n)` menghasilkan repr ala
+  Python (`b'6\xab@.'`) yang selalu ASCII; `repr(s)` melakukan hal yang sama untuk byte string apa pun.
 - `hmac_sha256(key, data)` menghasilkan HMAC-SHA256 dalam hex. `pbkdf2(password, salt, iterations, len)`
   menghasilkan PBKDF2-HMAC-SHA256 (`len`: 1–1 MiB byte) dalam hex; keduanya memerlukan OpenSSL.
   PBKDF2 berjalan sinkron dan dapat menahan evaluator selama perhitungan.
@@ -754,6 +759,7 @@ async fn kerja(n) { return n * 2 }
 let t = threading.thread_new(kerja, [21], "pekerja", false)  # fn, args array, nama, daemon
 threading.thread_start(t)                 # start dua kali = error keras
 threading.thread_join(t, 1000)            # bool; error thread tidak dilempar dari join
+threading.thread_cancel(t, 2000)          # minta berhenti kooperatif lalu tunggu; bool
 threading.thread_error(t)                 # pesan error thread, atau nil
 threading.thread_is_alive(t)
 threading.thread_name(t)                  # default "Thread-<n>"
@@ -770,6 +776,9 @@ threading.thread_enumerate()              # array handle thread hidup
 - Saat program berakhir: thread non-daemon ditunggu selesai; thread daemon dibatalkan dan
   tidak ditunggu. Join pada thread yang belum pernah start atau sudah selesai langsung `true`.
   Join thread sendiri adalah error keras.
+- `threading.thread_cancel(t [, timeout_ms])` meminta thread berhenti di checkpoint/park
+  berikutnya lalu menunggu sampai selesai. Thread yang dibatalkan tetap `thread_error(t) == nil`;
+  membatalkan main thread atau diri sendiri adalah error keras.
 - Semua operasi tunggu menerima `timeout_ms` opsional (`-1` atau tanpa argumen = tanpa batas)
   dan mengembalikan `false` bila tenggat habis, kecuali `barrier_wait` yang error keras.
 
@@ -814,7 +823,37 @@ threading.local_get(loc, "kunci")         # per coroutine pemanggil; nil bila be
 ```
 
 Pemakaian salah (start dua kali, release lock tak dipegang, bounded semaphore release
-berlebih, notify tanpa pegang lock, join diri sendiri) adalah error keras berbahasa Inggris.
+berlebih, notify tanpa pegang lock, join diri sendiri, cancel main/diri sendiri) adalah error keras berbahasa Inggris.
+
+## Supervisor
+
+Panduan lengkap ada di [supervisor.md](supervisor.md). Driver bawaan `supervisor_native`
+menjalankan child sebagai coroutine dan me-restart-nya gaya OTP. Paket external
+`supervisor` menyediakan API method-style:
+
+```cplus
+import "supervisor"
+
+fn worker() {
+  while true { threading.sleep(100) }
+}
+
+let sup = supervisor.start([
+  supervisor.child("worker", worker, {"restart": "permanent"})
+], {"strategy": "one_for_one", "max_restarts": 3, "max_seconds": 5})
+
+print(sup.status())
+print(sup.which_children())
+sup.stop(2000)
+```
+
+- Child spec: `id` dan `start` wajib; `args`, `restart` (`permanent`/`transient`/`temporary`),
+  `shutdown` (ms atau `"brutal_kill"`), dan `type` (`worker`/`supervisor`) opsional.
+- Strategi: `one_for_one` (default), `one_for_all`, dan `rest_for_one`.
+- Bila restart melewati `max_restarts` dalam `max_seconds`, supervisor gagal dan
+  `wait()`/`run()` melempar error yang dapat ditangkap `try/catch`.
+- API native: `supervisor_native.start/run/stop/wait/status/reason/which_children/count_children/restart_child/terminate_child`.
+- Pembatalan bersifat kooperatif; `exit()` di child tetap mengakhiri seluruh proses.
 
 ## Argumen skrip
 

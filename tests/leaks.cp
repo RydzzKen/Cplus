@@ -2,6 +2,8 @@
 # Fokus pada jalur yang dulu bocor: member access berantai di dalam loop,
 # closure yang menangkap scope loop, dan churn array/dict/string.
 # Keluarannya harus deterministik; lihat tests/lsan.supp untuk AST.
+import "supervisor_native"
+import "threading"
 
 fn build(n) {
   let out = []
@@ -45,3 +47,27 @@ while round < 500 {
 }
 
 print("leaks", total)
+
+# Churn supervisor: setiap restart membuat coroutine baru. Tanpa cp_co_forget,
+# struct CpCo lama tetap tertaut sampai proses selesai.
+let flaky = {"n": 0}
+fn worker() {
+  flaky["n"] = flaky["n"] + 1
+  if flaky["n"] < 60 { error("restart") }
+  threading.sleep(10)
+}
+let sup = supervisor_native.start([
+  {"id": "flaky", "start": worker}
+], {"max_restarts": 1000, "max_seconds": 10, "tick_ms": 1})
+threading.sleep(400)
+supervisor_native.stop(sup, 2000)
+
+# Child selesai normal dan temporary tidak boleh direstart atau bocor.
+let quick = {"n": 0}
+fn once() { quick["n"] = quick["n"] + 1 }
+let sup2 = supervisor_native.start([
+  {"id": "once", "start": once, "restart": "temporary"}
+], {"tick_ms": 1})
+threading.sleep(100)
+supervisor_native.stop(sup2, 2000)
+print("supervisor", flaky["n"] >= 60, quick["n"])
