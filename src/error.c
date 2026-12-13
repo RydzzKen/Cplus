@@ -30,6 +30,8 @@ static CP_TLS char g_msg[1024];
 static CP_TLS int  g_msg_len = 0;
 static CP_TLS char g_source_path[4096];
 static CP_TLS const char *g_source_text = NULL;
+static CP_TLS int g_err_line = 0;   /* posisi node/token terakhir (caret) */
+static CP_TLS int g_err_col = 0;
 
 /* exit() sedang berjalan: unwinding lewat try/finally, lalu proses keluar. */
 static CP_TLS int g_exit_pending = 0;
@@ -47,6 +49,13 @@ static void message_append(const char *text) {
 void cp_error_source_set(const char *path, const char *text) {
     snprintf(g_source_path, sizeof g_source_path, "%s", path ? path : "");
     g_source_text = text;
+    g_err_line = 0;                 /* sumber baru: posisi lama tidak berlaku */
+    g_err_col = 0;
+}
+
+void cp_error_pos_set(int line, int col) {
+    g_err_line = line;
+    g_err_col = col;
 }
 
 void cp_error_source_get(CPErrorSource *source) {
@@ -104,10 +113,22 @@ void cp_report(const char *fmt, ...) {
             char full[4096];
             int shown = source_len > 800 ? 800 : source_len;
             size_t used = strlen(buf);
-            snprintf(full, sizeof full, "%s%s  --> %.1600s:%d\n  %4d | %.*s%s\n       | ^\n",
-                     buf, used && buf[used - 1] == '\n' ? "" : "\n",
-                     g_source_path, line, line, shown, text,
-                     source_len > shown ? " ..." : "");
+            /* Caret hanya dicetak bila posisi terakhir yang tercatat
+             * berada di baris yang sama dengan pesan error; padding-nya
+             * col-1 spasi supaya '^' jatuh di bawah token penyebab. */
+            int caret_pad = (g_err_line == line && g_err_col >= 1)
+                ? g_err_col - 1 : -1;
+            if (caret_pad > shown) caret_pad = -1;   /* di luar cuplikan yang ditampilkan */
+            if (caret_pad >= 0)
+                snprintf(full, sizeof full, "%s%s  --> %.1600s:%d\n  %4d | %.*s%s\n       | %*s^\n",
+                         buf, used && buf[used - 1] == '\n' ? "" : "\n",
+                         g_source_path, line, line, shown, text,
+                         source_len > shown ? " ..." : "", caret_pad, "");
+            else
+                snprintf(full, sizeof full, "%s%s  --> %.1600s:%d\n  %4d | %.*s%s\n",
+                         buf, used && buf[used - 1] == '\n' ? "" : "\n",
+                         g_source_path, line, line, shown, text,
+                         source_len > shown ? " ..." : "");
             if (g_capture_unhandled) message_append(full);
             else fputs(full, stderr);
         } else {
@@ -161,6 +182,8 @@ void cp_cleanup_unwind(int depth) {
 int cp_cleanup_depth(void) { return g_cleanup_count; }
 
 void cp_cleanup_thread_cleanup(void) {
+    g_err_line = 0;
+    g_err_col = 0;
     cp_cleanup_unwind(0);
     free(g_cleanups);
     g_cleanups = NULL;

@@ -19,12 +19,28 @@ static char peek(Lexer *lx)        { return lx->source[lx->pos]; }
 static char peek_next(Lexer *lx)   { return lx->source[lx->pos + 1]; }
 static char advance(Lexer *lx)     { return lx->source[lx->pos++]; }
 
+/* Kolom 1-based token yang mulai di start: jarak byte dari newline
+ * terakhir sebelum start (BOM di awal file tidak dihitung). Tab dihitung
+ * satu kolom, sama seperti spasi-padding caret di renderer. */
+static int col_at(const char *source, int start) {
+    int ls = start;
+    while (ls > 0 && source[ls - 1] != '\n') ls--;
+    int col = start - ls + 1;
+    if (ls == 0 && start >= 3 &&
+        (unsigned char)source[0] == 0xEF &&
+        (unsigned char)source[1] == 0xBB &&
+        (unsigned char)source[2] == 0xBF)
+        col -= 3;
+    return col < 1 ? 1 : col;
+}
+
 static Token make_token(Lexer *lx, TokenType type, int start, int length) {
     Token t;
     t.type = type;
     t.start = lx->source + start;
     t.length = length;
     t.line = lx->line;
+    t.col = col_at(lx->source, start);
     t.ival = 0;
     t.fval = 0;
     return t;
@@ -237,6 +253,7 @@ Token lexer_next(Lexer *lx) {
                 val = val * 10 + digit;
             }
             if (too_large) {
+                cp_error_pos_set(t.line, t.col);
                 cp_report("Parse error line %d: integer literal too large (max 9223372036854775807)\n",
                           t.line);
                 cp_abort();
@@ -311,6 +328,7 @@ Token lexer_next(Lexer *lx) {
                 advance(lx);
             }
             if (peek(lx) != quote) {
+                cp_error_pos_set(start_line, col_at(lx->source, start));
                 cp_report("Parse error line %d: unclosed string literal (missing closing '%c')\n",
                           start_line, quote);
                 cp_abort();
@@ -349,6 +367,7 @@ Token lexer_next(Lexer *lx) {
             case ',': return make_token(lx, TOK_COMMA,  start, 1);
             case '.': return make_token(lx, TOK_DOT,    start, 1);
             default:
+                cp_error_pos_set(lx->line, col_at(lx->source, start));
                 if (isprint((unsigned char)c))
                     cp_report("Parse error line %d: unexpected character '%c'\n", lx->line, c);
                 else

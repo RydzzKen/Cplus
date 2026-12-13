@@ -6,7 +6,13 @@
 #include <string.h>
 #include <stdio.h>
 
-static Token *peek(Parser *p)   { return &p->tokens[p->pos]; }
+static Token *peek(Parser *p) {
+    Token *t = &p->tokens[p->pos];
+    /* posisi token yang sedang dilihat parser: dipakai renderer error
+     * untuk menaruh caret (barisnya harus cocok dengan pesan error) */
+    cp_error_pos_set(t->line, t->col);
+    return t;
+}
 static Token *advance(Parser *p) { return &p->tokens[p->pos++]; }
 static CP_TLS NodeSource *g_parser_source = NULL;
 
@@ -68,12 +74,30 @@ static void skip_newlines(Parser *p) {
     while (check(p, TOK_NEWLINE)) advance(p);
 }
 
-static Node *new_node(NodeType type, int line) {
+static Node *new_node(NodeType type, Token *tok) {
     Node *n = calloc(1, sizeof(Node));
     n->type = type;
-    n->line = line;
+    n->line = tok ? tok->line : 1;
+    n->col = tok ? tok->col : 1;
     n->source = g_parser_source;
     return n;
+}
+
+/* Geser kolom semua node di pohon e sebesar delta (dipakai untuk
+ * ekspresi interpolasi yang diparse dari potongan teks terpisah). */
+static void shift_node_cols(Node *n, int delta) {
+    if (!n || delta == 0) return;
+    if (n->col > 0) n->col += delta;
+    shift_node_cols(n->left, delta);
+    shift_node_cols(n->right, delta);
+    shift_node_cols(n->operand, delta);
+    shift_node_cols(n->value, delta);
+    shift_node_cols(n->cond, delta);
+    shift_node_cols(n->then_branch, delta);
+    shift_node_cols(n->else_branch, delta);
+    shift_node_cols(n->finally_branch, delta);
+    for (int i = 0; i < n->arg_count; i++) shift_node_cols(n->args[i], delta);
+    for (int i = 0; i < n->stmt_count; i++) shift_node_cols(n->stmts[i], delta);
 }
 
 /* forward */
@@ -126,8 +150,9 @@ static void append_utf8(char *buf, int *o, unsigned cp) {
  * escape lain
  * dibiarkan apa adanya (backslash tetap ada), supaya path seperti "C:\\dir"
  * tidak rusak. */
-static Node *make_str_part(const char *start, int len, int line) {
-    Node *n = new_node(NODE_STRING, line);
+static Node *make_str_part(const char *start, int len, Token *t) {
+    int line = t->line;
+    Node *n = new_node(NODE_STRING, t);
     int has_esc = 0;
     for (int i = 0; i < len; i++) if (start[i] == '\\') { has_esc = 1; break; }
     if (!has_esc) {
@@ -239,9 +264,9 @@ static Node *parse_string_literal(Token *t) {
     /* cek dulu: ada '$' ? kalau tidak, string biasa */
     int special = 0;
     for (int i = 0; i < len; i++) if (s[i] == '$') { special = 1; break; }
-    if (!special) return make_str_part(s, len, t->line);
+    if (!special) return make_str_part(s, len, t);
 
-    Node *n = new_node(NODE_INTERP, t->line);
+    Node *n = new_node(NODE_INTERP, t);
     int cap = 4;
     n->args = malloc(sizeof(Node*) * cap);
     n->arg_count = 0;
@@ -256,10 +281,10 @@ static Node *parse_string_literal(Token *t) {
             i += 2;                    /* \$ dan \\ bukan awal interpolasi */
         } else if (s[i] == '$' && i + 1 < len && s[i + 1] == '$') {
             /* "$$" = tanda '$' literal */
-            PUSH(make_str_part(s + lit, i + 1 - lit, t->line));
+            PUSH(make_str_part(s + lit, i + 1 - lit, t));
             i += 2; lit = i;
         } else if (s[i] == '$' && i + 1 < len && s[i + 1] == '{') {
-            if (i > lit) PUSH(make_str_part(s + lit, i - lit, t->line));
+            if (i > lit) PUSH(make_str_part(s + lit, i - lit, t));
             int internal_brace = 0;
             int j = lexer_find_interp_close(s, len, i + 2, &internal_brace);
             if (j < 0) {
@@ -277,20 +302,26 @@ static Node *parse_string_literal(Token *t) {
             src[elen] = '\0';
             Node *e = parse_expression_source(src, t->line);
             e->line = t->line;
+            /* Kolom di dalam potongan teks relatif terhadap awal potongan;
+             * geser ke posisi aslinya di baris sumber (kalau stringnya
+             * satu baris sampai titik ini). */
+            int has_nl = 0;
+            for (int k = 0; k < i + 2; k++) if (s[k] == '\n') { has_nl = 1; break; }
+            if (!has_nl && t->col > 0) shift_node_cols(e, t->col + i + 2);
             PUSH(e);
             i = j + 1; lit = i;
         } else {
             i++;
         }
     }
-    if (len > lit) PUSH(make_str_part(s + lit, len - lit, t->line));
+    if (len > lit) PUSH(make_str_part(s + lit, len - lit, t));
     #undef PUSH
     return n;
 }
 
 /* ---------- fungsi ---------- */
-static Node *parse_function(Parser *p, int line, int named, int is_async) {
-    Node *n = new_node(NODE_FUNC, line);
+static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
+    Node *n = new_node(NODE_FUNC, tok);
     n->is_async = is_async;
     if (named) {
         Token *nm = advance(p);
@@ -311,7 +342,7 @@ static Node *parse_function(Parser *p, int line, int named, int is_async) {
                 cp_abort();
             }
             advance(p);
-            Node *id = new_node(NODE_IDENT, pt->line);
+            Node *id = new_node(NODE_IDENT, pt);
             id->name = pt->start;
             id->name_len = pt->length;
             if (match(p, TOK_ASSIGN)) {
@@ -329,7 +360,7 @@ static Node *parse_function(Parser *p, int line, int named, int is_async) {
     expect(p, TOK_RPAREN, "')' to close parameters");
     skip_newlines(p);
     if (!check(p, TOK_LBRACE)) {
-        cp_report("Parse error line %d: function requires a '{ ... }' block\n", line);
+        cp_report("Parse error line %d: function requires a '{ ... }' block\n", tok->line);
         cp_abort();
     }
     n->then_branch = parse_block(p);
@@ -351,19 +382,19 @@ static Node *parse_primary(Parser *p) {
             cp_abort();
         }
         advance(p);
-        Node *n = new_node(NODE_NUMBER, t->line);
+        Node *n = new_node(NODE_NUMBER, t);
         n->ival = t->ival;
         return n;
     }
     if (t->type == TOK_FLOAT) {
         advance(p);
-        Node *n = new_node(NODE_FLOAT, t->line);
+        Node *n = new_node(NODE_FLOAT, t);
         n->fval = t->fval;
         return n;
     }
     if (t->type == TOK_LBRACKET) {
         advance(p);
-        Node *n = new_node(NODE_ARRAY, t->line);
+        Node *n = new_node(NODE_ARRAY, t);
         int cap = 4;
         n->args = malloc(sizeof(Node*) * cap);
         skip_newlines(p);
@@ -379,7 +410,7 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_LBRACE) {
         advance(p);
-        Node *n = new_node(NODE_DICT, t->line);
+        Node *n = new_node(NODE_DICT, t);
         int cap = 8;
         n->args = malloc(sizeof(Node*) * cap);
         skip_newlines(p);
@@ -402,33 +433,33 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_TRUE || t->type == TOK_FALSE) {
         advance(p);
-        Node *n = new_node(NODE_BOOL, t->line);
+        Node *n = new_node(NODE_BOOL, t);
         n->ival = (t->type == TOK_TRUE);
         return n;
     }
     if (t->type == TOK_NIL) {
         advance(p);
-        return new_node(NODE_NIL, t->line);
+        return new_node(NODE_NIL, t);
     }
     if (t->type == TOK_IDENT) {
         advance(p);
-        Node *n = new_node(NODE_IDENT, t->line);
+        Node *n = new_node(NODE_IDENT, t);
         n->name = t->start;
         n->name_len = t->length;
         return n;
     }
     if (t->type == TOK_FUNC) {          /* fungsi anonim: fn(a) { ... } */
         advance(p);
-        return parse_function(p, t->line, 0, 0);
+        return parse_function(p, t, 0, 0);
     }
     if (t->type == TOK_ASYNC) {         /* fungsi anonim: async fn(a) { ... } */
         advance(p);
         expect(p, TOK_FUNC, "'fn' after 'async'");
-        return parse_function(p, t->line, 0, 1);
+        return parse_function(p, t, 0, 1);
     }
     if (t->type == TOK_AWAIT) {
         advance(p);
-        Node *n = new_node(NODE_UNARY, t->line);
+        Node *n = new_node(NODE_UNARY, t);
         n->op = TOK_AWAIT;
         n->operand = parse_postfix(p);
         return n;
@@ -448,11 +479,11 @@ static Node *parse_primary(Parser *p) {
         Token *num = peek(p);
         if (num->type == TOK_NUMBER && num->ival == INT64_MIN) {
             advance(p);
-            Node *n = new_node(NODE_NUMBER, t->line);
+            Node *n = new_node(NODE_NUMBER, t);
             n->ival = num->ival;
             return n;
         }
-        Node *n = new_node(NODE_UNARY, t->line);
+        Node *n = new_node(NODE_UNARY, t);
         n->op = TOK_MINUS;
         n->operand = parse_postfix(p);
         return n;
@@ -474,21 +505,22 @@ static Node *parse_postfix(Parser *p) {
                 cp_abort();
             }
             advance(p);
-            Node *m = new_node(NODE_MEMBER, dot->line);
+            Node *m = new_node(NODE_MEMBER, dot);
             m->left = e;
             m->name = nm->start;
             m->name_len = nm->length;
+            m->col = nm->col;   /* error soal member menunjuk namanya */
             e = m;
         } else if (check(p, TOK_LBRACKET)) {
             Token *lb = advance(p);
-            Node *idx = new_node(NODE_INDEX, lb->line);
+            Node *idx = new_node(NODE_INDEX, lb);
             idx->left = e;
             idx->right = parse_expr(p);
             expect(p, TOK_RBRACKET, "']' after index");
             e = idx;
         } else if (check(p, TOK_LPAREN)) {
             Token *lp = advance(p);
-            Node *c = new_node(NODE_CALL, lp->line);
+            Node *c = new_node(NODE_CALL, lp);
             c->left = e;
             int cap = 4;
             c->args = malloc(sizeof(Node*) * cap);
@@ -513,7 +545,7 @@ static Node *parse_factor(Parser *p) {
     Node *left = parse_postfix(p);
     while (check(p, TOK_STAR) || check(p, TOK_SLASH) || check(p, TOK_PERCENT)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_BINARY, op->line);
+        Node *n = new_node(NODE_BINARY, op);
         n->op = op->type;
         n->left = left;
         n->right = parse_postfix(p);
@@ -527,7 +559,7 @@ static Node *parse_term(Parser *p) {
     Node *left = parse_factor(p);
     while (check(p, TOK_PLUS) || check(p, TOK_MINUS)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_BINARY, op->line);
+        Node *n = new_node(NODE_BINARY, op);
         n->op = op->type;
         n->left = left;
         n->right = parse_factor(p);
@@ -542,7 +574,7 @@ static Node *parse_comparison(Parser *p) {
     while (check(p, TOK_GT) || check(p, TOK_LT) || check(p, TOK_GE) ||
            check(p, TOK_LE) || check(p, TOK_EQEQ) || check(p, TOK_NEQ)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_BINARY, op->line);
+        Node *n = new_node(NODE_BINARY, op);
         n->op = op->type;
         n->left = left;
         n->right = parse_term(p);
@@ -555,7 +587,7 @@ static Node *parse_comparison(Parser *p) {
 static Node *parse_not(Parser *p) {
     if (check(p, TOK_NOT)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_UNARY, op->line);
+        Node *n = new_node(NODE_UNARY, op);
         n->op = TOK_NOT;
         n->operand = parse_not(p);
         return n;
@@ -568,7 +600,7 @@ static Node *parse_and(Parser *p) {
     Node *left = parse_not(p);
     while (check(p, TOK_AND)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_BINARY, op->line);
+        Node *n = new_node(NODE_BINARY, op);
         n->op = TOK_AND;
         n->left = left;
         n->right = parse_not(p);
@@ -582,7 +614,7 @@ static Node *parse_or(Parser *p) {
     Node *left = parse_and(p);
     while (check(p, TOK_OR)) {
         Token *op = advance(p);
-        Node *n = new_node(NODE_BINARY, op->line);
+        Node *n = new_node(NODE_BINARY, op);
         n->op = TOK_OR;
         n->left = left;
         n->right = parse_and(p);
@@ -596,7 +628,7 @@ static Node *parse_expr(Parser *p) { return parse_or(p); }
 /* ---------- block ---------- */
 static Node *parse_block(Parser *p) {
     Token *brace = advance(p); /* { */
-    Node *n = new_node(NODE_BLOCK, brace->line);
+    Node *n = new_node(NODE_BLOCK, brace);
     int cap = 8;
     n->stmts = malloc(sizeof(Node*) * cap);
     n->stmt_count = 0;
@@ -627,7 +659,7 @@ static Node *parse_statement(Parser *p) {
     if (t->type == TOK_LET) {
         advance(p);
         Token *name = advance(p); /* ident */
-        Node *n = new_node(NODE_LET, t->line);
+        Node *n = new_node(NODE_LET, t);
         n->name = name->start;
         n->name_len = name->length;
         match(p, TOK_ASSIGN);
@@ -637,7 +669,7 @@ static Node *parse_statement(Parser *p) {
 
     if (t->type == TOK_IF) {
         advance(p);
-        Node *n = new_node(NODE_IF, t->line);
+        Node *n = new_node(NODE_IF, t);
         n->cond = parse_expr(p);
         skip_newlines(p);
         if (check(p, TOK_LBRACE)) n->then_branch = parse_block(p);
@@ -648,7 +680,7 @@ static Node *parse_statement(Parser *p) {
                 n->else_branch = parse_block(p);
             } else if (check(p, TOK_IF)) {
                 /* else if: bungkus 'if' berikutnya dalam blok sintetis */
-                Node *blk = new_node(NODE_BLOCK, peek(p)->line);
+                Node *blk = new_node(NODE_BLOCK, peek(p));
                 blk->stmts = malloc(sizeof(Node*));
                 blk->stmts[0] = parse_statement(p);
                 blk->stmt_count = 1;
@@ -660,7 +692,7 @@ static Node *parse_statement(Parser *p) {
 
     if (t->type == TOK_FOR) {
         advance(p);
-        Node *n = new_node(NODE_FOR, t->line);
+        Node *n = new_node(NODE_FOR, t);
         Token *var = peek(p);
         if (var->type != TOK_IDENT) {
             cp_report("Parse error line %d: for requires a variable name, found %s "
@@ -706,7 +738,7 @@ static Node *parse_statement(Parser *p) {
         /* try { ... } [catch nama { ... }] [finally { ... }]
          * then_branch = try, else_branch = catch, finally_branch = finally */
         advance(p);
-        Node *n = new_node(NODE_TRY, t->line);
+        Node *n = new_node(NODE_TRY, t);
         skip_newlines(p);
         if (!check(p, TOK_LBRACE)) {
             cp_report("Parse error line %d: try requires a '{ ... }' block\n", t->line);
@@ -749,7 +781,7 @@ static Node *parse_statement(Parser *p) {
 
     if (t->type == TOK_WHILE) {
         advance(p);
-        Node *n = new_node(NODE_WHILE, t->line);
+        Node *n = new_node(NODE_WHILE, t);
         n->cond = parse_expr(p);
         skip_newlines(p);
         if (check(p, TOK_LBRACE)) n->then_branch = parse_block(p);
@@ -769,19 +801,19 @@ static Node *parse_statement(Parser *p) {
         if (p->tokens[p->pos + 2].type == TOK_IDENT) {
             advance(p); /* async */
             advance(p); /* fn */
-            return parse_function(p, t->line, 1, 1);
+            return parse_function(p, t, 1, 1);
         }
         return parse_expr(p);           /* anonymous async function expression */
     }
 
     if (t->type == TOK_FUNC && p->tokens[p->pos + 1].type == TOK_IDENT) {
         advance(p);
-        return parse_function(p, t->line, 1, 0);
+        return parse_function(p, t, 1, 0);
     }
 
     if (t->type == TOK_RETURN) {
         advance(p);
-        Node *n = new_node(NODE_RETURN, t->line);
+        Node *n = new_node(NODE_RETURN, t);
         if (!check(p, TOK_NEWLINE) && !check(p, TOK_RBRACE) && !check(p, TOK_EOF))
             n->value = parse_expr(p);
         return n;
@@ -796,7 +828,7 @@ static Node *parse_statement(Parser *p) {
             cp_abort();
         }
         advance(p);
-        Node *n = new_node(NODE_IMPORT, t->line);
+        Node *n = new_node(NODE_IMPORT, t);
         n->start = s->start + 1;
         n->length = s->length - 2;
         return n;
@@ -804,14 +836,14 @@ static Node *parse_statement(Parser *p) {
 
     if (t->type == TOK_BREAK || t->type == TOK_CONTINUE) {
         advance(p);
-        return new_node(t->type == TOK_BREAK ? NODE_BREAK : NODE_CONTINUE, t->line);
+        return new_node(t->type == TOK_BREAK ? NODE_BREAK : NODE_CONTINUE, t);
     }
 
     /* assignment: nama = ekspresi (variabel harus sudah di-let) */
     if (t->type == TOK_IDENT && p->tokens[p->pos + 1].type == TOK_ASSIGN) {
         advance(p); /* ident */
         advance(p); /* = */
-        Node *n = new_node(NODE_ASSIGN, t->line);
+        Node *n = new_node(NODE_ASSIGN, t);
         n->name = t->start;
         n->name_len = t->length;
         n->value = parse_expr(p);
@@ -825,7 +857,7 @@ static Node *parse_statement(Parser *p) {
                 cp_report("Parse error line %d: assignment target must be an array index or dictionary key\n", t->line);
                 cp_abort();
             }
-            Node *n = new_node(NODE_INDEX_ASSIGN, t->line);
+            Node *n = new_node(NODE_INDEX_ASSIGN, t);
             n->left = target;
             n->value = parse_expr(p);
             return n;
@@ -873,7 +905,7 @@ Node *parse(const char *source) {
     p.count = count;
     p.pos = 0;
 
-    Node *prog = new_node(NODE_PROGRAM, 1);
+    Node *prog = new_node(NODE_PROGRAM, &p.tokens[0]);
     int cap = 16;
     prog->stmts = malloc(sizeof(Node*) * cap);
     prog->stmt_count = 0;

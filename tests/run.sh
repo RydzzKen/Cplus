@@ -1168,6 +1168,22 @@ error_file=$(mktemp)
 printf 'let aman = 1\nprint(1 / 0)\n' > "$error_file"
 expect_err "lokasi file + nomor baris" "$error_file:2" 1 "$CPLUS" "$error_file"
 expect_err "cuplikan baris error" "print(1 / 0)" 1 "$CPLUS" "$error_file"
+# caret '^' harus jatuh di token penyebab: padding = col-1 spasi
+caret_exp=$(printf '       | %26s^' '')
+expect_eq "caret di operator overflow" "Error line 1: integer overflow
+  --> <command line>:1
+     1 | print(9223372036854775807 + 1)
+$caret_exp" "$("$CPLUS" -e 'print(9223372036854775807 + 1)' 2>&1)"
+caret_exp=$(printf '       | %12s^' '')
+expect_eq "caret di operator / (indentasi)" "Error line 1: division by zero
+  --> <command line>:1
+     1 |     print(1 / 0)
+$caret_exp" "$("$CPLUS" -e '    print(1 / 0)' 2>&1)"
+caret_exp=$(printf '       | %8s^' '')
+expect_eq "caret di literal kebesaran" "Parse error line 1: integer literal too large (max 9223372036854775807)
+  --> <command line>:1
+     1 | let x = 9223372036854775808
+$caret_exp" "$("$CPLUS" -e 'let x = 9223372036854775808' 2>&1)"
 rm -f "$error_file"
 expect_err "lokasi error di modul" "error_module.cp:2" 1 "$CPLUS" tests/fixtures/error_main.cp
 expect_err "cuplikan error di modul" "return 1 / 0" 1 "$CPLUS" tests/fixtures/error_main.cp

@@ -76,6 +76,7 @@ typedef struct {
     const char *start;  /* pointer ke source      */
     int         length; /* panjang teks di source */
     int         line;   /* baris (buat error msg) */
+    int         col;    /* kolom 1-based dari awal baris, hitung byte (buat caret error) */
 
     /* nilai yang sudah di-parse (opsional, diisi lexer) */
     int64_t ival;       /* untuk TOK_NUMBER       */

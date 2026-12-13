@@ -44,6 +44,7 @@ typedef struct {
 struct Node {
     NodeType type;
     int line;
+    int col;            /* kolom token pembentuk node (1-based); buat caret error */
     NodeSource *source;
 
     /* literals */

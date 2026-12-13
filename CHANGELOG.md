@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-13
+
+### Fixed
+
+- Error source snippets now place the `^` marker under the exact token that
+  caused the error (tokens and AST nodes carry a 1-based byte column), instead
+  of always pointing at the first character of the line.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

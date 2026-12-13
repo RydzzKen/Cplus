@@ -79,7 +79,16 @@ static void eval_scope_release(Env *scope) {
 }
 
 static void use_node_source(Node *n) {
-    if (n && n->source) cp_error_source_set(n->source->path, n->source->text);
+    if (n && n->source) {
+        cp_error_source_set(n->source->path, n->source->text);
+        cp_error_pos_set(n->line, n->col);
+    }
+}
+
+/* Titik error = node pelapor (mis. operator biner), bukan node operand
+ * terakhir yang dievaluasi sebelum error dilaporkan. */
+static void err_node_pos(Node *n) {
+    if (n) cp_error_pos_set(n->line, n->col);
 }
 
 static int    g_argc = 0;      /* argumen skrip (setelah nama file) */
@@ -210,8 +219,9 @@ static int checked_mul(int64_t a, int64_t b, int64_t *out) {
     return 1;
 }
 
-static void overflow_abort(int line) {
-    cp_report("Error line %d: integer overflow\n", line);
+static void overflow_abort(Node *n) {
+    err_node_pos(n);
+    cp_report("Error line %d: integer overflow\n", n->line);
     cp_abort();
 }
 
@@ -242,6 +252,7 @@ static Value eval_binary(Node *n, Env *env) {
         out = value_string(buf, lx + ly);
         free(x); free(y); free(buf);
     } else {
+        err_node_pos(n);   /* error operator menunjuk operatornya */
         int ln = l.type == VAL_NUMBER || l.type == VAL_FLOAT;
         int rn = r.type == VAL_NUMBER || r.type == VAL_FLOAT;
         if (!ln || !rn) {
@@ -261,7 +272,7 @@ static Value eval_binary(Node *n, Env *env) {
                 if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv + rv);
                 else {
                     int64_t v;
-                    if (!checked_add(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    if (!checked_add(l.ival, r.ival, &v)) overflow_abort(n);
                     out = value_number(v);
                 }
                 break;
@@ -269,7 +280,7 @@ static Value eval_binary(Node *n, Env *env) {
                 if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv - rv);
                 else {
                     int64_t v;
-                    if (!checked_sub(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    if (!checked_sub(l.ival, r.ival, &v)) overflow_abort(n);
                     out = value_number(v);
                 }
                 break;
@@ -277,7 +288,7 @@ static Value eval_binary(Node *n, Env *env) {
                 if (l.type == VAL_FLOAT || r.type == VAL_FLOAT) out = value_float(lv * rv);
                 else {
                     int64_t v;
-                    if (!checked_mul(l.ival, r.ival, &v)) overflow_abort(n->line);
+                    if (!checked_mul(l.ival, r.ival, &v)) overflow_abort(n);
                     out = value_number(v);
                 }
                 break;
@@ -286,13 +297,13 @@ static Value eval_binary(Node *n, Env *env) {
                 /* INT64_MIN / -1 tidak muat int64 dan menjebak SIGFPE di C. */
                 if (l.type == VAL_NUMBER && r.type == VAL_NUMBER &&
                     l.ival == INT64_MIN && r.ival == -1)
-                    overflow_abort(n->line);
+                    overflow_abort(n);
                 out = (l.type == VAL_NUMBER && r.type == VAL_NUMBER) ? value_number(l.ival / r.ival) : value_float(lv / rv);
                 break;
             case TOK_PERCENT:
                 if (r.ival == 0) { cp_report("Error line %d: modulo by zero\n", n->line); cp_abort(); }
                 if (l.ival == INT64_MIN && r.ival == -1)
-                    overflow_abort(n->line);
+                    overflow_abort(n);
                 out = value_number(l.ival % r.ival);
                 break;
             /* Dua integer dibandingkan eksak sebagai int64; campuran
@@ -380,6 +391,7 @@ static Value spawn_function_call(Value fn, Node **arg_nodes, int nargs,
 
 /* panggil fungsi buatan user */
 static Value call_function(Node *call, Value f, Env *env) {
+    err_node_pos(call->left);
     Node *fn = f.fn;
     if (!function_arity_valid(fn, call->arg_count, call->line)) {
         value_free(f);
@@ -834,6 +846,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     ValueArgsCleanup cleanup = { .values = args, .count = argc };
     cp_cleanup_push(cleanup_value_args, &cleanup);
     for (int i = 0; i < argc; i++) args[i] = eval_expr(call->args[i], env);
+    err_node_pos(m);   /* error modul native menunjuk nama fungsinya */
     Value r;
     if      (strcmp(mod, "http") == 0) r = http_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "time") == 0) r = time_call(call->line, m->name, m->name_len, args, argc);
@@ -858,6 +871,7 @@ static Value call_native(Node *call, Env *env, const char *mod) {
  * yang didefinisikan user mengalahkan builtin karena NODE_IDENT mengecek
  * env lebih dulu (lihat builtin_id_for_name). */
 static Value call_builtin_value(int id, Node *call, Env *env) {
+    err_node_pos(call->left);   /* error jumlah argumen menunjuk nama builtin */
     switch (id) {
         case CP_BI_PRINT:  return builtin_print(call, env);
         case CP_BI_INPUT:  return builtin_input(call, env);
@@ -900,6 +914,7 @@ static Value eval_call(Node *n, Env *env) {
         return call_builtin_value(id, n, env);
     }
     if (f.type != VAL_FUNC) {
+        err_node_pos(n->left);
         const char *got = value_type_name(f);
         if (n->left->type == NODE_IDENT)
             cp_report("Error line %d: '%.*s' is not a function (got %s)\n",
@@ -910,6 +925,7 @@ static Value eval_call(Node *n, Env *env) {
         value_free(f);
         cp_abort();
     }
+    err_node_pos(n->left);   /* error aritmetika panggilan menunjuk callee */
     Value result = f.fn->is_async
         ? spawn_function_call(f, n->args, n->arg_count, env, n->line)
         : call_function(n, f, env);
@@ -1002,7 +1018,7 @@ static Value eval_expr(Node *n, Env *env) {
             /* -INT64_MIN tidak muat di int64: overflow, bukan wrap.
              * Literal -9223372036854775808 tidak melewati jalur ini
              * (dilipat parser). */
-            else if (v.ival == INT64_MIN) overflow_abort(n->line);
+            else if (v.ival == INT64_MIN) overflow_abort(n);
             else v.ival = -v.ival;
             return v;
         }
