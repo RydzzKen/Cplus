@@ -31,6 +31,11 @@ const char *token_type_name(TokenType type) {
         case TOK_STAR:    return "TOK_STAR";
         case TOK_SLASH:   return "TOK_SLASH";
         case TOK_PERCENT: return "TOK_PERCENT";
+        case TOK_PLUS_ASSIGN: return "TOK_PLUS_ASSIGN";
+        case TOK_MINUS_ASSIGN: return "TOK_MINUS_ASSIGN";
+        case TOK_STAR_ASSIGN: return "TOK_STAR_ASSIGN";
+        case TOK_SLASH_ASSIGN: return "TOK_SLASH_ASSIGN";
+        case TOK_PERCENT_ASSIGN: return "TOK_PERCENT_ASSIGN";
         case TOK_AND:     return "TOK_AND";
         case TOK_OR:      return "TOK_OR";
         case TOK_NOT:     return "TOK_NOT";

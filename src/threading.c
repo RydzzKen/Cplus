@@ -48,7 +48,12 @@ static void sleep_ms(long long ms) {
     struct timespec ts, rem;
     ts.tv_sec  = (time_t)(ms / 1000);
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
-    while (nanosleep(&ts, &rem) != 0) ts = rem;   /* lanjut kalau terpotong sinyal */
+    while (nanosleep(&ts, &rem) != 0) {
+        /* terpotong sinyal: bila Ctrl+C dan kita coroutine utama, lempar
+         * KeyboardInterrupt; selain itu lanjutkan sisa tidur */
+        if (cp_co_is_main()) cp_sigint_check();
+        ts = rem;
+    }
 }
 
 /* Tabel handle primitif sinkronisasi. Id yang dikembalikan ke skrip adalah

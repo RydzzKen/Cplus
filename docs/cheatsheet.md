@@ -84,11 +84,15 @@ let nama = "Dunia"
 let jumlah = 3
 
 jumlah = jumlah + 1               # variabel harus dibuat dengan let lebih dulu
+jumlah += 1                       # sama dengan jumlah = jumlah + 1
 print("Halo, ${nama}!")
 ```
 
 - Nama variabel membedakan huruf besar/kecil; huruf, angka, dan `_` dapat dipakai (karakter pertama
   bukan angka).
+- Operator assignment majemuk `+=`, `-=`, `*=`, `/=`, `%=` berfungsi untuk variabel, indeks array,
+  dan member/key dictionary (mis. `PORT += 1`, `a[i] *= 2`, `d.k -= 1`); operator dasarnya sama
+  persis dengan operator biner biasa, termasuk overflow integer dan bagi-nol.
 - Baris baru atau `;` memisahkan pernyataan. Blok kode ditulis dengan `{ ... }`.
 - Gunakan koma untuk memisahkan argumen fungsi atau elemen koleksi.
 
@@ -315,6 +319,19 @@ try {
   tetap dijalankan, tetapi `exit` **tidak** dapat ditangkap `catch`.
 - `error(pesan)` melempar error runtime dengan pesan `pesan` (harus string). Error ini dapat
   ditangkap `try/catch` dan dipakai untuk menandai kegagalan child supervisor.
+- `Ctrl+C` (SIGINT) melempar error `"KeyboardInterrupt"` yang dapat ditangkap `try/catch`:
+
+  ```cplus
+  try {
+    while true { }
+  } catch err {
+    if err == "KeyboardInterrupt" { print("berhenti") }
+  }
+  ```
+
+  Bila tidak ditangkap, program berhenti dengan status `130`. Interupsi hanya diperiksa di
+  titik kooperatif (akhir statement, kepala loop, `park`/`sleep`); panggilan native yang
+  panjang (mis. `http.get`) baru berhenti setelah selesai.
 
 ## Fungsi bawaan
 

@@ -85,6 +85,21 @@ static void secret_check_interrupted(int line, const char *fn, int cleanup_depth
     if (!sig) return;
 
     cp_cleanup_unwind(cleanup_depth);
+    {
+        /* Handler SIGINT runtime hanya menandai flag; bila handler yang
+         * dipulihkan adalah handler itu, kembalikan ke SIG_DFL supaya
+         * raise() di bawah benar-benar mematikan proses oleh sinyal. */
+        struct sigaction cur;
+        memset(&cur, 0, sizeof cur);
+        if (sigaction(sig, NULL, &cur) == 0 &&
+            cp_sigint_is_our_handler(cur.sa_handler)) {
+            struct sigaction dfl;
+            memset(&dfl, 0, sizeof dfl);
+            dfl.sa_handler = SIG_DFL;
+            sigemptyset(&dfl.sa_mask);
+            (void)sigaction(sig, &dfl, NULL);
+        }
+    }
     (void)raise(sig);  /* Restore the caller's original signal behavior. */
     secret_die(line, fn, "was interrupted");
 }

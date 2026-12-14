@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-14
+
+### Added
+
+- Compound assignment operators `+=`, `-=`, `*=`, `/=`, `%=` for variables,
+  array indices, and dictionary keys/members (e.g. `PORT += 1`). They reuse the
+  plain binary operators, including checked integer overflow, division/modulo
+  by zero errors, and string concatenation with `+=`.
+- `Ctrl+C` (SIGINT) now raises a catchable `"KeyboardInterrupt"` error at
+  cooperative checkpoints (statement boundaries, loop heads, park/sleep).
+  Uncaught, the process exits with status 130. Long native calls still run to
+  completion first, like cooperative thread cancellation.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

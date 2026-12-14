@@ -343,6 +343,11 @@ Token lexer_next(Lexer *lx) {
         int start = lx->pos;
         if (c == '>' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_GE, start, 2); }
         if (c == '<' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_LE, start, 2); }
+        if (c == '+' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_PLUS_ASSIGN, start, 2); }
+        if (c == '-' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_MINUS_ASSIGN, start, 2); }
+        if (c == '*' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_STAR_ASSIGN, start, 2); }
+        if (c == '/' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_SLASH_ASSIGN, start, 2); }
+        if (c == '%' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_PERCENT_ASSIGN, start, 2); }
         if (c == '=' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_EQEQ, start, 2); }
         if (c == '!' && peek_next(lx) == '=') { advance(lx); advance(lx); return make_token(lx, TOK_NEQ, start, 2); }
 

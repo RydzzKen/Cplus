@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "datetime.h"
 #include "error.h"
+#include "coroutine.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +45,10 @@ static void sleep_ms(long long ms) {
     struct timespec ts, rem;
     ts.tv_sec  = (time_t)(ms / 1000);
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
-    while (nanosleep(&ts, &rem) != 0) ts = rem;   /* lanjut kalau terpotong sinyal */
+    while (nanosleep(&ts, &rem) != 0) {
+        if (cp_co_is_main()) cp_sigint_check();
+        ts = rem;
+    }
 }
 
 Value time_call(int line, const char *fn, int fnlen, Value *args, int argc) {

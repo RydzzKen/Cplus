@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <signal.h>
 
 /* Semua state di bawah ini milik satu eksekusi: tumpukan try dan pesan error
  * tidak boleh tercampur antar coroutine (lihat src/context.h). */
@@ -36,6 +37,18 @@ static CP_TLS int g_err_col = 0;
 /* exit() sedang berjalan: unwinding lewat try/finally, lalu proses keluar. */
 static CP_TLS int g_exit_pending = 0;
 static CP_TLS int g_exit_code = 0;
+
+/* SIGINT (Ctrl+C) dari OS: handler hanya boleh set flag ini. Flag diubah
+ * menjadi error catchable "KeyboardInterrupt" di cp_sigint_check(). */
+static volatile sig_atomic_t g_sigint_pending = 0;
+/* 1 saat KeyboardInterrupt sedang dilempar: bila tidak ada try yang
+ * menangkap dan bukan mode REPL, proses keluar dengan status 130. */
+static CP_TLS int g_sigint_exit = 0;
+
+static void cp_sigint_handler(int sig) {
+    (void)sig;
+    g_sigint_pending = 1;
+}
 
 static void message_append(const char *text) {
     size_t n = strlen(text);
@@ -140,6 +153,37 @@ void cp_report(const char *fmt, ...) {
     message_append(buf);             /* dalam try: tampung untuk blok catch */
 }
 
+void cp_sigint_install(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = cp_sigint_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;   /* tanpa SA_RESTART: baca/park yang menunggu bisa EINTR */
+    (void)sigaction(SIGINT, &sa, NULL);
+}
+
+int cp_sigint_pending(void) { return g_sigint_pending; }
+
+int cp_sigint_take(void) {
+    int pending = g_sigint_pending;
+    g_sigint_pending = 0;
+    return pending;
+}
+
+void cp_sigint_mark_exit(void) { g_sigint_exit = 1; }
+
+int cp_sigint_is_our_handler(void (*handler)(int)) {
+    return handler == cp_sigint_handler;
+}
+
+void cp_sigint_check(void) {
+    if (!g_sigint_pending) return;
+    g_sigint_pending = 0;
+    g_sigint_exit = 1;
+    cp_report("KeyboardInterrupt\n");
+    cp_abort();
+}
+
 void cp_try_push(jmp_buf *jb) {
     if (g_try_top >= MAX_TRY) {      /* try bersarang terlalu dalam */
         g_try_top = 0;
@@ -204,6 +248,7 @@ void cp_abort(void) {
     if (g_try_top > 0) {             /* ada try di atas: lompat ke catch-nya */
         int index = --g_try_top;
         jmp_buf *jb = g_try[index];
+        g_sigint_exit = 0;           /* tertangkap: bukan lagi exit 130 */
         cp_cleanup_unwind(g_try_cleanup[index]);
         longjmp(*jb, 1);
     }
@@ -213,7 +258,11 @@ void cp_abort(void) {
         fflush(stderr);
         exit(g_exit_code);
     }
-    if (g_armed) longjmp(g_jmp, 1);
+    if (g_armed) {                   /* REPL: kembali ke prompt */
+        g_sigint_exit = 0;
+        longjmp(g_jmp, 1);
+    }
+    if (g_sigint_exit) exit(130);    /* KeyboardInterrupt tak tertangkap */
     exit(1);
 }
 

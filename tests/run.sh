@@ -879,6 +879,47 @@ let t = threading.thread_new(worker)
 threading.thread_start(t)
 threading.thread_join(t)
 print(seen["err"])')"
+# SIGINT (Ctrl+C): KeyboardInterrupt yang dapat ditangkap; tak tertangkap -> exit 130
+ki_tmp=$(mktemp)
+cat > "$ki_tmp" <<'CP_EOF'
+try {
+  while true {
+  }
+} catch err {
+  print("caught", err)
+}
+CP_EOF
+"$CPLUS" "$ki_tmp" > "$ki_tmp.out" 2>&1 &
+ki_pid=$!
+sleep 1
+kill -INT "$ki_pid"
+wait "$ki_pid"; ki_code=$?
+expect_eq "SIGINT tertangkap catch" "caught KeyboardInterrupt 0" "$(cat "$ki_tmp.out") $ki_code"
+cat > "$ki_tmp" <<'CP_EOF'
+import "threading"
+try {
+  threading.sleep(30000)
+} catch err {
+  print("caught", err)
+}
+CP_EOF
+"$CPLUS" "$ki_tmp" > "$ki_tmp.out" 2>&1 &
+ki_pid=$!
+sleep 1
+kill -INT "$ki_pid"
+wait "$ki_pid"; ki_code=$?
+expect_eq "SIGINT saat sleep tertangkap" "caught KeyboardInterrupt 0" "$(cat "$ki_tmp.out") $ki_code"
+cat > "$ki_tmp" <<'CP_EOF'
+while true {
+}
+CP_EOF
+"$CPLUS" "$ki_tmp" > "$ki_tmp.out" 2>&1 &
+ki_pid=$!
+sleep 1
+kill -INT "$ki_pid"
+wait "$ki_pid"; ki_code=$?
+expect_eq "SIGINT tak tertangkap" "KeyboardInterrupt 130" "$(cat "$ki_tmp.out") $ki_code"
+rm -f "$ki_tmp" "$ki_tmp.out"
 expect_eq "thread current main enumerate" "true true 2 true true true" "$("$CPLUS" -e 'import "threading"
 let seen = {}
 async fn worker() {
@@ -1220,6 +1261,27 @@ expect_err "pembagian nol"   "division by zero"        1 "$CPLUS" -e 'print(1 / 
 expect_err "modulo nol"      "modulo by zero"          1 "$CPLUS" -e 'print(1 % 0)'
 expect_err "variabel hilang" "unknown variable 'zzz'"  1 "$CPLUS" -e 'print(zzz)'
 expect_err "assign tanpa let" "is not defined"         1 "$CPLUS" -e 'x = 3'
+expect_eq "compound assign variabel" "8001 1 ha!" "$("$CPLUS" -e 'let PORT = 8000
+PORT += 1
+let x = 10
+x -= 3
+x *= 4
+x /= 5
+x %= 4
+let s = "ha"
+s += "!"
+print(PORT, x, s)')"
+expect_eq "compound assign index/member" "[1, 12, 3] {n: 10}" "$("$CPLUS" -e 'let a = [1, 2, 3]
+a[1] += 10
+let d = {"n": 5}
+d["n"] *= 3
+d.n -= 5
+print(a, d)')"
+expect_err "compound assign tanpa let" "is not defined" 1 "$CPLUS" -e 'x += 1'
+expect_err "compound assign bagi nol" "division by zero" 1 "$CPLUS" -e 'let x = 1
+x /= 0'
+expect_err "compound assign target salah" "compound assignment target must be" 1 "$CPLUS" -e 'let x = 1
+x + 1 += 2'
 expect_err "jumlah argumen"  "expects 1 argument"      1 "$CPLUS" -e 'fn f(a) { return a }
 f(1, 2)'
 expect_err "modul tidak ada" "not found"               1 "$CPLUS" -e 'import "tidak_ada"'

@@ -16,6 +16,7 @@ typedef enum {
     NODE_LET,
     NODE_ASSIGN,
     NODE_INDEX_ASSIGN,
+    NODE_COMPOUND_ASSIGN,
     NODE_PRINT,
     NODE_CALL,
     NODE_MEMBER,

@@ -44,6 +44,11 @@ typedef enum {
     TOK_STAR,       /* *          */
     TOK_SLASH,      /* /          */
     TOK_PERCENT,    /* %          */
+    TOK_PLUS_ASSIGN,   /* +=         */
+    TOK_MINUS_ASSIGN,  /* -=         */
+    TOK_STAR_ASSIGN,   /* *=         */
+    TOK_SLASH_ASSIGN,  /* /=         */
+    TOK_PERCENT_ASSIGN,/* %=         */
     TOK_GT,         /* >          */
     TOK_LT,         /* <          */
     TOK_GE,         /* >=         */

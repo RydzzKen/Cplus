@@ -115,6 +115,12 @@ static void repl(void) {
             fflush(stdout);
             char line[1024];
             if (!fgets(line, sizeof(line), stdin)) {
+                if (cp_sigint_take()) {           /* Ctrl+C di prompt: batalkan baris/blok ini */
+                    printf("\n");
+                    clearerr(stdin);
+                    cancelled = 1;
+                    break;
+                }
                 if (first) {                      /* Ctrl+D di prompt utama: keluar */
                     printf("\nbye!\n");
                     cp_error_arm(0);
@@ -372,6 +378,8 @@ int main(int argc, char **argv) {
         free(src);
         return 0;
     }
+
+    cp_sigint_install();   /* hanya jalur run/REPL: Ctrl+C -> KeyboardInterrupt */
 
     if (code) {
         module_init(argv[0], NULL);

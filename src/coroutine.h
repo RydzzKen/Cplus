@@ -56,6 +56,8 @@ int  cp_co_park(CpCoWaitQueue *queue, int timeout_ms); /* park coroutine aktif; 
 int  cp_co_wake_one(CpCoWaitQueue *queue);  /* bangunkan penunggu paling depan (FIFO) */
 int  cp_co_wake_all(CpCoWaitQueue *queue);  /* bangunkan semua penunggu, urut FIFO */
 int   cp_co_self_id(void);              /* id coroutine aktif, -1 bila tidak ada */
+int   cp_co_is_main(void);              /* 1 bila coroutine aktif adalah utama */
+void  cp_co_sigint_check(void);         /* lempar KeyboardInterrupt, hanya di utama */
 void  cp_co_yield(void);                /* beri kesempatan coroutine lain jalan */
 int   cp_co_set_switch_interval(int ms); /* set interval saklar checkpoint; kembali nilai lama */
 int   cp_co_switch_interval(void);      /* interval saklar saat ini (ms, 0 = tiap checkpoint) */

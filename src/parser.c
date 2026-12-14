@@ -652,6 +652,19 @@ static Node *parse_block(Parser *p) {
 }
 
 /* ---------- statement ---------- */
+
+/* operator assignment majemuk (+=, -=, ...) -> operator biner dasarnya */
+static int compound_base_op(TokenType t, TokenType *op) {
+    switch (t) {
+        case TOK_PLUS_ASSIGN:    *op = TOK_PLUS;    return 1;
+        case TOK_MINUS_ASSIGN:   *op = TOK_MINUS;   return 1;
+        case TOK_STAR_ASSIGN:    *op = TOK_STAR;    return 1;
+        case TOK_SLASH_ASSIGN:   *op = TOK_SLASH;   return 1;
+        case TOK_PERCENT_ASSIGN: *op = TOK_PERCENT; return 1;
+        default: return 0;
+    }
+}
+
 static Node *parse_statement(Parser *p) {
     skip_newlines(p);
     Token *t = peek(p);
@@ -850,8 +863,37 @@ static Node *parse_statement(Parser *p) {
         return n;
     }
 
+    /* assignment majemuk pada variabel: nama op= ekspresi */
+    {
+        TokenType base_op;
+        if (t->type == TOK_IDENT &&
+            compound_base_op(p->tokens[p->pos + 1].type, &base_op)) {
+            advance(p); /* ident */
+            advance(p); /* op= */
+            Node *n = new_node(NODE_COMPOUND_ASSIGN, t);
+            n->op = base_op;
+            n->name = t->start;
+            n->name_len = t->length;
+            n->value = parse_expr(p);
+            return n;
+        }
+    }
+
     if (t->type == TOK_IDENT) {
         Node *target = parse_expr(p);
+        TokenType base_op;
+        if (compound_base_op(peek(p)->type, &base_op)) {
+            advance(p); /* op= */
+            if (target->type != NODE_INDEX && target->type != NODE_MEMBER) {
+                cp_report("Parse error line %d: compound assignment target must be an array index or dictionary key\n", t->line);
+                cp_abort();
+            }
+            Node *n = new_node(NODE_COMPOUND_ASSIGN, t);
+            n->op = base_op;
+            n->left = target;
+            n->value = parse_expr(p);
+            return n;
+        }
         if (match(p, TOK_ASSIGN)) {
             if (target->type != NODE_INDEX && target->type != NODE_MEMBER) {
                 cp_report("Parse error line %d: assignment target must be an array index or dictionary key\n", t->line);

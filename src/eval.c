@@ -227,18 +227,9 @@ static void overflow_abort(Node *n) {
     cp_abort();
 }
 
-static Value eval_binary(Node *n, Env *env) {
-    Value l = eval_expr(n->left, env);
-
-    /* and / or: short-circuit, hasilnya salah satu operand (seperti Lua) */
-    if (n->op == TOK_AND || n->op == TOK_OR) {
-        int truthy = is_truthy(value_copy(l));
-        if (n->op == TOK_AND ? !truthy : truthy) return l;
-        value_free(l);
-        return eval_expr(n->right, env);
-    }
-
-    Value r = eval_expr(n->right, env);
+/* Terapkan operator biner pada dua nilai yang sudah dievaluasi.
+ * Pemanggil tetap memiliki l/r dan harus membebaskannya. */
+static Value binary_values(Node *n, Value l, Value r) {
     Value out = value_nil();
 
     if (n->op == TOK_EQEQ || n->op == TOK_NEQ) {          /* == dan != untuk semua tipe */
@@ -317,6 +308,22 @@ static Value eval_binary(Node *n, Env *env) {
             default: break;
         }
     }
+    return out;
+}
+
+static Value eval_binary(Node *n, Env *env) {
+    Value l = eval_expr(n->left, env);
+
+    /* and / or: short-circuit, hasilnya salah satu operand (seperti Lua) */
+    if (n->op == TOK_AND || n->op == TOK_OR) {
+        int truthy = is_truthy(value_copy(l));
+        if (n->op == TOK_AND ? !truthy : truthy) return l;
+        value_free(l);
+        return eval_expr(n->right, env);
+    }
+
+    Value r = eval_expr(n->right, env);
+    Value out = binary_values(n, l, r);
     value_free(l);
     value_free(r);
     return out;
@@ -854,6 +861,87 @@ static int assign_index(Node *n, Env *env) {
     return SIG_NONE;
 }
 
+/* Assignment majemuk (x += e, a[i] *= e, d.k -= e): target dibaca satu kali,
+ * lalu hasilnya diterapkan dengan operator dasar yang sama seperti biner
+ * biasa (termasuk overflow/string +=) dan ditulis kembali satu kali. */
+static int assign_compound(Node *n, Env *env) {
+    if (!n->left) {
+        Value *slot = env_get(env, n->name, n->name_len);
+        Value cur;
+        if (slot) {
+            cur = value_copy(*slot);
+        } else {
+            int bid = builtin_id_for_name(n->name, n->name_len);
+            if (bid < 0) {
+                cp_report("Error line %d: variable '%.*s' is not defined (use let first)\n",
+                          n->line, n->name_len, n->name);
+                cp_abort();
+            }
+            cur = value_builtin(bid);
+        }
+        Value rhs = eval_expr(n->value, env);
+        Value out = binary_values(n, cur, rhs);
+        value_free(cur);
+        value_free(rhs);
+        if (!env_assign(env, n->name, n->name_len, out)) {
+            value_free(out);
+            cp_report("Error line %d: variable '%.*s' is not defined (use let first)\n",
+                      n->line, n->name_len, n->name);
+            cp_abort();
+        }
+        return SIG_NONE;
+    }
+
+    Value obj = eval_expr(n->left->left, env);
+    Value key;
+    if (n->left->type == NODE_INDEX) key = eval_expr(n->left->right, env);
+    else key = value_string(n->left->name, n->left->name_len);
+
+    int is_array = obj.type == VAL_ARRAY && key.type == VAL_NUMBER;
+    int is_dict = obj.type == VAL_DICT && key.type == VAL_STRING;
+    if (!is_array && !is_dict) {
+        const char *ot = value_type_name(obj), *kt = value_type_name(key);
+        value_free(key);
+        value_free(obj);
+        cp_report("Error line %d: compound assignment requires array[number] or dictionary[string], "
+                  "got %s[%s]\n", n->line, ot, kt);
+        cp_abort();
+    }
+
+    Value cur = value_nil();
+    if (is_array) {
+        if (key.ival >= 0 && key.ival <= INT_MAX) {
+            Value *v = value_collection_at(obj, (int)key.ival);
+            if (v) cur = value_copy(*v);
+        }
+    } else {
+        Value *v = value_dict_get(obj, key.sval, key.slen);
+        if (v) cur = value_copy(*v);
+    }
+
+    Value rhs = eval_expr(n->value, env);
+    Value out = binary_values(n, cur, rhs);
+    value_free(cur);
+    value_free(rhs);
+
+    int ok = 0;
+    if (is_array)
+        ok = key.ival >= 0 && key.ival <= INT_MAX &&
+             value_array_set(obj, (int)key.ival, out);
+    else {
+        value_dict_set(&obj, key.sval, key.slen, out);
+        ok = 1;
+    }
+    value_free(key);
+    value_free(obj);
+    if (!ok) {
+        value_free(out);
+        cp_report("Error line %d: array index is out of range\n", n->line);
+        cp_abort();
+    }
+    return SIG_NONE;
+}
+
 /* panggil fungsi dari modul bawaan (mis. http.get(...), time.now()) */
 static Value call_native(Node *call, Env *env, const char *mod) {
     Node *m = call->left;
@@ -1164,12 +1252,14 @@ static CP_NOINLINE int eval_try(Node *n, Env *env) {
         }
         snprintf(pending, sizeof pending, "%s", cp_last_error());
         run_finally(n, env);
+        if (strcmp(pending, "KeyboardInterrupt") == 0) cp_sigint_mark_exit();
         cp_report("%s", pending);
         cp_abort();
     }
 
     /* tidak ada catch: jalankan finally lalu teruskan error asli */
     if (n->finally_branch) run_finally(n, env);
+    if (strcmp(pending, "KeyboardInterrupt") == 0) cp_sigint_mark_exit();
     cp_report("%s", pending);
     cp_abort();
     return SIG_NONE;                 /* unreachable */
@@ -1195,6 +1285,8 @@ static int eval_stmt(Node *n, Env *env) {
         }
         case NODE_INDEX_ASSIGN:
             return assign_index(n, env);
+        case NODE_COMPOUND_ASSIGN:
+            return assign_compound(n, env);
         case NODE_FUNC: {
             /* fn nama(...) { } -> daftarkan sebagai variabel */
             if (n->name) {
@@ -1218,6 +1310,7 @@ static int eval_stmt(Node *n, Env *env) {
         }
         case NODE_WHILE: {
             while (is_truthy(eval_expr(n->cond, env))) {
+                cp_co_sigint_check();
                 int sig = eval_block(n->then_branch, env);
                 if (sig == SIG_BREAK) break;
                 if (sig == SIG_RETURN) return sig;
@@ -1240,6 +1333,7 @@ static int eval_stmt(Node *n, Env *env) {
                                                value_collection_key_length(items, i));
                     int result = SIG_NONE;
                     for (int i = 0; i < count; i++) {
+                        cp_co_sigint_check();
                         Env *iter = eval_scope_new(env);
                         env_define(iter, n->name, n->name_len, value_copy(keys[i]));
                         int sig = eval_block(n->then_branch, iter);
@@ -1259,6 +1353,7 @@ static int eval_stmt(Node *n, Env *env) {
                     int len = items.slen;
                     int result = SIG_NONE;
                     for (int i = 0; i < len; i++) {
+                        cp_co_sigint_check();
                         Env *iter = eval_scope_new(env);
                         env_define(iter, n->name, n->name_len,
                                    value_string(items.sval + i, 1));
@@ -1280,6 +1375,7 @@ static int eval_stmt(Node *n, Env *env) {
                 }
                 int count = value_collection_length(items);
                 for (int i = 0; i < count; i++) {
+                    cp_co_sigint_check();
                     Value *item = value_collection_at(items, i);
                     if (!item) break;
                     Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
@@ -1322,6 +1418,7 @@ static int eval_stmt(Node *n, Env *env) {
              * INT64_MIN/INT64_MAX; nilai di badan loop selalu dalam
              * rentang int64 karena dibatasi start/stop. */
             for (__int128 i = start; step > 0 ? i < stop : i > stop; i += step) {
+                cp_co_sigint_check();
                 Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
                 env_define(iter, n->name, n->name_len, value_number((int64_t)i));
                 int sig = eval_block(n->then_branch, iter);
@@ -1346,7 +1443,7 @@ static int eval_stmt(Node *n, Env *env) {
 static void exec_top(Node *stmt, Env *env, int echo) {
     if (echo) {
         switch (stmt->type) {
-            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_FUNC: case NODE_RETURN:
+            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_RETURN:
             case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
             case NODE_BREAK: case NODE_CONTINUE:
                 break;

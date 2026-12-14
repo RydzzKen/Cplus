@@ -34,6 +34,17 @@ CP_NORETURN void cp_abort(void);
 CP_NORETURN void cp_exit_request(int code);
 int cp_exit_pending(void);
 
+/* SIGINT (Ctrl+C): handler hanya menandai flag atomik; nilai flag diubah
+ * menjadi error "KeyboardInterrupt" yang dapat ditangkap try/catch saat
+ * cp_sigint_check() dipanggil di titik kooperatif. Dipasang sekali dari
+ * jalur run/REPL di main(). */
+void cp_sigint_install(void);
+void cp_sigint_check(void);   /* bila pending: lempar KeyboardInterrupt */
+int  cp_sigint_pending(void); /* 1 bila SIGINT terpasang (tanpa mengonsumsi) */
+int  cp_sigint_take(void);    /* ambil flag: 1 bila pending, lalu dikosongkan */
+void cp_sigint_mark_exit(void); /* error KeyboardInterrupt berikutnya -> exit 130 */
+int  cp_sigint_is_our_handler(void (*handler)(int)); /* 1 bila handler tsb milik runtime */
+
 /* Cetak pesan error. Di luar `try` langsung ke stderr; di dalam `try` pesan
  * ditampung dan dibaca lewat cp_last_error() oleh blok catch. */
 void cp_report(const char *fmt, ...);

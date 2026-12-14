@@ -584,6 +584,17 @@ int cp_co_self_id(void) {
     return tls_co ? tls_co->id : -1;
 }
 
+int cp_co_is_main(void) {
+    return !tls_co || tls_co == g_main;
+}
+
+void cp_co_sigint_check(void) {
+    /* Seperti Python: KeyboardInterrupt hanya dilempar di coroutine utama.
+     * Coroutine lain tidak mengonsumsi flag; checkpoint utama berikutnya
+     * yang akan melemparnya. */
+    if (cp_co_is_main()) cp_sigint_check();
+}
+
 void cp_co_yield(void) {
     CpCo *self = tls_co;
     if (!self) return;
@@ -606,10 +617,12 @@ void cp_co_yield(void) {
     self->state = CO_RUNNING;
     co_slice_reset();
     pthread_mutex_unlock(&g_mu);
+    cp_co_sigint_check();
     if (self->cancel) cp_abort();
 }
 
 void cp_co_checkpoint(void) {
+    cp_co_sigint_check();   /* Ctrl+C: error catchable, bahkan saat tersupresi */
     if (!tls_co || tls_checkpoint_suppression > 0) return;
     pthread_mutex_lock(&g_mu);
     int shutting_down = g_shutdown && tls_co != g_main;
@@ -784,23 +797,48 @@ int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
             result = CP_CO_PARK_WOKEN;
             break;
         }
+        if (cp_sigint_pending()) {
+            /* Ctrl+C saat park/sleep: bangun sekarang seperti timeout;
+             * cp_sigint_check() di checkpoint berikutnya yang melempar. */
+            park_remove_locked(queue, self);
+            park_to_ready_locked(self);
+            result = CP_CO_PARK_TIMEOUT;
+            break;
+        }
         if (g_shutdown) {
             park_remove_locked(queue, self);
             self->cancel = 1;
             result = CP_CO_PARK_CANCELLED;
             break;
         }
-        if (self->park_has_deadline) {
-            int rc = pthread_cond_timedwait(&self->cv, &g_mu,
-                                             &self->park_deadline);
-            if (rc == ETIMEDOUT && self->state == CO_PARKED && !g_shutdown) {
+        {
+            /* Tunggu dalam irisan 25ms (atau sampai deadline park, mana yang
+             * lebih dulu) supaya flag SIGINT bisa dicek di kepala loop.
+             * pthread_cond_timedwait/wait sendiri tidak dibangunkan oleh
+             * handler sinyal secara andal. */
+            struct timespec slice;
+            clock_gettime(CLOCK_MONOTONIC, &slice);
+            slice.tv_nsec += 25L * 1000L * 1000L;
+            if (slice.tv_nsec >= 1000000000L) {
+                slice.tv_sec++;
+                slice.tv_nsec -= 1000000000L;
+            }
+            if (self->park_has_deadline &&
+                (slice.tv_sec > self->park_deadline.tv_sec ||
+                 (slice.tv_sec == self->park_deadline.tv_sec &&
+                  slice.tv_nsec > self->park_deadline.tv_nsec)))
+                slice = self->park_deadline;
+            int rc = pthread_cond_timedwait(&self->cv, &g_mu, &slice);
+            if (rc == ETIMEDOUT && self->state == CO_PARKED && !g_shutdown &&
+                self->park_has_deadline &&
+                slice.tv_sec == self->park_deadline.tv_sec &&
+                slice.tv_nsec == self->park_deadline.tv_nsec) {
                 park_remove_locked(queue, self);
                 park_to_ready_locked(self);
                 result = CP_CO_PARK_TIMEOUT;
                 break;
             }
-        } else {
-            pthread_cond_wait(&self->cv, &g_mu);
+            /* irisan habis / EINTR: loop atas memeriksa state, shutdown, SIGINT */
         }
     }
     if (result == CP_CO_PARK_CANCELLED) {
