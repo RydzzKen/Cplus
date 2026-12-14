@@ -50,6 +50,35 @@ expect_eq "--version"  "$expected_version" "$("$CPLUS" --version)"
 expect_eq "-v"         "$expected_version" "$("$CPLUS" -v)"
 expect_eq "-e"         "3"       "$("$CPLUS" -e 'print(1 + 2)')"
 expect_eq "--help"     "$expected_version" "$("$CPLUS" --help | head -1)"
+expect_eq "__FILE__ skrip absolut" "$PWD/tests/fixtures/file_path.cp" \
+    "$("$CPLUS" tests/fixtures/file_path.cp)"
+expect_eq "__FILE__ per modul" "$PWD/tests/fixtures/file_path_mod.cp
+$PWD/tests/fixtures/file_path_mod.cp
+$PWD/tests/fixtures/file_path_main.cp" \
+    "$("$CPLUS" tests/fixtures/file_path_main.cp)"
+expect_eq "__FILE__ di -e" "<command line>" "$("$CPLUS" -e 'print(__FILE__)')"
+expect_eq "__FILE__ di REPL" "yes" \
+    "$(printf 'print(__FILE__)\nexit\n' | "$CPLUS" | grep -q '<repl>' && echo yes)"
+expect_err "text.split pemisah kosong" "requires a non-empty separator" 1 \
+    "$CPLUS" -e 'import "text"; print(text.split("a", ""))'
+expect_err "text.replace pencarian kosong" "requires a non-empty search string" 1 \
+    "$CPLUS" -e 'import "text"; print(text.replace("a", "", "b"))'
+expect_err "regex pola tidak valid" "invalid pattern" 1 \
+    "$CPLUS" -e 'import "regex"; regex.search("(", "x")'
+expect_err "regex flag tidak dikenal" "unknown flag" 1 \
+    "$CPLUS" -e 'import "regex"; regex.search("a", "a", "z")'
+expect_err "regex teks ber-NUL" "without NUL bytes" 1 \
+    "$CPLUS" -e 'import "regex"; import "crypto"; regex.search("a", crypto.hex_decode("00"))'
+expect_eq "process.write tanpa newline" "ab" \
+    "$("$CPLUS" -e 'import "process"; process.write("a"); process.write("b")')"
+expect_eq "process.write_err" "err" \
+    "$("$CPLUS" -e 'import "process"; process.write_err("err")' 2>&1 >/dev/null)"
+expect_err "process.write teks string" "requires text to be a string" 1 \
+    "$CPLUS" -e 'import "process"; process.write(1)'
+expect_err "process.flush tanpa argumen" "requires 0 argument(s)" 1 \
+    "$CPLUS" -e 'import "process"; process.flush("x")'
+expect_eq "text.chars urutan UTF-8 invalid" "2 3 2 4" \
+    "$("$CPLUS" -e 'import "text"; import "crypto"; print(len(text.chars(crypto.hex_decode("c080"))), len(text.chars(crypto.hex_decode("eda080"))), len(text.chars(crypto.hex_decode("f09f"))), len(text.chars(crypto.hex_decode("f4908080"))))')"
 expect_eq "warna prompt REPL" "$expected_version - type 'exit' or press Ctrl+D to quit
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope

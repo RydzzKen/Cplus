@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.5.4. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -19,8 +19,10 @@ Ringkasan sintaks dan fitur C+ v1.2. Untuk penjelasan lebih panjang dan contoh p
 - [Library standar](#library-standar)
 - [File `.env`](#file-env)
 - [Menjalankan perintah shell](#menjalankan-perintah-shell)
+- [Modul process](#modul-process)
 - [Web server dengan net dan harbor](#web-server-dengan-net-dan-harbor)
 - [HTTP dan JSON](#http-dan-json)
+- [Modul regex](#modul-regex)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Threading](#threading)
 - [Supervisor](#supervisor)
@@ -90,6 +92,8 @@ print("Halo, ${nama}!")
 
 - Nama variabel membedakan huruf besar/kecil; huruf, angka, dan `_` dapat dipakai (karakter pertama
   bukan angka).
+- `__FILE__` berisi path absolut file sumber yang sedang dieksekusi. Di dalam modul nilainya path
+  modul tersebut; di REPL `<repl>`, dan dengan `-e` `<command line>`.
 - Operator assignment majemuk `+=`, `-=`, `*=`, `/=`, `%=` berfungsi untuk variabel, indeks array,
   dan member/key dictionary (mis. `PORT += 1`, `a[i] *= 2`, `d.k -= 1`); operator dasarnya sama
   persis dengan operator biner biasa, termasuk overflow integer dan bagi-nol.
@@ -340,6 +344,7 @@ try {
 | `print(a, b, ...)` | Cetak nilai dipisah spasi, lalu baris baru |
 | `input()` / `input(prompt)` | Baca satu baris string; `nil` jika input berakhir |
 | `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
+| `float(x)` | Ubah angka/string desimal ke float; `nil` jika tidak bisa |
 | `str(x)` | Ubah nilai ke string |
 | `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, `task`, atau `module` |
 | `spawn(fn, ...)` | Jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
@@ -348,6 +353,7 @@ try {
 | `push(array, nilai)` | Tambah `nilai` di akhir array |
 | `keys(dictionary)` | Array berisi nama-nama key |
 | `chr(n)` | Satu byte `n` (1..255) sebagai string |
+| `ord(s)` | Nilai byte pertama `s` (0..255); `nil` jika kosong/bukan string |
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
 | `exit([code])` | Akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan, `catch` tidak menangkapnya |
@@ -398,9 +404,12 @@ dan `fib(n)`. `sqrt` menghasilkan akar bulat yang dibulatkan ke bawah (`nil` unt
 ### `text`
 
 Fungsi: `repeat(s,n)`, `reverse(s)`, `is_palindrome(s)`, `pad_left(s,width,ch)`,
-`starts_with(s,prefix)`, `ends_with(s,suffix)`, `index_of(s,sub)`, `contains(s,sub)`, dan
-`count(s,sub)`. `index_of` menghasilkan `-1` jika tidak ditemukan; `count` menghitung kemunculan
-yang tidak tumpang tindih.
+`starts_with(s,prefix)`, `ends_with(s,suffix)`, `index_of(s,sub)`, `contains(s,sub)`,
+`count(s,sub)`, `trim(s)`, `split(s,sep)`, `replace(s,dari,ke)`, dan `chars(s)`. `index_of`
+menghasilkan `-1` jika tidak ditemukan; `count` menghitung kemunculan yang tidak tumpang tindih.
+`trim` membuang spasi di kedua ujung; `split` memecah pada setiap `sep` (pemisah kosong adalah
+error); `replace` mengganti semua kemunculan `dari` (pencarian kosong adalah error). `chars`
+memecah string menjadi array karakter UTF-8; urutan byte yang tidak valid dikembalikan satu per satu.
 
 ## File `.env`
 
@@ -461,6 +470,21 @@ print(shell.which("git"))    # path absolut, atau nil
 - Perintah mewarisi environment dan stdin proses C+; stdout/stderr ditangkap ke hasil, tidak dicetak.
 - **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan masukkan input tak tepercaya ke
   `shell.run` tanpa escape; lebih aman panggil perintah tetap dengan argumen yang sudah divalidasi.
+
+## Modul process
+
+```cplus
+import "process"
+
+process.write("Halo")            # tanpa newline
+process.write(", dunia\n")
+process.write_err("pesan error\n")
+process.flush()
+```
+
+Fungsi: `write(teks)` menulis byte `teks` ke stdout tanpa newline lalu flush, `write_err(teks)` sama
+untuk stderr, dan `flush()` mem-flush keduanya. `teks` harus string dan boleh berisi byte NUL.
+Gunakan modul ini untuk animasi ketik per karakter; untuk output biasa tetap pakai `print`.
 
 ## Web server dengan net dan harbor
 
@@ -642,6 +666,32 @@ print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
   `fs.read_range(path, offset, length)` membaca potongan file; `length` dipotong di akhir file.
 - Path relatif dihitung dari direktori kerja dan tidak boleh berisi NUL. Validasi path yang berasal
   dari request sebelum menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
+
+## Modul regex
+
+```cplus
+import "regex"
+
+let m = regex.search("a(b+)c", "xxabbbczz")
+print(m.text, m.index, m.length)     # abbbc 2 5
+print(m.groups[0], m.groups[1])      # abbbc bbb
+
+print(regex.match("^[0-9]+$", "123") != nil)   # true
+print(regex.find_all("[0-9]+", "a12b345"))     # array match
+print(regex.replace("a+", "caaab", "X"))       # cXb
+print(regex.replace("([a-z]+)-([0-9]+)", "abc-42", "$2:$1"))  # 42:abc
+print(regex.split("[0-9]+", "a12b345c"))       # [a, b, c]
+```
+
+Fungsi: `match(pola, teks [, flag])` (hanya di awal teks), `search(pola, teks [, flag])`,
+`find_all(pola, teks [, flag])`, `replace(pola, teks, ganti [, flag])`, dan
+`split(pola, teks [, flag])`. `match`/`search` mengembalikan match dictionary atau `nil`; match
+dictionary berisi `text`, `index`, `length`, dan `groups` (`groups[0]` = seluruh match).
+
+`flag` berupa string: `"i"` case-insensitive, `"m"` multiline, atau `"im"`. Pada `replace`,
+`$0`–`$9` diganti isi grup dan `$$` menjadi tanda dolar. Modul ini memakai POSIX ERE, jadi tidak ada
+lazy quantifier, lookaround, named group, atau `\d` (gunakan `[0-9]`/`[[:digit:]]`). Pola/teks tidak
+boleh mengandung byte NUL dan eksekusi tidak punya batas waktu.
 
 ## Modul crypto
 
@@ -897,5 +947,7 @@ setelah nama file, argumen diteruskan ke skrip.
   `try/catch`), bukan wrap/crash. Float memakai presisi `double`.
 - Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
 - Fungsi modul native seperti `json.parse` belum dapat dipakai sebagai nilai fungsi.
+- Modul `regex` memakai POSIX ERE: tanpa lazy quantifier, lookaround, named group, atau `\d`;
+  pola/teks tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.
 - Tidak ada operator pangkat; gunakan `math.pow`.
 - C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.

@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 #include "eval.h"
 #include "module.h"
 #include "http.h"
@@ -12,6 +13,8 @@
 #include "sqlite.h"
 #include "threading.h"
 #include "supervisor.h"
+#include "regexp.h"
+#include "process.h"
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
@@ -41,6 +44,7 @@ static Value builtin_print(Node *call, Env *env);
 static Value builtin_push(Node *call, Env *env);
 static Value builtin_keys(Node *call, Env *env);
 static Value builtin_chr(Node *call, Env *env);
+static Value builtin_ord(Node *call, Env *env);
 static Value builtin_spawn(Node *call, Env *env);
 static Value builtin_exit(Node *call, Env *env);
 static Value builtin_error(Node *call, Env *env);
@@ -494,8 +498,8 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
  * env dicek lebih dulu sebelum fallback ini. */
 static int builtin_id_for_name(const char *name, int len) {
     static const char *const names[CP_BI_COUNT] = {
-        "print", "input", "int", "str", "type", "len", "argc", "arg",
-        "substr", "push", "keys", "chr", "spawn", "exit", "error"
+        "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
+        "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error"
     };
     for (int i = 0; i < CP_BI_COUNT; i++)
         if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
@@ -571,6 +575,59 @@ static Value builtin_int(Node *call, Env *env) {
             out = value_number(neg
                 ? (acc == 9223372036854775808ULL ? INT64_MIN : -(int64_t)acc)
                 : (int64_t)acc);
+    }
+    value_free(v);
+    return out;
+}
+
+static int ascii_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' ||
+           c == '\r' || c == '\v' || c == '\f';
+}
+
+/* Sintaks desimal yang diterima float(): [+-]? digit* [. digit*] [(e|E)[+-]?digit+],
+ * dengan sedikitnya satu digit di mantissa. Menolak hex/inf/nan dan NUL. */
+static int float_syntax(const char *s, const char *end) {
+    const char *p = s;
+    int digits = 0;
+    if (p < end && (*p == '+' || *p == '-')) p++;
+    while (p < end && *p >= '0' && *p <= '9') { p++; digits++; }
+    if (p < end && *p == '.') {
+        p++;
+        while (p < end && *p >= '0' && *p <= '9') { p++; digits++; }
+    }
+    if (digits == 0) return 0;
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        p++;
+        if (p < end && (*p == '+' || *p == '-')) p++;
+        int exp_digits = 0;
+        while (p < end && *p >= '0' && *p <= '9') { p++; exp_digits++; }
+        if (exp_digits == 0) return 0;
+    }
+    return p == end;
+}
+
+/* float(x) -> float; nil kalau tidak bisa diubah.
+ * String boleh memakai tanda, titik desimal, dan eksponen (desimal saja). */
+static Value builtin_float(Node *call, Env *env) {
+    need_args(call, "float", 1);
+    Value v = eval_expr(call->args[0], env);
+    Value out = value_nil();
+    if (v.type == VAL_FLOAT) {
+        out = value_float(v.fval);
+    } else if (v.type == VAL_NUMBER || v.type == VAL_BOOL) {
+        out = value_float((double)v.ival);
+    } else if (v.type == VAL_STRING) {
+        const char *s = v.sval;
+        const char *end = v.sval + v.slen;
+        while (s < end && ascii_space(*s)) s++;
+        while (end > s && ascii_space(end[-1])) end--;
+        if (s < end && float_syntax(s, end)) {
+            char *after = NULL;
+            double parsed = strtod(s, &after);
+            if (after == end)
+                out = value_float(parsed);
+        }
     }
     value_free(v);
     return out;
@@ -760,6 +817,17 @@ static Value builtin_chr(Node *call, Env *env) {
     }
     char buf[2] = { (char)c, '\0' };
     return value_string(buf, 1);
+}
+
+/* ord(s) -> nilai byte pertama (0..255); nil kalau bukan string atau kosong */
+static Value builtin_ord(Node *call, Env *env) {
+    need_args(call, "ord", 1);
+    Value v = eval_expr(call->args[0], env);
+    Value out = value_nil();
+    if (v.type == VAL_STRING && v.slen > 0)
+        out = value_number((unsigned char)v.sval[0]);
+    value_free(v);
+    return out;
 }
 
 static Value builtin_spawn(Node *call, Env *env) {
@@ -971,6 +1039,10 @@ static Value call_native(Node *call, Env *env, const char *mod) {
         r = threading_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "supervisor_native") == 0)
         r = supervisor_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "regex") == 0)
+        r = regex_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "process") == 0)
+        r = process_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     cp_cleanup_pop(1);
     return r;
@@ -986,6 +1058,7 @@ static Value call_builtin_value(int id, Node *call, Env *env) {
         case CP_BI_PRINT:  return builtin_print(call, env);
         case CP_BI_INPUT:  return builtin_input(call, env);
         case CP_BI_INT:    return builtin_int(call, env);
+        case CP_BI_FLOAT:  return builtin_float(call, env);
         case CP_BI_STR:    return builtin_str(call, env);
         case CP_BI_TYPE:   return builtin_type(call, env);
         case CP_BI_LEN:    return builtin_len(call, env);
@@ -995,6 +1068,7 @@ static Value call_builtin_value(int id, Node *call, Env *env) {
         case CP_BI_PUSH:   return builtin_push(call, env);
         case CP_BI_KEYS:   return builtin_keys(call, env);
         case CP_BI_CHR:    return builtin_chr(call, env);
+        case CP_BI_ORD:    return builtin_ord(call, env);
         case CP_BI_SPAWN:  return builtin_spawn(call, env);
         case CP_BI_EXIT:   return builtin_exit(call, env);
         case CP_BI_ERROR:  return builtin_error(call, env);
@@ -1471,12 +1545,30 @@ static void exec_top(Node *stmt, Env *env, int echo) {
     }
 }
 
+/* Isi `__FILE__` sekali per env (script utama, modul, atau REPL). Path
+ * diubah ke absolut lewat realpath supaya `let app = __FILE__` memberi path
+ * lengkap; sumber semu seperti "<repl>" dibiarkan apa adanya. Modul punya
+ * env sendiri, jadi nilai ini mengikuti file tempat kode ditulis. */
+static void bind_file_constant(Env *env) {
+    if (env_get_local(env, "__FILE__", 8)) return;
+    CPErrorSource source;
+    cp_error_source_get(&source);
+    if (!source.path[0]) return;   /* harness/embed tanpa sumber */
+    char resolved[PATH_MAX];
+    const char *path = source.path;
+    if (source.path[0] != '<' && realpath(source.path, resolved))
+        path = resolved;
+    env_define(env, "__FILE__", 8, value_string(path, (int)strlen(path)));
+}
+
 void eval_program(Node *prog, Env *env) {
+    bind_file_constant(env);
     for (int i = 0; i < prog->stmt_count; i++)
         exec_top(prog->stmts[i], env, 0);
 }
 
 void eval_repl(Node *prog, Env *env) {
+    bind_file_constant(env);
     for (int i = 0; i < prog->stmt_count; i++)
         exec_top(prog->stmts[i], env, 1);
 }

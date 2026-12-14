@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.5.0](https://img.shields.io/badge/version-1.5.0-orange.svg)
+![Version: 1.5.4](https://img.shields.io/badge/version-1.5.4-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -31,7 +31,11 @@ for i in range(10) {
 - Operator `+ - * / %`, perbandingan, `and` / `or` / `not` (dengan short-circuit), dan assignment
   majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
+- `__FILE__` berisi path absolut file yang sedang dieksekusi; nilainya mengikuti modul tempat kode ditulis
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
+- Modul `regex` (POSIX ERE): `match`, `search`, `find_all`, `replace`, dan `split`
+- Modul `process` untuk output mentah tanpa newline: `write`, `write_err`, dan `flush`
+- Builtin `float()` dan `ord()`, plus `text.chars()` untuk memecah string UTF-8 per karakter
 - `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
   `exit([code])` untuk berhenti dengan kode status, `error(pesan)` untuk error yang dapat ditangkap,
   dan `Ctrl+C` (`KeyboardInterrupt`) yang juga dapat ditangkap
@@ -194,6 +198,18 @@ baris dua"                       # string boleh multi-baris
 
 print("satu"); print("dua")      # ';' juga pemisah statement
 ```
+
+**`__FILE__`.** Variabel bawaan ini berisi path absolut file sumber yang sedang dieksekusi. Nilainya
+mengikuti file tempat kode ditulis: kode di dalam modul melihat path modul itu, bukan file yang
+mengimpornya.
+
+```
+let app = __FILE__
+print(app)                       # /path/ke/skrip.cp
+```
+
+Di REPL nilainya `<repl>`, dengan `cplus -e` nilainya `<command line>`, dan saat file dijalankan
+lewat path relatif nilainya tetap path absolut hasil resolusi.
 
 **Escape string.** Di dalam `"..."` atau `'...'` backslash menulis karakter khusus:
 
@@ -584,6 +600,7 @@ if argc() < 1 {
 | `print(...)` | cetak argumen dipisah spasi, lalu baris baru |
 | `input(prompt)` | baca satu baris; `nil` kalau input habis (Ctrl+D) |
 | `int(x)` | ubah ke angka; `nil` kalau tidak bisa |
+| `float(x)` | ubah angka/string desimal ke float; `nil` kalau tidak bisa |
 | `str(x)` | ubah ke string |
 | `type(x)` | nama tipe nilai: `string`, `number`, `float`, `array`, `dictionary`, `function`, `task`, dan lainnya |
 | `len(s)` | panjang string |
@@ -591,6 +608,7 @@ if argc() < 1 {
 | `push(array, nilai)` | tambah `nilai` di akhir array |
 | `keys(dictionary)` | array berisi nama-nama key |
 | `chr(n)` | satu byte `n` (1..255) sebagai string |
+| `ord(s)` | nilai byte pertama `s` (0..255); `nil` kalau kosong/bukan string |
 | `spawn(fn, ...)` | jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
 | `argc()` | jumlah argumen skrip |
 | `arg(i)` | argumen ke-`i` (string) atau `nil` |
@@ -602,7 +620,12 @@ if argc() < 1 {
 `sqrt` (bulat, dibulatkan ke bawah), `is_prime`, `fib`
 
 **`text`**: `repeat`, `reverse`, `is_palindrome`, `pad_left`, `starts_with`, `ends_with`, `index_of`,
-`contains`, `count`
+`contains`, `count`, `trim`, `split`, `replace`, `chars`
+
+`trim` membuang spasi di kedua ujung string; `split(s, sep)` memecah string pada setiap `sep`;
+`replace(s, dari, ke)` mengganti semua kemunculan `dari`. Pemisah/pencarian kosong dianggap error.
+`chars(s)` memecah string menjadi array karakter UTF-8; byte yang bukan urutan UTF-8 valid
+dikembalikan satu per satu.
 
 Keduanya ditulis dalam C+ sendiri; lihat folder [`lib/`](lib).
 
@@ -723,6 +746,48 @@ let res = http.post_json(url, body)
 
 Yang menimbulkan error hanya pemakaian yang salah (jumlah argumen salah, atau argumen bukan string).
 Kunci yang mengandung titik tidak bisa dijangkau lewat path. Kedalaman objek/array dibatasi 256 tingkat.
+
+**`regex`** (bawaan, ditulis dalam C; tanpa dependensi). Mencocokkan teks dengan POSIX Extended
+Regular Expression. Pola tidak valid adalah error yang bisa ditangkap `try/catch`.
+
+```
+import "regex"
+
+let m = regex.search("a(b+)c", "xxabbbczz")
+print(m.text, m.index)          # abbbc 2
+print(m.groups[0], m.groups[1]) # abbbc bbb
+
+print(regex.match("^[0-9]+$", "123") != nil)   # true (cocok di awal)
+print(regex.match("^[0-9]+$", "12a") != nil)   # false
+print(regex.replace("a+", "caaab", "X"))       # cXb
+print(regex.replace("([a-z]+)-([0-9]+)", "abc-42", "$2:$1"))  # 42:abc
+print(regex.split("[0-9]+", "a12b345c"))       # [a, b, c]
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `regex.match(pola, teks [, flag])` | cocok hanya di awal `teks`; match dictionary atau `nil` |
+| `regex.search(pola, teks [, flag])` | match pertama di mana pun; match dictionary atau `nil` |
+| `regex.find_all(pola, teks [, flag])` | array match dictionary untuk semua kemunculan |
+| `regex.replace(pola, teks, ganti [, flag])` | ganti semua match; hasil string |
+| `regex.split(pola, teks [, flag])` | array potongan teks di sekitar match |
+
+Match dictionary berisi `text` (substring yang cocok), `index` (offset byte awal), `length`
+(panjang byte), dan `groups` (array; `groups[0]` seluruh match, `groups[i]` grup ke-`i`, atau `nil`
+kalau grup tidak ikut cocok).
+
+`flag` berupa string: `"i"` untuk case-insensitive, `"m"` untuk mode multiline (`REG_NEWLINE`:
+`.` tidak cocok newline dan `^`/`$` cocok di batas baris), atau `"im"` untuk keduanya. Tanpa `"m"`,
+perilaku POSIX ERE biasa: `.` juga cocok newline dan `^`/`$` hanya menunjuk awal/akhir seluruh teks.
+
+Pada `regex.replace`, `$0` sampai `$9` diganti isi grup (`$0` = seluruh match), `$$` menjadi tanda
+dolar literal, dan grup yang tidak cocok menjadi string kosong. Pemisah kosong pada `regex.split`
+diabaikan.
+
+POSIX ERE tidak punya lazy quantifier, lookaround, named group, atau shorthand seperti `\d`; gunakan
+`[0-9]` atau `[[:digit:]]`. Pencocokan bekerja per byte dan `"i"` mengikuti locale proses. Pola dan
+teks tidak boleh mengandung byte NUL, dan eksekusi regex tidak punya batas waktu (hindari pola
+patologis pada input yang tidak tepercaya).
 
 **`env`** (bawaan, ditulis dalam C; tanpa dependensi). `env.load(path)` membaca file `.env` dan
 mengembalikan dictionary dengan nilai-nilai sebagai string. Jika file boleh tidak ada, gunakan
@@ -888,6 +953,27 @@ proses C+; `run` menangkap stdout/stderr, sedangkan `exec` meneruskannya langsun
 
 **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan menyusun `cmd` dari input tak
 tepercaya tanpa escape; lebih aman memanggil perintah tetap dengan argumen yang sudah divalidasi.
+
+**`process`** (bawaan, ditulis dalam C; POSIX). Menulis output mentah tanpa newline atau format
+tambahan, berguna untuk animasi ketik per karakter:
+
+```
+import "process"
+
+process.write("Halo")        # langsung tampil, tanpa newline
+process.write(", dunia\n")
+process.write_err("pesan ke stderr\n")
+process.flush()
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `process.write(teks)` | tulis byte `teks` ke stdout tanpa newline, lalu flush |
+| `process.write_err(teks)` | tulis byte `teks` ke stderr tanpa newline, lalu flush |
+| `process.flush()` | flush stdout dan stderr |
+
+`teks` harus string dan boleh berisi byte NUL. Berbeda dengan `print`, tidak ada pemisah spasi
+atau newline yang ditambahkan. Untuk input pengguna tetap gunakan `input`/`secret`.
 
 **`net`** (bawaan, ditulis dalam C; POSIX, IPv4). Primitif socket untuk membangun server/client sendiri:
 
@@ -1088,6 +1174,9 @@ time.sleep(1)
 | [`examples/http.cp`](examples/http.cp) | modul `http` (butuh internet) |
 | [`examples/waktu.cp`](examples/waktu.cp) | modul `time` dan `datetime` |
 | [`examples/json.cp`](examples/json.cp) | modul `json`: `json.get` dengan path dan `json.quote` |
+| [`examples/text.cp`](examples/text.cp) | modul `text`: `trim`, `split`, dan `replace` |
+| [`examples/regex.cp`](examples/regex.cp) | modul `regex`: `match`, `search`, `find_all`, `replace`, dan `split` |
+| [`examples/process.cp`](examples/process.cp) | modul `process`, `float()`, `ord()`, dan `text.chars()` |
 | [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
 | [`examples/shell.cp`](examples/shell.cp) | modul `shell`: jalankan perintah dan baca `out`/`err`/`status` |
 | [`cplus-registry: packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor) | web server: routing, parameter, JSON, dan header (modul external `harbor`) |
@@ -1122,6 +1211,8 @@ src/
   http.[ch]     modul bawaan `http` (libcurl)
   datetime.[ch] modul bawaan `time` dan `datetime`
   json.[ch]     modul bawaan `json` (parse, baca, dan tulis JSON)
+  regexp.[ch]   modul bawaan `regex` (POSIX ERE)
+  process.[ch]  modul bawaan `process` (output mentah stdout/stderr)
   fs.[ch]       modul bawaan `fs` (file teks dan direktori)
   sqlite.[ch]   driver native internal untuk paket external `sqlite`
   supervisor.[ch] driver native internal untuk paket external `supervisor`
@@ -1158,9 +1249,13 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
   luar, mis. `"${f("x")}"` — dan boleh berisi `}`. Escape NUL (`\0`, `\x00`, `\u0000`) tetap tidak
   didukung di literal string, tetapi string runtime dari `crypto`/`fs` boleh berisi byte NUL.
 - Belum ada `export`: semua nama di tingkat atas modul terbuka.
-- Fungsi modul native (mis. `json.parse`, `math.sqrt`) belum bisa dipakai sebagai nilai;
-  yang bisa hanya fungsi bawaan global (`print`, `len`, ...).
+- Fungsi modul native C (mis. `json.parse`, `http.get`) belum bisa dipakai sebagai nilai;
+  yang bisa hanya fungsi bawaan global (`print`, `len`, ...) dan fungsi dari modul C+
+  seperti `math.sqrt`.
 - Driver SQLite belum mendukung data biner/BLOB.
+- Modul `regex` memakai POSIX ERE: belum ada lazy quantifier, lookaround, named group, atau
+  shorthand seperti `\d`. Pola/teks tidak boleh mengandung byte NUL dan eksekusi tidak punya
+  batas waktu.
 - Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
   `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
@@ -1181,3 +1276,6 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `crypto` fase 1–3 (encoding, random, utilitas, hashing, dan verifikasi)
 - [x] Modul `threading` (thread sebagai objek, lock/event/condition/barrier/semaphore, timer, local, `thread_cancel`, dan `switch_interval`)
 - [x] Supervisor gaya OTP (`supervisor_native` + paket external `supervisor`)
+- [x] Modul `regex` (POSIX ERE) dan helper `text.trim`/`split`/`replace`
+- [x] Modul `process` untuk output mentah, builtin `float()`/`ord()`, dan `text.chars()`
+- [x] `__FILE__` berisi path absolut file yang sedang dieksekusi

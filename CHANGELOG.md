@@ -2,8 +2,22 @@
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-14
+
 ### Added
 
+- `text.chars(s)` splits a string into UTF-8 characters (invalid byte sequences are
+  returned one byte at a time) and `ord(s)` returns the first byte value.
+- `float(x)` builtin converts numbers and decimal strings (including exponents) to float;
+  invalid values return `nil`.
+- Built-in `process` module with `process.write`, `process.write_err`, and `process.flush`
+  for raw stdout/stderr output without an added newline.
+- `text.trim(s)`, `text.split(s, sep)`, and `text.replace(s, from, to)` helpers in the
+  standard `text` library.
+- Built-in `regex` module (POSIX ERE) with `match`, `search`, `find_all`, `replace`, and
+  `split`; match results expose `text`, `index`, `length`, and `groups`.
+- `__FILE__` resolves to the absolute path of the source file currently executing, per
+  module (script, imported module, `<repl>`, or `<command line>` for `-e`).
 - `time.sleep`, `time.sleep_ms`, and `threading.sleep` now accept float durations
   (e.g. `time.sleep(0.5)`), rounded to the nearest millisecond; negative values
   (including negative floats and NaN) are still rejected.
