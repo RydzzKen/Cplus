@@ -9,6 +9,10 @@
 #include "net.h"
 #include "fs.h"
 #include "crypto.h"
+#include "uuid.h"
+#include "binary.h"
+#include "csv.h"
+#include "compression.h"
 #include "secret.h"
 #include "sqlite.h"
 #include "threading.h"
@@ -1032,6 +1036,11 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "net") == 0)   r = net_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "fs") == 0)    r = fs_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "crypto") == 0) r = crypto_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "uuid") == 0)   r = uuid_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "binary") == 0) r = binary_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "csv") == 0)    r = csv_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "compression_native") == 0)
+        r = compression_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "secret") == 0) r = secret_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);

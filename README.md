@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.5.4](https://img.shields.io/badge/version-1.5.4-orange.svg)
+![Version: 1.5.6](https://img.shields.io/badge/version-1.5.6-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -32,8 +32,13 @@ for i in range(10) {
   majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - `__FILE__` berisi path absolut file yang sedang dieksekusi; nilainya mengikuti modul tempat kode ditulis
-- Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
+- Library standar yang ditulis dalam C+ sendiri (`math`, `text`, `logging`)
 - Modul `regex` (POSIX ERE): `match`, `search`, `find_all`, `replace`, dan `split`
+- Modul `uuid` (RFC 4122/9562): `v4`, `v7`, `is_valid`, `parse`, `to_bytes`, `from_bytes`, `version`, dan `variant`
+- Modul `binary` ala Python `struct`: `pack`, `unpack`, `unpack_one`, `size`, dengan endianness dan pengulangan
+- Modul `csv` (RFC 4180): `parse`, `parse_objects`, `stringify`, `read`, `read_objects`, dan `write`
+- Modul `logging` terstruktur: level DEBUG–CRITICAL, instance logger, handler console/file/fungsi, dan field dictionary
+- Modul `compression_native` (butuh zlib): gzip, zlib, raw deflate, `crc32`, dan `adler32`
 - Modul `process` untuk output mentah tanpa newline: `write`, `write_err`, dan `flush`
 - Builtin `float()` dan `ord()`, plus `text.chars()` untuk memecah string UTF-8 per karakter
 - `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
@@ -902,6 +907,185 @@ Contoh pemanggilan keempat fungsi hash ada di `examples/crypto-hash.cp` dan meme
 Contoh password hashing serta PBKDF2/HMAC ada di `examples/crypto-kdf.cp`; input tanpa echo
 dicontohkan di `examples/secret.cp`.
 
+**`uuid`** (bawaan, ditulis dalam C; tanpa dependensi). Membuat dan memeriksa UUID RFC 4122/9562:
+
+```cplus
+import "uuid"
+
+let id = uuid.v4()                 # acak
+let id7 = uuid.v7()                # timestamp Unix milidetik
+print(uuid.is_valid(id))           # true
+print(uuid.version(id7))           # 7
+print(uuid.zero())                 # 00000000-0000-0000-0000-000000000000
+
+let info = uuid.parse(id)
+print(info.version, info.variant, info.canonical == id)
+
+let raw = uuid.to_bytes(id)        # 16 byte biner (boleh berisi NUL)
+print(uuid.from_bytes(raw) == id)  # true
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `uuid.v4()` | UUID versi 4 dari byte acak `/dev/urandom` |
+| `uuid.v7()` | UUID versi 7 dengan timestamp Unix milidetik |
+| `uuid.zero()` | UUID nol (semua bit nol) |
+| `uuid.is_valid(s)` | `true` kalau teks dapat diparse menjadi 128 bit |
+| `uuid.parse(s)` | dictionary atau `nil` |
+| `uuid.to_bytes(s)` | 16 byte biner atau `nil` |
+| `uuid.from_bytes(s)` | string kanonik atau `nil`; wajib tepat 16 byte |
+| `uuid.version(s)` | angka 0..15 atau `nil` |
+| `uuid.variant(s)` | `"ncs"`, `"rfc4122"`, `"microsoft"`, `"future"`, atau `nil` |
+
+Fungsi yang menerima teks UUID menerima bentuk kanonik 8-4-4-4-12 maupun 32 karakter hex,
+huruf besar atau kecil, serta awalan `urn:uuid:` dan tanda kurung kurawal opsional. Teks yang
+tidak valid menghasilkan `nil` (kecuali `uuid.is_valid` yang menghasilkan `false`); argumen
+dengan tipe atau jumlah yang salah tetap menjadi error.
+
+`uuid.parse(s)` mengembalikan `canonical`, `hex`, `bytes` (16 byte biner), `version`, `variant`,
+dan `is_nil`. UUID versi 7 memakai `CLOCK_REALTIME`; dua pemanggilan dalam milidetik yang sama
+tetap unik karena bagian acak, tetapi tidak dijamin urut secara leksikografis. Modul ini tidak
+menyimpan state sehingga aman dipakai dari beberapa coroutine.
+
+**`binary`** (bawaan, ditulis dalam C; tanpa dependensi). Pack/unpack biner ala Python `struct`:
+
+```cplus
+import "binary"
+import "crypto"
+
+let header = binary.pack(">IH", 12345, 4660)      # big-endian, 6 byte
+print(binary.unpack(">IH", header))               # [12345, 4660]
+print(binary.unpack_one(">I", header))            # 12345
+print(binary.size(">IH"))                         # 6
+print(binary.unpack("<h", crypto.hex_decode("feff")))  # [-2]
+print(binary.unpack_one("4s", "abcd"))            # abcd
+```
+
+| Kode | Arti |
+|---|---|
+| `b` / `B` | int8 / uint8 |
+| `h` / `H` | int16 / uint16 |
+| `i` / `I` | int32 / uint32 |
+| `q` / `Q` | int64 / uint64 |
+| `f` / `d` | float32 / float64 |
+| `c` | string 1 byte |
+| `s` | string mentah dengan panjang wajib, mis. `4s` |
+| `x` | padding 1 byte (tidak memakai nilai) |
+
+| Fungsi | Keterangan |
+|---|---|
+| `binary.pack(fmt, ...nilai)` | susun string biner dari nilai |
+| `binary.unpack(fmt, data[, offset])` | array nilai mulai dari `offset` |
+| `binary.unpack_one(fmt, data[, offset])` | satu nilai; format wajib menghasilkan tepat satu |
+| `binary.size(fmt)` | jumlah byte yang dideskripsikan format |
+
+Awalan urutan byte: `<` little-endian, `>` big-endian, `=` native, `!` network
+(big-endian). Tanpa awalan dipakai big-endian agar hasil sama di semua mesin. Angka
+sebelum kode berarti pengulangan (`>2I`, `16B`). Nilai integer harus muat di rentang
+kodenya; nilai di luar rentang, format tidak dikenal, dan data terlalu pendek
+menjadi error yang dapat ditangkap `try/catch`. `unpack` tidak mewajibkan data
+habis, jadi sisa byte boleh dipakai untuk record berikutnya.
+
+**`csv`** (bawaan, ditulis dalam C; tanpa dependensi). Membaca dan menulis CSV
+mengikuti RFC 4180:
+
+```cplus
+import "csv"
+
+let text = "id,name\n1,\"Ayu, S.\"\n2,Budi\n"
+let rows = csv.parse(text)
+print(rows[1][1])                         # Ayu, S.
+
+let objects = csv.parse_objects(text)
+print(objects[1]["name"])                 # Budi
+
+print(csv.stringify([["a", "b c"], ["x\"y", "z"]]))
+# a,b c
+# "x""y",z
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `csv.parse(text[, opts])` | array baris, tiap baris array field string |
+| `csv.parse_objects(text[, opts])` | array dictionary; baris pertama menjadi header |
+| `csv.stringify(rows[, opts])` | string CSV dari array baris atau array dictionary |
+| `csv.read(path[, opts])` | seperti `parse`, tetapi membaca file |
+| `csv.read_objects(path[, opts])` | seperti `parse_objects`, tetapi membaca file |
+| `csv.write(path, rows[, opts])` | tulis hasil `stringify` ke file; `true` |
+
+Opsi: `delimiter` (satu byte, default `,`), `quote` (satu byte, default `"`),
+`newline` (`"\n"` atau `"\r\n"` saat menulis), `quote_all`, `columns` (array nama
+kolom), dan `header` (boolean atau array nama kolom). Parser mendukung field
+berkuot yang berisi delimiter, newline, dan kutip ter-escape (`""`); BOM UTF-8 di
+awal dilewati. Kutip tidak ditutup menjadi error. Saat menulis, field dikutip
+hanya bila perlu; `nil` menjadi field kosong, sedangkan number/float/bool diubah
+ke teks. Untuk baris dictionary, header ditulis kecuali `header` bernilai `false`.
+
+**`compression_native`** (bawaan, ditulis dalam C; butuh zlib saat build). Driver
+gzip/zlib/deflate:
+
+```cplus
+import "compression_native"
+
+let gz = compression_native.gzip_compress("hello hello hello")
+print(compression_native.gzip_decompress(gz))   # hello hello hello
+print(compression_native.crc32("abc"))          # 891568578
+print(compression_native.gzip_decompress("rusak"))  # nil
+print(compression_native.last_error())          # gzip: invalid or truncated data (-3)
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `gzip_compress(data[, level])` / `gzip_decompress(data)` | format gzip |
+| `zlib_compress(data[, level])` / `zlib_decompress(data)` | format zlib |
+| `deflate_compress(data[, level])` / `deflate_decompress(data)` | raw deflate |
+| `crc32(data)` / `adler32(data)` | checksum 32-bit sebagai angka |
+| `last_error()` | alasan kegagalan terakhir (`""` kalau sukses) |
+
+`level` adalah `-1` (default zlib) sampai `9`. Kompresi/dekompresi yang gagal
+mengembalikan `nil` dan mengisi `last_error()`; salah tipe atau level di luar
+batas tetap menjadi error. Input dibatasi 64 MiB dan hasil dekompresi 256 MiB.
+Tanpa zlib saat build, fungsi kompresi memberi error jelas. Modul pengguna
+**`compression`** (Hybrid) ada di C+ Registry dan membungkus driver ini; pasang
+dengan `cplus install compression`.
+
+**`logging`** (ditulis dalam C+ di `lib/logging.cp`; tanpa dependensi native).
+Logging terstruktur dengan level, instance logger, dan handler:
+
+```cplus
+import "logging"
+
+let log = logging.get_logger("app")
+log.info("server started", {"port": 8080})
+log.set_level("warning")
+log.debug("tidak tampil")
+log.error("request gagal", {"status": 500})
+
+# handler sendiri (mis. untuk test atau mengirim ke tempat lain)
+let seen = []
+log.add_handler(fn(event) { push(seen, event["message"]) })
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `logging.get_logger([name[, opts]])` | logger baru; `opts`: `console`, `level` |
+| `logging.basic_config([level])` | atur level default logger baru, kembalikan root logger |
+| `logging.level(name)` | ubah nama level menjadi angka (10–50) |
+| `logging.LEVELS` | dictionary nama → angka |
+| `log.debug/info/warning/error/critical(msg[, fields])` | tulis log; `fields` dictionary opsional |
+| `log.log(level, msg[, fields])` | tulis pada level tertentu |
+| `log.set_level(level)` / `get_level()` | atur/baca level logger |
+| `log.is_enabled(level)` | apakah level akan ditulis |
+| `log.add_file(path)` | tambah handler file (append) |
+| `log.add_handler(fn)` | tambah handler fungsi; menerima dictionary event |
+
+Handler bawaan menulis ke stderr dengan format
+`YYYY-MM-DD HH:MM:SS [LEVEL] nama: pesan key=value`. Event berisi `time`, `level`,
+`level_name`, `logger`, `message`, dan `fields`. Level bernama diterima dalam huruf
+besar/kecil; angka harus 10–50. Filtering dilakukan sebelum handler dipanggil,
+jadi level rendah tidak membebani handler. File handler membuka dan menutup file
+per baris sehingga aman dipakai dari beberapa coroutine tanpa state bersama.
+
 **`secret`** (bawaan, input terminal tersembunyi):
 
 ```cplus
@@ -1176,6 +1360,11 @@ time.sleep(1)
 | [`examples/json.cp`](examples/json.cp) | modul `json`: `json.get` dengan path dan `json.quote` |
 | [`examples/text.cp`](examples/text.cp) | modul `text`: `trim`, `split`, dan `replace` |
 | [`examples/regex.cp`](examples/regex.cp) | modul `regex`: `match`, `search`, `find_all`, `replace`, dan `split` |
+| [`examples/uuid.cp`](examples/uuid.cp) | modul `uuid`: `v4`, `v7`, validasi, parsing, dan format |
+| [`examples/binary.cp`](examples/binary.cp) | modul `binary`: `pack`, `unpack`, endianness, dan padding |
+| [`examples/csv.cp`](examples/csv.cp) | modul `csv`: parsing, objek header, quoting, dan stringify |
+| [`examples/compression.cp`](examples/compression.cp) | modul `compression_native`: gzip, zlib, deflate, dan checksum |
+| [`examples/logging.cp`](examples/logging.cp) | modul `logging`: level, handler, dan field terstruktur |
 | [`examples/process.cp`](examples/process.cp) | modul `process`, `float()`, `ord()`, dan `text.chars()` |
 | [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
 | [`examples/shell.cp`](examples/shell.cp) | modul `shell`: jalankan perintah dan baca `out`/`err`/`status` |

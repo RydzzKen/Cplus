@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-14
+
+### Added
+
+- Built-in `uuid` module with `v4`, `v7`, `zero`, `is_valid`, `parse`, `to_bytes`,
+  `from_bytes`, `version`, and `variant` for generating and inspecting RFC
+  4122/9562 UUIDs.
+- Built-in `binary` module with Python-`struct`-style `pack`, `unpack`,
+  `unpack_one`, and `size`; supports endianness prefixes, repeat counts, integers,
+  floats, raw strings, bytes, and padding.
+- Built-in `csv` module with RFC 4180 parsing and generation: `parse`,
+  `parse_objects`, `stringify`, `read`, `read_objects`, and `write`, with options
+  for delimiter, quote, newline, quoted fields, headers, and column order.
+- Built-in `compression_native` driver (zlib) providing gzip, zlib, and raw
+  deflate compression/decompression plus `crc32`/`adler32` and `last_error()`.
+  A `compression` wrapper package is provided in the registry.
+- `logging` standard library written in C+: level filtering, logger instances,
+  structured fields, console/file/custom handlers, and `basic_config`.
+
 ## [1.5.4] - 2026-12-14
 
 ### Added

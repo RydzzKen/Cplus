@@ -1,0 +1,14 @@
+3 3
+Ayu, S. kata "halo"
+true
+a,b c
+"x""y",z
+
+2 Ayu, S. true
+id,name,note
+1,"Ayu, S.","kata ""halo"""
+2,Budi,
+
+"id","nilai"
+"1","2"
+

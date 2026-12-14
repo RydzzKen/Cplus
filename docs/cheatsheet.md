@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.5.4. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.5.6. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -23,6 +23,13 @@ Ringkasan sintaks dan fitur C+ v1.5.4. Untuk penjelasan lebih panjang dan contoh
 - [Web server dengan net dan harbor](#web-server-dengan-net-dan-harbor)
 - [HTTP dan JSON](#http-dan-json)
 - [Modul regex](#modul-regex)
+- [Modul uuid](#modul-uuid)
+- [Modul binary](#modul-binary)
+- [Modul csv](#modul-csv)
+- [Modul compression](#modul-compression)
+- [Modul logging](#modul-logging)
+- [Modul crypto](#modul-crypto)
+- [Modul secret](#modul-secret)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Threading](#threading)
 - [Supervisor](#supervisor)
@@ -742,6 +749,110 @@ print(len(binary))                             # 4, termasuk byte NUL
   `password_hash`/`password_verify` untuk menyimpan dan memeriksa password.
 - Contoh empat algoritma hash tersedia di `examples/crypto-hash.cp`; contoh password hashing serta
   HMAC/PBKDF2 ada di `examples/crypto-kdf.cp` (keduanya memerlukan build dengan OpenSSL).
+
+## Modul uuid
+
+```cplus
+import "uuid"
+
+let id = uuid.v4()                 # acak
+let id7 = uuid.v7()                # timestamp Unix milidetik
+print(uuid.is_valid(id))           # true
+print(uuid.version(id7))           # 7
+print(uuid.zero())                 # 00000000-0000-0000-0000-000000000000
+
+let info = uuid.parse(id)
+print(info.version, info.variant, info.canonical == id)
+
+let raw = uuid.to_bytes(id)        # 16 byte biner (boleh berisi NUL)
+print(uuid.from_bytes(raw) == id)  # true
+```
+
+- `v4()` membuat UUID versi 4 dari byte acak `/dev/urandom`; `v7()` menyisipkan timestamp Unix
+  milidetik (48 bit) lalu mengisi sisanya dengan byte acak. `zero()` mengembalikan UUID nol.
+- `is_valid(s)` dan `parse(s)` menerima bentuk kanonik 8-4-4-4-12 maupun 32 karakter hex, huruf besar
+  atau kecil, serta awalan `urn:uuid:` dan kurung kurawal opsional. Teks tidak valid menghasilkan
+  `false`/`nil`; tipe atau jumlah argumen yang salah tetap error.
+- `parse(s)` mengembalikan dictionary `canonical`, `hex`, `bytes` (16 byte), `version` (0–15),
+  `variant` (`"ncs"`, `"rfc4122"`, `"microsoft"`, `"future"`), dan `is_nil`.
+- `to_bytes(s)` mengembalikan 16 byte biner, `from_bytes(s)` kebalikannya (wajib tepat 16 byte).
+  Modul ini tidak menyimpan state, jadi aman dipakai dari beberapa coroutine.
+
+## Modul binary
+
+```cplus
+import "binary"
+import "crypto"
+
+let header = binary.pack(">IH", 12345, 4660)
+print(binary.unpack(">IH", header))       # [12345, 4660]
+print(binary.unpack_one(">I", header))    # 12345
+print(binary.size(">IH"))                 # 6
+print(binary.unpack("<h", crypto.hex_decode("feff")))  # [-2]
+```
+
+- Kode: `b/B`, `h/H`, `i/I`, `q/Q` (int/uint 8–64 bit), `f`/`d` (float32/64),
+  `c` (1 byte string), `s` (string dengan panjang, mis. `4s`), dan `x` (padding).
+- Awalan `<` little-endian, `>` big-endian, `=` native, `!` network; default big-endian.
+  Angka sebelum kode berarti pengulangan (`>2I`).
+- `unpack` tidak mewajibkan data habis dan menerima `offset`; `unpack_one` mewajibkan
+  format menghasilkan tepat satu nilai.
+- Nilai integer di luar rentang, format tidak dikenal, dan data terlalu pendek menjadi error.
+
+## Modul csv
+
+```cplus
+import "csv"
+
+let text = "id,name\n1,\"Ayu, S.\"\n2,Budi\n"
+let rows = csv.parse(text)
+let objects = csv.parse_objects(text)
+print(objects[1]["name"])                 # Budi
+print(csv.stringify([["a", "b c"]]))      # a,b c
+```
+
+- `parse`/`parse_objects`/`stringify`/`read`/`read_objects`/`write`.
+- Opsi: `delimiter`, `quote`, `newline` (`"\n"`/`"\r\n"`), `quote_all`, `columns`,
+  dan `header` (boolean atau array nama kolom).
+- Mendukung field berkuot berisi delimiter/newline, escape `""`, BOM UTF-8, dan baris
+  dictionary (header dari `columns` atau kunci dictionary pertama).
+- Kutip tidak ditutup dan opsi bertipe salah menjadi error.
+
+## Modul compression
+
+Driver bawaan `compression_native` (butuh zlib); paket registry `compression`
+membungkusnya dengan nama yang lebih ramah.
+
+```cplus
+import "compression_native"
+
+let gz = compression_native.gzip_compress("hello hello")
+print(compression_native.gzip_decompress(gz))   # hello hello
+print(compression_native.crc32("abc"))          # 891568578
+```
+
+- Pasangan `gzip_*`, `zlib_*`, dan `deflate_*` (raw deflate), plus `crc32`/`adler32`.
+- `level` -1..9. Data tidak valid mengembalikan `nil` dan mengisi `last_error()`.
+- Input maksimum 64 MiB; hasil dekompresi maksimum 256 MiB.
+
+## Modul logging
+
+```cplus
+import "logging"
+
+let log = logging.get_logger("app")
+log.info("server started", {"port": 8080})
+log.set_level("warning")
+log.error("gagal", {"status": 500})
+```
+
+- Level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (angka 10–50).
+- `get_logger([name[, opts]])`, `basic_config([level])`, `level(name)`, `LEVELS`.
+- Metode logger: `debug/info/warning/error/critical/log`, `set_level`, `get_level`,
+  `is_enabled`, `add_file`, dan `add_handler`.
+- Handler bawaan menulis ke stderr; file handler append per baris. Handler fungsi
+  menerima event `{time, level, level_name, logger, message, fields}`.
+- Filtering dilakukan sebelum handler, sehingga level rendah tidak memanggil handler.
 
 ## Modul secret
 

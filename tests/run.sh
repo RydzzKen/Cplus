@@ -69,6 +69,48 @@ expect_err "regex flag tidak dikenal" "unknown flag" 1 \
     "$CPLUS" -e 'import "regex"; regex.search("a", "a", "z")'
 expect_err "regex teks ber-NUL" "without NUL bytes" 1 \
     "$CPLUS" -e 'import "regex"; import "crypto"; regex.search("a", crypto.hex_decode("00"))'
+expect_eq "uuid.v4 bentuk" "36 4 rfc4122" \
+    "$("$CPLUS" -e 'import "uuid"; let u = uuid.v4(); print(len(u), uuid.version(u), uuid.variant(u))')"
+expect_eq "uuid.v7 versi" "7" \
+    "$("$CPLUS" -e 'import "uuid"; print(uuid.version(uuid.v7()))')"
+expect_eq "uuid.zero" "00000000-0000-0000-0000-000000000000" \
+    "$("$CPLUS" -e 'import "uuid"; print(uuid.zero())')"
+expect_err "uuid tipe argumen" "requires a string" 1 \
+    "$CPLUS" -e 'import "uuid"; uuid.is_valid(1)'
+expect_err "uuid jumlah argumen" "requires 0 argument(s)" 1 \
+    "$CPLUS" -e 'import "uuid"; uuid.v4("x")'
+expect_eq "binary endian dan repeat" "0000303900003039" \
+    "$("$CPLUS" -e 'import "binary"; import "crypto"; print(crypto.hex_encode(binary.pack(">2I", 12345, 12345)))')"
+expect_err "binary nilai di luar rentang" "out of range for format code 'B'" 1 \
+    "$CPLUS" -e 'import "binary"; binary.pack("B", 256)'
+expect_err "binary format tidak dikenal" "unknown format code" 1 \
+    "$CPLUS" -e 'import "binary"; binary.pack(">Z", 1)'
+expect_err "binary data terlalu pendek" "needs 4 byte(s)" 1 \
+    "$CPLUS" -e 'import "binary"; binary.unpack(">I", "ab")'
+expect_err "binary offset di luar data" "outside data" 1 \
+    "$CPLUS" -e 'import "binary"; binary.unpack(">B", "a", 2)'
+expect_eq "csv kutip dan escape" "a\"b c" \
+    "$("$CPLUS" -e 'import "csv"; let r = csv.parse("\"a\"\"b\",c\n"); print(r[0][0], r[0][1])')"
+expect_err "csv kutip tidak ditutup" "unterminated quoted field" 1 \
+    "$CPLUS" -e 'import "csv"; csv.parse("\"abc\n")'
+expect_err "csv delimiter sama dengan quote" "different from the delimiter" 1 \
+    "$CPLUS" -e 'import "csv"; csv.parse("a", {"delimiter": "\""})'
+csv_tmp=$(mktemp)
+expect_eq "csv tulis dan baca file" "2 b 2" \
+    "$("$CPLUS" -e "import \"csv\"; csv.write(\"$csv_tmp\", [[\"a\", \"b\"], [1, 2]]); let r = csv.read(\"$csv_tmp\"); print(len(r), r[0][1], r[1][1])")"
+rm -f "$csv_tmp"
+expect_eq "compression roundtrip gzip" "true" \
+    "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == s)')"
+expect_err "compression level di luar batas" "level must be -1..9" 1 \
+    "$CPLUS" -e 'import "compression_native"; compression_native.gzip_compress("x", 10)'
+expect_eq "compression data tidak valid" "nil" \
+    "$("$CPLUS" -e 'import "compression_native"; print(compression_native.gzip_decompress("x"))')"
+expect_eq "logging filter level" "1 b" \
+    "$("$CPLUS" -e 'import "logging"; let seen = []; let l = logging.get_logger("t", {"console": false}); l.add_handler(fn(e) { push(seen, e["message"]) }); l.set_level("error"); l.info("a"); l.error("b"); print(len(seen), seen[0])')"
+expect_err "logging level tidak dikenal" "unknown level" 1 \
+    "$CPLUS" -e 'import "logging"; logging.get_logger().set_level("fatal")'
+expect_err "logging fields bukan dictionary" "fields must be a dictionary" 1 \
+    "$CPLUS" -e 'import "logging"; let l = logging.get_logger("t", {"console": false}); l.info("x", 1)'
 expect_eq "process.write tanpa newline" "ab" \
     "$("$CPLUS" -e 'import "process"; process.write("a"); process.write("b")')"
 expect_eq "process.write_err" "err" \
