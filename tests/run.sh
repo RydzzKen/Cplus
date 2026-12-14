@@ -2064,6 +2064,20 @@ expect_eq "time.clock+sleep" "true" "$("$CPLUS" -e 'import "time"
 let a = time.clock()
 time.sleep_ms(120)
 print(time.clock() - a >= 100)')"
+expect_eq "time.sleep float" "true" "$("$CPLUS" -e 'import "time"
+let a = time.clock()
+time.sleep(0.05)
+print(time.clock() - a >= 40)')"
+expect_eq "time.sleep_ms float" "true" "$("$CPLUS" -e 'import "time"
+let a = time.clock()
+time.sleep_ms(30.5)
+print(time.clock() - a >= 25)')"
+expect_eq "threading.sleep float" "nil" "$("$CPLUS" -e 'import "threading"
+print(threading.sleep(1.5))')"
+expect_err "time.sleep float negatif" "non-negative" 1 "$CPLUS" -e 'import "time"
+time.sleep(-0.5)'
+expect_err "threading.sleep float negatif" "non-negative" 1 "$CPLUS" -e 'import "threading"
+threading.sleep(-1.5)'
 expect_eq "format epoch 0"   "1970-01-01 00:00:00" "$("$CPLUS" -e 'import "datetime"
 print(datetime.format(0, "%Y-%m-%d %H:%M:%S"))')"
 expect_eq "make"             "1796567405" "$("$CPLUS" -e 'import "datetime"

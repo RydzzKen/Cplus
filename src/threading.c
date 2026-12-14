@@ -655,20 +655,33 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
     }
     if (fn_is(fn, fnlen, "sleep")) {
         want_count(line, "sleep", argc, 1);
-        if (args[0].type != VAL_NUMBER) {
+        long long ms;
+        if (args[0].type == VAL_FLOAT) {
+            /* float dalam milidetik diterima, dibulatkan ke ms terdekat;
+             * !(v >= 0) juga menolak NaN. */
+            double v = args[0].fval;
+            if (!(v >= 0)) {
+                cp_report("Error line %d: threading.sleep() requires a "
+                          "non-negative number\n", line);
+                cp_abort();
+            }
+            ms = v > 9.0e18 ? LLONG_MAX : (long long)(v + 0.5);
+        } else if (args[0].type == VAL_NUMBER) {
+            if (args[0].ival < 0) {
+                cp_report("Error line %d: threading.sleep() requires a "
+                          "non-negative number\n", line);
+                cp_abort();
+            }
+            ms = (long long)args[0].ival;
+        } else {
             cp_report("Error line %d: threading.sleep() requires milliseconds "
                       "to be a number\n", line);
-            cp_abort();
-        }
-        if (args[0].ival < 0) {
-            cp_report("Error line %d: threading.sleep() requires a "
-                      "non-negative number\n", line);
             cp_abort();
         }
         fflush(stdout);   /* supaya teks sebelum sleep langsung tampil */
         /* Lepaskan run token selama menunggu, seperti operasi worker. */
         cp_co_block_begin();
-        sleep_ms(args[0].ival);
+        sleep_ms(ms);
         cp_co_block_end();
         return value_nil();
     }

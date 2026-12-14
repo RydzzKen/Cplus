@@ -42,7 +42,7 @@ print(await t)                  # 42
 | `threading.cpu_count()` | jumlah CPU logis, minimal `1` |
 | `threading.thread_id()` | id thread OS tempat coroutine aktif berjalan |
 | `threading.yield()` | beri kesempatan coroutine lain yang siap |
-| `threading.sleep(ms)` | tidur `ms` milidetik sambil melepas run token |
+| `threading.sleep(ms)` | tidur `ms` milidetik (integer atau float) sambil melepas run token |
 | `threading.switch_interval([ms])` | baca interval saklar; dengan argumen, set dan kembalikan nilai lama |
 
 ## Thread sebagai objek

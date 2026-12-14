@@ -728,7 +728,8 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
 
 - `time.now()` menghasilkan timestamp detik sejak 1970-01-01 UTC; `time.clock()` menghasilkan
   milidetik sejak program mulai.
-- `time.sleep(detik)` dan `time.sleep_ms(ms)` menunggu durasi integer non-negatif.
+- `time.sleep(detik)` dan `time.sleep_ms(ms)` menunggu durasi non-negatif; integer maupun float
+  diterima (float dibulatkan ke milidetik terdekat), mis. `time.sleep(0.5)` untuk setengah detik.
 - `datetime.now()`, `date([ts])`, dan `time([ts])` menghasilkan teks tanggal/waktu lokal.
 - `year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`, dan `yearday` menerima timestamp
   opsional; tanpa argumen memakai waktu sekarang. `weekday`: Senin = 1, Minggu = 7.
@@ -764,7 +765,7 @@ print(await t)
 - `threading.cpu_count()` mengembalikan jumlah CPU logis (minimal `1`).
 - `threading.thread_id()` mengembalikan id thread OS tempat coroutine aktif berjalan (number).
 - `threading.yield()` memberi kesempatan coroutine lain yang siap untuk berjalan.
-- `threading.sleep(ms)` tidur selama `ms` milidetik sambil melepas run token, sehingga coroutine
+- `threading.sleep(ms)` tidur selama `ms` milidetik (integer atau float) sambil melepas run token, sehingga coroutine
   lain dapat berjalan selama menunggu. `time.sleep` justru menahan run token.
 - `threading.switch_interval()` membaca interval saklar (ms); `threading.switch_interval(ms)`
   menyetel dan mengembalikan nilai lama.

@@ -67,15 +67,32 @@ Value time_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         int ms_unit = fn_is(fn, fnlen, "sleep_ms");
         const char *name = ms_unit ? "sleep_ms" : "sleep";
         want_count(line, "time", name, argc, 1, 1);
-        want_number(line, "time", name, args[0], ms_unit ? "milliseconds" : "seconds");
-        if (args[0].ival < 0) die_args(line, "time", name, "a non-negative number");
+        if (args[0].type != VAL_NUMBER && args[0].type != VAL_FLOAT) {
+            cp_report("Error line %d: time.%s() requires %s to be a number\n",
+                      line, name, ms_unit ? "milliseconds" : "seconds");
+            cp_abort();
+        }
         fflush(stdout);   /* supaya teks sebelum sleep langsung tampil */
         {
-            /* *1000 untuk satuan detik bisa overflow int64; jepit di
-             * __int128 ke maksimum (tidur "selamanya" tetap tidur). */
-            __int128 ms = ms_unit ? (__int128)args[0].ival
-                                  : (__int128)args[0].ival * 1000;
-            if (ms > INT64_MAX) ms = INT64_MAX;
+            __int128 ms;
+            if (args[0].type == VAL_FLOAT) {
+                /* float diterima (mis. time.sleep(0.5)): konversi ke ms dan
+                 * bulatkan ke milidetik terdekat; nilai negatif/NaN ditolak
+                 * karena !(v >= 0). Jepit ke maksimum supaya tak overflow. */
+                double v = args[0].fval;
+                if (!(v >= 0)) die_args(line, "time", name, "a non-negative number");
+                double ms_d = ms_unit ? v : v * 1000.0;
+                long long r = ms_d > 9.0e18 ? INT64_MAX
+                                            : (long long)(ms_d + 0.5);
+                ms = r;
+            } else {
+                if (args[0].ival < 0) die_args(line, "time", name, "a non-negative number");
+                /* *1000 untuk satuan detik bisa overflow int64; jepit di
+                 * __int128 ke maksimum (tidur "selamanya" tetap tidur). */
+                ms = ms_unit ? (__int128)args[0].ival
+                             : (__int128)args[0].ival * 1000;
+                if (ms > INT64_MAX) ms = INT64_MAX;
+            }
             sleep_ms((long long)ms);
         }
         return value_nil();

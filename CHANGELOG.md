@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `time.sleep`, `time.sleep_ms`, and `threading.sleep` now accept float durations
+  (e.g. `time.sleep(0.5)`), rounded to the nearest millisecond; negative values
+  (including negative floats and NaN) are still rejected.
+
 ## [1.5.2] - 2026-12-14
 
 ### Added
