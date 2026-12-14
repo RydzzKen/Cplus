@@ -28,11 +28,13 @@ for i in range(10) {
   `range(...)`, `break`, `continue`
 - String kutip ganda/tunggal (boleh multi-baris) dengan interpolasi: `"Halo, ${nama}!"`
 - Array/list, dictionary, dan angka desimal (`float`)
-- Operator `+ - * / %`, perbandingan, dan `and` / `or` / `not` (dengan short-circuit)
+- Operator `+ - * / %`, perbandingan, `and` / `or` / `not` (dengan short-circuit), dan assignment
+  majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`)
 - `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
-  `exit([code])` untuk berhenti dengan kode status dan `error(pesan)` untuk error yang dapat ditangkap
+  `exit([code])` untuk berhenti dengan kode status, `error(pesan)` untuk error yang dapat ditangkap,
+  dan `Ctrl+C` (`KeyboardInterrupt`) yang juga dapat ditangkap
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
 - **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
@@ -182,6 +184,7 @@ Modul proyek dicari di `modules/` di samping skrip utama, lalu modul pengguna di
 let nama = "dunia"
 let umur = 20
 nama = "C+"                     # assign ulang (harus sudah di-let)
+umur += 1                       # sama dengan umur = umur + 1
 
 print("Halo, ${nama}!")         # interpolasi ekspresi: ${umur + 1}
 print("harga: $$5, kurung: {ok}")   # $$ = tanda dolar, { } biasa tetap apa adanya
@@ -261,6 +264,11 @@ Dari prioritas tertinggi ke terendah:
 | `or` | short-circuit, hasilnya salah satu operand |
 
 Karena `and` / `or` mengembalikan operand, `nama or "anonim"` bisa dipakai sebagai nilai default.
+
+Assignment majemuk `+=`, `-=`, `*=`, `/=`, `%=` bisa dipakai untuk variabel, indeks array, dan
+member/key dictionary (mis. `PORT += 1`, `a[i] *= 2`, `d.k -= 1`). Operator dasarnya sama persis
+dengan operator biner biasa — termasuk overflow integer, error bagi-nol, dan `+=` pada string yang
+menyambung teks. Target dibaca dan ditulis satu kali.
 
 ### Percabangan dan perulangan
 
@@ -384,7 +392,8 @@ rekursi terlalu dalam) menghentikan blok `try` dan menjalankan blok `catch`. `re
 di dalam `try` bekerja seperti biasa, `try` boleh bersarang, dan variabel `catch` hanya hidup di blok `catch`.
 Error di dalam blok `catch` tidak ditangkap oleh `try` yang sama. Parse error pada skrip utama (salah tulis kode)
 tidak bisa ditangkap. `try`, `catch`, dan `finally` adalah kata kunci, jadi tidak bisa jadi nama variabel.
-`catch` wajib diikuti nama variabel.
+`catch` wajib diikuti nama variabel; namanya bebas (mis. `catch err { ... }` maupun `catch e { ... }`),
+karena yang penting adalah variabel itu yang menerima pesan error di blok `catch`.
 
 `try` harus diikuti `catch`, `finally`, atau keduanya. `finally` boleh dipakai tanpa `catch`:
 
@@ -404,6 +413,21 @@ adalah error.
 `exit([code])` menghentikan program dengan kode status 0–255 (default `0`). Blok `finally` yang aktif
 tetap dijalankan, tetapi `exit` tidak dapat ditangkap `catch`. Karena proses berhenti segera, thread
 non-daemon tidak ditunggu; hentikan thread secara eksplisit bila perlu cleanup.
+
+`Ctrl+C` (SIGINT) melempar error `"KeyboardInterrupt"` yang dapat ditangkap `try/catch`:
+
+```
+try {
+  while true { }
+} catch err {
+  if err == "KeyboardInterrupt" { print("berhenti") }
+}
+```
+
+Bila tidak ditangkap, program berhenti dengan status `130` (tetap menjalankan blok `finally` yang aktif).
+Interupsi hanya diperiksa di titik kooperatif (akhir statement, kepala loop, `park`/`sleep`), jadi
+panggilan native yang panjang (mis. `http.get`) baru berhenti setelah selesai — sama seperti batasan
+`thread_cancel`.
 
 Untuk error yang tidak ditangkap `try/catch`, interpreter menampilkan nama file, nomor baris, dan cuplikan
 baris sumber. Pesan parse error juga menyebut apa yang ditemukan (mis. `found end of file`) dan, untuk
