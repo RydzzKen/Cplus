@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.7.1] - 2026-12-15
+
+### Fixed
+
+- App package launchers on Termux now install to `$PREFIX/bin` instead of
+  `~/.local/bin`, which is not part of Termux's default `PATH`. Detection uses
+  `TERMUX_VERSION` or a `PREFIX` under `com.termux`, matching `cplus upgrade`.
+  `CPLUS_BIN_DIR` still overrides the launcher directory.
+
 ## [1.7.0] - 2026-12-15
 
 ### Added

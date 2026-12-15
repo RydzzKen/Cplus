@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.7.0](https://img.shields.io/badge/version-1.7.0-orange.svg)
+![Version: 1.7.1](https://img.shields.io/badge/version-1.7.1-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -526,7 +526,8 @@ Launcher berisi `#!/usr/bin/env cplus` dan `import "bytemark"`, jadi argumen dit
 script. `cplus update` me-refresh launcher, dan `cplus uninstall` menghapusnya hanya jika file itu
 masih launcher buatan C+ (ditandai `# cplus-app-launcher: <nama>`). File dengan nama sama yang bukan
 buatan C+ tidak pernah ditimpa. Pastikan `~/.local/bin` ada di `PATH`; installer memberi peringatan
-bila belum.
+bila belum. Di Termux launcher otomatis dipasang di `$PREFIX/bin`, yang sudah ada di `PATH`.
+Direktori launcher bisa ditimpa lewat `CPLUS_BIN_DIR`.
 Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
 repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
 clamp, interpolasi, dan perbandingan float dengan toleransi.

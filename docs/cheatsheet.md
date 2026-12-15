@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.7.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.7.1. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -404,7 +404,8 @@ bytemark foto.png --read-meta
 Launcher memakai `#!/usr/bin/env cplus` dan `import "bytemark"`. `cplus update` me-refresh launcher;
 `cplus uninstall` hanya menghapus launcher yang ditandai `# cplus-app-launcher: <nama>`. File asing
 dengan nama sama tidak ditimpa. Tambahkan `~/.local/bin` ke `PATH` agar command bisa dipanggil
-langsung.
+langsung. Di Termux launcher dipasang di `$PREFIX/bin` (sudah ada di `PATH`); `CPLUS_BIN_DIR` bisa
+menimpa lokasi ini.
 
 ## Library standar
 

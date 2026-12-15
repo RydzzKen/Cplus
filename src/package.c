@@ -371,6 +371,12 @@ static int app_bin_dir(char *out, size_t cap) {
     const char *override = getenv("CPLUS_BIN_DIR");
     if (override && *override)
         return snprintf(out, cap, "%s", override) < (int)cap;
+    /* Termux tidak memasukkan ~/.local/bin ke PATH; command dipasang di
+     * $PREFIX/bin bersama binary cplus. */
+    const char *prefix = getenv("PREFIX");
+    if (((prefix && strstr(prefix, "com.termux")) || getenv("TERMUX_VERSION")) &&
+        prefix && *prefix)
+        return snprintf(out, cap, "%s/bin", prefix) < (int)cap;
     const char *home = getenv("HOME");
     if (!home || !*home) return 0;
     return snprintf(out, cap, "%s/.local/bin", home) < (int)cap;

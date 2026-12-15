@@ -333,7 +333,34 @@ else
 fi
 expect_eq "file asing tetap utuh" "#!/bin/sh
 echo asing" "$(cat "$app_home/.local/bin/bytemark")"
-rm -rf "$app_home" "$app_fake" "$app_reg"
+# Di Termux launcher dipasang di $PREFIX/bin karena ~/.local/bin tidak ada
+# di PATH bawaan Termux.
+app_home_t=$(mktemp -d)
+app_prefix=$(mktemp -d)
+mkdir -p "$app_prefix/bin"
+termux_env() {
+    env HOME="$app_home_t" PREFIX="$app_prefix" TERMUX_VERSION=0.118.0 \
+        FAKE_REG_INDEX="$app_reg/index.json" \
+        FAKE_ENTRY="$app_reg/bytemark.cp" FAKE_ENTRY_REL=bytemark.cp \
+        PATH="$app_fake:$(dirname "$CPLUS"):$app_prefix/bin:$PATH" "$@"
+}
+termux_out=$(termux_env "$CPLUS" install bytemark 2>/dev/null)
+case "$termux_out" in
+    *"Launcher: $app_prefix/bin/bytemark"*)
+        ok "Termux: launcher dipasang di \$PREFIX/bin" ;;
+    *) bad "Termux: launcher dipasang di \$PREFIX/bin" "$termux_out" ;;
+esac
+expect_eq "Termux: launcher bisa dipanggil" "BYTEMARK2 0" \
+    "$(termux_env "$app_prefix/bin/bytemark")"
+expect_eq "Termux: uninstall menghapus launcher" \
+    "Removed module 'bytemark' ($app_home_t/.local/share/cplus/modules/bytemark.cp)" \
+    "$(termux_env "$CPLUS" uninstall --yes bytemark)"
+if [ ! -e "$app_prefix/bin/bytemark" ]; then
+    ok "Termux: launcher hilang setelah uninstall"
+else
+    bad "Termux: launcher hilang setelah uninstall" "launcher masih ada"
+fi
+rm -rf "$app_home" "$app_home_t" "$app_prefix" "$app_fake" "$app_reg"
 
 if git ls-remote https://github.com/RydzzKen/cplus-registry.git HEAD >/dev/null 2>&1; then
     expect_err "install salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \
