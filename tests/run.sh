@@ -274,6 +274,13 @@ fi
 exit 0
 FAKEGIT
 chmod +x "$app_fake/git"
+# Launcher memakai shebang `#!/usr/bin/env cplus`, jadi sediakan shim `cplus`
+# yang menunjuk binary yang sedang diuji (mis. cplus-asan saat `make asan`).
+cat > "$app_fake/cplus" <<SHIM
+#!/bin/sh
+exec "$CPLUS" "\$@"
+SHIM
+chmod +x "$app_fake/cplus"
 cat > "$app_reg/index.json" <<'APPINDEX'
 {"schema_version":1,"modules":{"bytemark":{"git":"https://github.com/RydzzKen/bytemark.git","version":"1.1.0","commit":"0123456789abcdef0123456789abcdef01234567","entry":"bytemark.cp","app":true}}}
 APPINDEX
