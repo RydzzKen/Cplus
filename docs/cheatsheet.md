@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.7.1. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.7.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -848,6 +848,14 @@ print(len(binary))                             # 4, termasuk byte NUL
   2–1.048.576), `r` (1–32), `p` (1–16). Untuk Argon2id: `memory` dalam KiB (8–1.048.576),
   `iterations` (1–64), `parallelism` (1–16). Argon2id membutuhkan OpenSSL 3.2+; scrypt membutuhkan
   build OpenSSL dengan dukungan scrypt.
+- `aes_gcm_encrypt(key, nonce, plaintext [, aad])` melakukan enkripsi terautentikasi AES-256-GCM:
+  `key` 32 byte dan `nonce` 12 byte dalam hex (nonce harus unik per kunci), hasil berupa dictionary
+  `{ciphertext, tag}` dalam hex (tag 16 byte). `aes_gcm_decrypt(key, nonce, ciphertext, tag [, aad])`
+  mengembalikan plaintext, atau `nil` bila autentikasi gagal.
+- `ed25519_keygen()` membuat pasangan kunci Ed25519 baru sebagai `{private, public}` dalam hex;
+  `ed25519_public_key(private)` menurunkan kunci publik dari seed privat; `ed25519_sign(private, data)`
+  menghasilkan tanda tangan hex 64 byte; `ed25519_verify(public, data, signature)` mengembalikan
+  `true`/`false`. Semuanya memerlukan OpenSSL; simpan kunci privat dengan izin file 0600.
 - `is_md5`, `is_sha1`, dan `is_sha256` hanya memeriksa bentuk hex, bukan menghitung atau memvalidasi
   hash.
 - `md5`, `sha1`, `sha256`, dan `sha512` menghitung digest byte dan mengembalikan hex huruf kecil.

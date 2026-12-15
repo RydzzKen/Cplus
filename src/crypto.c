@@ -1335,6 +1335,348 @@ static Value crypto_password_verify(int line, Value *args, int argc) {
 
 #endif
 
+/* ------------------------------------------------------------ AES-GCM */
+
+/* Decode an even-length hex string into a fresh buffer. Returns 1 on
+ * success (caller frees *out), 0 on malformed input. */
+static int cp_hex_to_bytes(const char *s, int len, unsigned char **out,
+                           int *outlen) {
+    if (len < 0 || len % 2 != 0) return 0;
+    unsigned char *buf = malloc((size_t)len / 2 + 1);
+    if (!buf) return 0;
+    for (int i = 0; i < len / 2; i++) {
+        int hi = hex_value((unsigned char)s[i * 2]);
+        int lo = hex_value((unsigned char)s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            free(buf);
+            return 0;
+        }
+        buf[i] = (unsigned char)((hi << 4) | lo);
+    }
+    *out = buf;
+    *outlen = len / 2;
+    return 1;
+}
+
+static void cp_aead_need_count(int line, const char *name, int argc,
+                               int min_argc, int max_argc) {
+    if (argc < min_argc || argc > max_argc) {
+        if (min_argc == max_argc) {
+            cp_report("Error line %d: crypto.%s() requires %d argument(s)\n",
+                      line, name, min_argc);
+        } else {
+            cp_report("Error line %d: crypto.%s() requires %d or %d argument(s)\n",
+                      line, name, min_argc, max_argc);
+        }
+        cp_abort();
+    }
+}
+
+static Value crypto_aes_gcm_encrypt(int line, Value *args, int argc) {
+    const char *name = "aes_gcm_encrypt";
+    cp_aead_need_count(line, name, argc, 3, 4);
+    int key_hex_len = 0, nonce_hex_len = 0, pt_len = 0, aad_len = 0;
+    const char *key_hex = need_string(line, name, args[0], &key_hex_len, "key");
+    const char *nonce_hex =
+        need_string(line, name, args[1], &nonce_hex_len, "nonce");
+    const char *pt = need_string(line, name, args[2], &pt_len, "plaintext");
+    const char *aad = "";
+    if (argc == 4) aad = need_string(line, name, args[3], &aad_len, "aad");
+
+#ifdef HAVE_OPENSSL
+    unsigned char *key = NULL, *nonce = NULL;
+    int key_len = 0, nonce_len = 0;
+    if (!cp_hex_to_bytes(key_hex, key_hex_len, &key, &key_len) ||
+        key_len != 32) {
+        free(key);
+        cp_report("Error line %d: crypto.%s() requires a 32-byte key "
+                  "(64 hex chars)\n", line, name);
+        cp_abort();
+    }
+    if (!cp_hex_to_bytes(nonce_hex, nonce_hex_len, &nonce, &nonce_len) ||
+        nonce_len != 12) {
+        free(key);
+        free(nonce);
+        cp_report("Error line %d: crypto.%s() requires a 12-byte nonce "
+                  "(24 hex chars)\n", line, name);
+        cp_abort();
+    }
+    unsigned char *out = malloc(pt_len > 0 ? (size_t)pt_len : 1);
+    unsigned char tag[16];
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ok = out != NULL && ctx != NULL;
+    int len = 0, total = 0;
+    if (ok) ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) == 1;
+    if (ok) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1;
+    if (ok) ok = EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce) == 1;
+    if (ok && aad_len > 0)
+        ok = EVP_EncryptUpdate(ctx, NULL, &len,
+                               (const unsigned char *)aad, aad_len) == 1;
+    if (ok && pt_len > 0) {
+        ok = EVP_EncryptUpdate(ctx, out, &len,
+                               (const unsigned char *)pt, pt_len) == 1;
+        total = len;
+    }
+    if (ok) ok = EVP_EncryptFinal_ex(ctx, out + total, &len) == 1;
+    if (ok) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, tag) == 1;
+    if (ctx) EVP_CIPHER_CTX_free(ctx);
+    free(key);
+    free(nonce);
+    if (!ok) {
+        free(out);
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    Value result = value_collection(VAL_DICT);
+    value_dict_set(&result, "ciphertext", 10,
+                   crypto_secret_hex(line, name, out, pt_len));
+    free(out);
+    value_dict_set(&result, "tag", 3,
+                   crypto_secret_hex(line, name, tag, 16));
+    return result;
+#else
+    (void)key_hex; (void)nonce_hex; (void)pt; (void)aad;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_aes_gcm_decrypt(int line, Value *args, int argc) {
+    const char *name = "aes_gcm_decrypt";
+    cp_aead_need_count(line, name, argc, 4, 5);
+    int key_hex_len = 0, nonce_hex_len = 0, ct_hex_len = 0, tag_hex_len = 0;
+    int aad_len = 0;
+    const char *key_hex = need_string(line, name, args[0], &key_hex_len, "key");
+    const char *nonce_hex =
+        need_string(line, name, args[1], &nonce_hex_len, "nonce");
+    const char *ct_hex =
+        need_string(line, name, args[2], &ct_hex_len, "ciphertext");
+    const char *tag_hex = need_string(line, name, args[3], &tag_hex_len, "tag");
+    const char *aad = "";
+    if (argc == 5) aad = need_string(line, name, args[4], &aad_len, "aad");
+
+#ifdef HAVE_OPENSSL
+    unsigned char *key = NULL, *nonce = NULL, *ct = NULL, *tag = NULL;
+    int key_len = 0, nonce_len = 0, ct_len = 0, tag_len = 0;
+    int bad = !cp_hex_to_bytes(key_hex, key_hex_len, &key, &key_len) ||
+              key_len != 32 ||
+              !cp_hex_to_bytes(nonce_hex, nonce_hex_len, &nonce, &nonce_len) ||
+              nonce_len != 12 ||
+              !cp_hex_to_bytes(ct_hex, ct_hex_len, &ct, &ct_len) ||
+              !cp_hex_to_bytes(tag_hex, tag_hex_len, &tag, &tag_len) ||
+              tag_len != 16;
+    if (bad) {
+        free(key); free(nonce); free(ct); free(tag);
+        return value_nil();
+    }
+    unsigned char *out = malloc(ct_len > 0 ? (size_t)ct_len : 1);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ok = out != NULL && ctx != NULL;
+    int len = 0, total = 0;
+    if (ok) ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) == 1;
+    if (ok) ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1;
+    if (ok) ok = EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce) == 1;
+    if (ok && aad_len > 0)
+        ok = EVP_DecryptUpdate(ctx, NULL, &len,
+                               (const unsigned char *)aad, aad_len) == 1;
+    if (ok && ct_len > 0) {
+        ok = EVP_DecryptUpdate(ctx, out, &len, ct, ct_len) == 1;
+        total = len;
+    }
+    if (ok) {
+        ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, tag) == 1;
+    }
+    if (ok) ok = EVP_DecryptFinal_ex(ctx, out + total, &len) == 1;
+    if (ctx) EVP_CIPHER_CTX_free(ctx);
+    free(key); free(nonce); free(ct); free(tag);
+    if (!ok) {
+        free(out);
+        return value_nil();
+    }
+    Value result = value_string((const char *)out, ct_len);
+    free(out);
+    return result;
+#else
+    (void)key_hex; (void)nonce_hex; (void)ct_hex; (void)tag_hex; (void)aad;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+/* ------------------------------------------------------------- Ed25519 */
+
+static Value crypto_ed25519_keygen(int line, Value *args, int argc) {
+    const char *name = "ed25519_keygen";
+    need_count(line, name, argc, 0);
+    (void)args;
+#ifdef HAVE_OPENSSL
+    if (!EVP_PKEY_ED25519) {
+        cp_report("Error line %d: crypto.%s() is unavailable in this OpenSSL\n",
+                  line, name);
+        cp_abort();
+    }
+    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL);
+    EVP_PKEY *pkey = NULL;
+    int ok = pctx != NULL &&
+             EVP_PKEY_keygen_init(pctx) == 1 &&
+             EVP_PKEY_keygen(pctx, &pkey) == 1 && pkey != NULL;
+    if (pctx) EVP_PKEY_CTX_free(pctx);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    unsigned char priv_raw[32], pub_raw[32];
+    size_t priv_len = sizeof(priv_raw), pub_len = sizeof(pub_raw);
+    ok = EVP_PKEY_get_raw_private_key(pkey, priv_raw, &priv_len) == 1 &&
+         priv_len == sizeof(priv_raw) &&
+         EVP_PKEY_get_raw_public_key(pkey, pub_raw, &pub_len) == 1 &&
+         pub_len == sizeof(pub_raw);
+    EVP_PKEY_free(pkey);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    Value result = value_collection(VAL_DICT);
+    value_dict_set(&result, "private", 7,
+                   crypto_secret_hex(line, name, priv_raw, 32));
+    value_dict_set(&result, "public", 6,
+                   crypto_secret_hex(line, name, pub_raw, 32));
+    return result;
+#else
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_ed25519_public_key(int line, Value *args, int argc) {
+    const char *name = "ed25519_public_key";
+    need_count(line, name, argc, 1);
+    int priv_hex_len = 0;
+    const char *priv_hex =
+        need_string(line, name, args[0], &priv_hex_len, "private");
+#ifdef HAVE_OPENSSL
+    unsigned char *priv = NULL;
+    int priv_len = 0;
+    if (!cp_hex_to_bytes(priv_hex, priv_hex_len, &priv, &priv_len) ||
+        priv_len != 32) {
+        free(priv);
+        cp_report("Error line %d: crypto.%s() requires a 32-byte private key "
+                  "(64 hex chars)\n", line, name);
+        cp_abort();
+    }
+    EVP_PKEY *pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL,
+                                                   priv, 32);
+    free(priv);
+    unsigned char pub_raw[32];
+    size_t pub_len = sizeof(pub_raw);
+    int ok = pkey != NULL &&
+             EVP_PKEY_get_raw_public_key(pkey, pub_raw, &pub_len) == 1 &&
+             pub_len == sizeof(pub_raw);
+    if (pkey) EVP_PKEY_free(pkey);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    return crypto_secret_hex(line, name, pub_raw, 32);
+#else
+    (void)priv_hex;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_ed25519_sign(int line, Value *args, int argc) {
+    const char *name = "ed25519_sign";
+    need_count(line, name, argc, 2);
+    int priv_hex_len = 0, data_len = 0;
+    const char *priv_hex =
+        need_string(line, name, args[0], &priv_hex_len, "private");
+    const char *data = need_string(line, name, args[1], &data_len, "data");
+#ifdef HAVE_OPENSSL
+    unsigned char *priv = NULL;
+    int priv_len = 0;
+    if (!cp_hex_to_bytes(priv_hex, priv_hex_len, &priv, &priv_len) ||
+        priv_len != 32) {
+        free(priv);
+        cp_report("Error line %d: crypto.%s() requires a 32-byte private key "
+                  "(64 hex chars)\n", line, name);
+        cp_abort();
+    }
+    EVP_PKEY *pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL,
+                                                   priv, 32);
+    free(priv);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    unsigned char sig[64];
+    size_t sig_len = sizeof(sig);
+    int ok = pkey != NULL && ctx != NULL &&
+             EVP_DigestSignInit(ctx, NULL, NULL, NULL, pkey) == 1 &&
+             EVP_DigestSign(ctx, sig, &sig_len,
+                            (const unsigned char *)data, (size_t)data_len) == 1 &&
+             sig_len == sizeof(sig);
+    if (ctx) EVP_MD_CTX_free(ctx);
+    if (pkey) EVP_PKEY_free(pkey);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    return crypto_secret_hex(line, name, sig, 64);
+#else
+    (void)priv_hex; (void)data;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
+static Value crypto_ed25519_verify(int line, Value *args, int argc) {
+    const char *name = "ed25519_verify";
+    need_count(line, name, argc, 3);
+    int pub_hex_len = 0, data_len = 0, sig_hex_len = 0;
+    const char *pub_hex =
+        need_string(line, name, args[0], &pub_hex_len, "public");
+    const char *data = need_string(line, name, args[1], &data_len, "data");
+    const char *sig_hex =
+        need_string(line, name, args[2], &sig_hex_len, "signature");
+#ifdef HAVE_OPENSSL
+    unsigned char *pub = NULL, *sig = NULL;
+    int pub_len = 0, sig_len = 0;
+    int bad = !cp_hex_to_bytes(pub_hex, pub_hex_len, &pub, &pub_len) ||
+              pub_len != 32 ||
+              !cp_hex_to_bytes(sig_hex, sig_hex_len, &sig, &sig_len) ||
+              sig_len != 64;
+    if (bad) {
+        free(pub);
+        free(sig);
+        return value_bool(0);
+    }
+    EVP_PKEY *pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL,
+                                                  pub, 32);
+    free(pub);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    int ok = pkey != NULL && ctx != NULL &&
+             EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey) == 1;
+    int verified = 0;
+    if (ok) {
+        int rc = EVP_DigestVerify(ctx, sig, sig_len,
+                                   (const unsigned char *)data,
+                                   (size_t)data_len);
+        verified = rc == 1;
+        ok = rc == 1 || rc == 0;
+    }
+    if (ctx) EVP_MD_CTX_free(ctx);
+    if (pkey) EVP_PKEY_free(pkey);
+    free(sig);
+    if (!ok) {
+        cp_report("Error line %d: crypto.%s() failed in OpenSSL\n", line, name);
+        cp_abort();
+    }
+    return value_bool(verified);
+#else
+    (void)pub_hex; (void)data; (void)sig_hex;
+    crypto_unavailable(line, name);
+    return value_nil();
+#endif
+}
+
 Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "base64_encode") || fn_is(fn, fnlen, "base64_decode") ||
         fn_is(fn, fnlen, "base64url_encode") || fn_is(fn, fnlen, "base64url_decode")) {
@@ -1384,6 +1726,18 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         return crypto_password_hash(line, args, argc);
     if (fn_is(fn, fnlen, "password_verify"))
         return crypto_password_verify(line, args, argc);
+    if (fn_is(fn, fnlen, "aes_gcm_encrypt"))
+        return crypto_aes_gcm_encrypt(line, args, argc);
+    if (fn_is(fn, fnlen, "aes_gcm_decrypt"))
+        return crypto_aes_gcm_decrypt(line, args, argc);
+    if (fn_is(fn, fnlen, "ed25519_keygen"))
+        return crypto_ed25519_keygen(line, args, argc);
+    if (fn_is(fn, fnlen, "ed25519_public_key"))
+        return crypto_ed25519_public_key(line, args, argc);
+    if (fn_is(fn, fnlen, "ed25519_sign"))
+        return crypto_ed25519_sign(line, args, argc);
+    if (fn_is(fn, fnlen, "ed25519_verify"))
+        return crypto_ed25519_verify(line, args, argc);
     if (fn_is(fn, fnlen, "md5"))    return crypto_hash(line, "md5", args, argc, 0);
     if (fn_is(fn, fnlen, "sha1"))   return crypto_hash(line, "sha1", args, argc, 1);
     if (fn_is(fn, fnlen, "sha256")) return crypto_hash(line, "sha256", args, argc, 2);

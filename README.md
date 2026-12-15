@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.7.1](https://img.shields.io/badge/version-1.7.1-orange.svg)
+![Version: 1.7.2](https://img.shields.io/badge/version-1.7.2-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -927,10 +927,17 @@ print(crypto.sha256("abc"))                     # ba7816bf...
 | `crypto.password_verify(password, hash)` | verifikasi constant-time; hash rusak menghasilkan `false` |
 | `crypto.is_md5(s)` / `is_sha1(s)` / `is_sha256(s)` | cek bentuk hash hex (panjang dan karakter) |
 | `crypto.md5(s)` / `crypto.sha1(s)` / `crypto.sha256(s)` / `crypto.sha512(s)` | hash bytes, hasil hex huruf kecil |
+| `crypto.aes_gcm_encrypt(key, nonce, plaintext [, aad])` | AES-256-GCM, key 32 byte & nonce 12 byte (keduanya hex); hasil `{ciphertext, tag}` hex, tag 16 byte |
+| `crypto.aes_gcm_decrypt(key, nonce, ciphertext, tag [, aad])` | dekripsi AES-256-GCM; `nil` bila autentikasi gagal (key/nonce/tag salah atau data diubah) |
+| `crypto.ed25519_keygen()` | pasangan kunci Ed25519 baru; hasil `{private, public}` hex (seed privat 32 byte) |
+| `crypto.ed25519_public_key(private)` | turunkan kunci publik dari seed privat (hex), hasil hex |
+| `crypto.ed25519_sign(private, data)` | tanda tangan Ed25519 atas data, hasil hex 64 byte |
+| `crypto.ed25519_verify(public, data, signature)` | verifikasi tanda tangan Ed25519; `true`/`false` (input rusak menghasilkan `false`) |
 
 Fungsi decode mengembalikan string biner; `len`, `substr`, `==`, penggabungan, `fs`, `net.write`, dan
 `json.stringify` memakai panjang eksplisit sehingga byte NUL tidak terpotong. Hash menggunakan
-OpenSSL EVP; HMAC, PBKDF2, dan password hashing juga memerlukan `libcrypto` saat build. Tanpa OpenSSL,
+OpenSSL EVP; HMAC, PBKDF2, password hashing, AES-GCM, dan Ed25519 juga memerlukan `libcrypto`
+saat build. Tanpa OpenSSL,
 fungsi-fungsi tersebut menampilkan error jelas sementara fungsi `crypto` lainnya tetap bekerja.
 PBKDF2 dan password hashing berjalan sinkron dan dapat menahan evaluator selama perhitungan
 berlangsung.

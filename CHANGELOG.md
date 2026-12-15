@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.7.2] - 2026-12-15
+
+### Added
+
+- `crypto.aes_gcm_encrypt(key, nonce, plaintext [, aad])`: AES-256-GCM
+  authenticated encryption with a 32-byte key and 12-byte nonce (both hex)
+  and optional associated data. Returns `{ciphertext, tag}` as hex with a
+  16-byte tag.
+- `crypto.aes_gcm_decrypt(key, nonce, ciphertext, tag [, aad])`: decrypts
+  and authenticates; returns `nil` when authentication fails (wrong key,
+  nonce, AAD, or tag, or tampered ciphertext).
+- `crypto.ed25519_keygen()`, `crypto.ed25519_public_key(private)`,
+  `crypto.ed25519_sign(private, data)`, and
+  `crypto.ed25519_verify(public, data, signature)`: Ed25519 key-pair
+  generation (32-byte private seed and public key as hex), public-key
+  derivation, signing, and verification. Malformed keys or signatures
+  verify as `false`. These need OpenSSL at build time, like the other hash
+  and KDF functions.
+
 ## [1.7.1] - 2026-12-15
 
 ### Fixed

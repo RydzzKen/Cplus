@@ -15,6 +15,12 @@
  *   timing_safe_equal(a, b)
  *   hmac_sha256(key, data), pbkdf2(password, salt, iterations, len)
  *   password_hash(password [, options]), password_verify(password, hash)
+ *   aes_gcm_encrypt(key, nonce, plaintext [, aad])
+ *     -> {ciphertext, tag} (hex); aes_gcm_decrypt(key, nonce, ct, tag [, aad])
+ *     -> plaintext or nil when authentication fails
+ *   ed25519_keygen() -> {private, public} (hex, 32-byte seed)
+ *   ed25519_public_key(private), ed25519_sign(private, data),
+ *   ed25519_verify(public, data, signature)
  *   is_md5(s), is_sha1(s), is_sha256(s)
  *   md5(s), sha1(s), sha256(s), sha512(s)
  *
