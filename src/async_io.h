@@ -22,6 +22,9 @@ typedef enum {
     CP_IO_FS_REALPATH,
     CP_IO_FS_IS_SYMLINK,
     CP_IO_FS_STAT,
+    CP_IO_FS_TRUNCATE,
+    CP_IO_FS_CHMOD,
+    CP_IO_FS_WRITE_ATOMIC,
     CP_IO_SHELL_RUN,
     CP_IO_SHELL_EXEC,
     CP_IO_SHELL_WHICH,
@@ -34,8 +37,8 @@ typedef struct {
     size_t a_len;
     const void *b;
     size_t b_len;
-    int64_t x;   /* fs.read_range: offset */
-    int64_t y;   /* fs.read_range: length */
+    int64_t x;   /* read_range/truncate: offset atau ukuran; chmod: mode */
+    int64_t y;   /* read_range: length */
     int operation_timeout_ms;       /* 0 = no worker-side deadline */
 } CPIORequest;
 

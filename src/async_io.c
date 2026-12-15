@@ -107,6 +107,39 @@ static int make_cloexec_pipe(int fds[2]) {
 #endif
 }
 
+/* Umask proses dibaca dari /proc supaya file baru dari fs.write_atomic
+ * mengikuti aturan yang sama dengan open(..., 0666). */
+static mode_t current_umask(void) {
+    mode_t mask = 022;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "Umask:", 6) == 0) {
+                mask = (mode_t)strtol(line + 6, NULL, 8);
+                break;
+            }
+        }
+        fclose(f);
+    }
+    return mask;
+}
+
+static int write_all_fd(int fd, const unsigned char *data, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = write(fd, data + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (n == 0) {
+            errno = EIO;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
 static void fs_worker(CPWorkerJob *job, const unsigned char *input,
                       size_t input_len, CPWorkerResult *result) {
     IOPacket packet;
@@ -380,6 +413,73 @@ static void fs_worker(CPWorkerJob *job, const unsigned char *input,
                 result->data_len = sizeof(*info);
                 result->code = 1;
             }
+        }
+    } else if (operation == CP_IO_FS_TRUNCATE) {
+        if (truncate(path, (off_t)packet.x) != 0)
+            worker_error(result, "truncate", strerror(errno));
+        else
+            result->code = 1;
+    } else if (operation == CP_IO_FS_CHMOD) {
+        if (chmod(path, (mode_t)packet.x) != 0)
+            worker_error(result, "chmod", strerror(errno));
+        else
+            result->code = 1;
+    } else if (operation == CP_IO_FS_WRITE_ATOMIC) {
+        /* Ikuti symlink seperti fs.write: tulis ke target, bukan mengganti
+         * symlink-nya. */
+        char *target = realpath(path, NULL);
+        if (!target) target = strdup(path);
+        if (!target) {
+            worker_error(result, "write_atomic", "out of memory");
+        } else {
+            static const char SUFFIX[] = ".cplus-tmp-XXXXXX";
+            size_t tlen = strlen(target);
+            char *tmp = malloc(tlen + sizeof(SUFFIX));
+            if (!tmp) {
+                worker_error(result, "write_atomic", "out of memory");
+            } else {
+                snprintf(tmp, tlen + sizeof(SUFFIX), "%s%s", target, SUFFIX);
+                int fd = mkstemp(tmp);
+                if (fd < 0) {
+                    worker_error(result, "write_atomic", strerror(errno));
+                } else {
+                    struct stat st;
+                    int have = stat(target, &st) == 0;
+                    int failed = 0;
+                    mode_t mode = have ? (st.st_mode & 0777)
+                                       : (mode_t)(0666 & ~current_umask());
+                    /* Tulis dulu sebagai 0600 dari mkstemp, baru pasang mode
+                     * akhir supaya isi sementara tidak terbaca pihak lain. */
+                    if (write_all_fd(fd, payload, packet.b_len) != 0) {
+                        worker_error(result, "write_atomic", strerror(errno));
+                        failed = 1;
+                    }
+                    if (!failed && fchmod(fd, mode) != 0) {
+                        worker_error(result, "write_atomic", strerror(errno));
+                        failed = 1;
+                    }
+                    if (!failed && have)
+                        (void)fchown(fd, st.st_uid, st.st_gid);
+                    if (!failed && fsync(fd) != 0) {
+                        worker_error(result, "write_atomic", strerror(errno));
+                        failed = 1;
+                    }
+                    if (close(fd) != 0 && !failed) {
+                        worker_error(result, "write_atomic", strerror(errno));
+                        failed = 1;
+                    }
+                    if (!failed && rename(tmp, target) != 0) {
+                        worker_error(result, "write_atomic", strerror(errno));
+                        failed = 1;
+                    }
+                    if (failed)
+                        unlink(tmp);
+                    else
+                        result->code = 1;
+                }
+                free(tmp);
+            }
+            free(target);
         }
     } else {
         worker_error(result, "filesystem request", "unsupported operation");
@@ -690,7 +790,7 @@ static void io_worker(CPWorkerJob *job, const unsigned char *input,
         return;
     }
     CPIOOperation operation = (CPIOOperation)packet.operation;
-    if (operation >= CP_IO_FS_READ && operation <= CP_IO_FS_STAT)
+    if (operation >= CP_IO_FS_READ && operation <= CP_IO_FS_WRITE_ATOMIC)
         fs_worker(job, input, input_len, result);
     else if (operation == CP_IO_SHELL_RUN || operation == CP_IO_SHELL_EXEC ||
              operation == CP_IO_SHELL_WHICH)
@@ -714,7 +814,7 @@ CPIOJob *cp_io_submit(const CPIORequest *request) {
         sizeof(IOPacket) > IO_PACKET_MAX - request->a_len - request->b_len)
         return NULL;
     if (((request->operation >= CP_IO_FS_READ &&
-          request->operation <= CP_IO_FS_STAT) ||
+          request->operation <= CP_IO_FS_WRITE_ATOMIC) ||
          request->operation == CP_IO_SHELL_RUN ||
          request->operation == CP_IO_SHELL_EXEC ||
          request->operation == CP_IO_SHELL_WHICH ||
@@ -725,16 +825,22 @@ CPIOJob *cp_io_submit(const CPIORequest *request) {
         return NULL;
     if (request->operation != CP_IO_FS_WRITE &&
         request->operation != CP_IO_FS_APPEND &&
+        request->operation != CP_IO_FS_WRITE_ATOMIC &&
         request->operation != CP_IO_FS_RENAME &&
         request->operation != CP_IO_SHELL_WHICH &&
         request->operation != CP_IO_HTTP_REQUEST && request->b_len != 0)
         return NULL;
-    if ((request->operation == CP_IO_FS_READ_RANGE &&
-         (request->x < 0 || request->y < 0)) ||
-        (request->operation != CP_IO_FS_READ_RANGE &&
-         request->operation != CP_IO_FS_WRITE &&
-         request->operation != CP_IO_FS_APPEND && (request->x || request->y)))
+    if (request->operation == CP_IO_FS_READ_RANGE) {
+        if (request->x < 0 || request->y < 0) return NULL;
+    } else if (request->operation == CP_IO_FS_TRUNCATE) {
+        if (request->x < 0 || request->y != 0) return NULL;
+    } else if (request->operation == CP_IO_FS_CHMOD) {
+        if (request->x < 0 || request->x > 07777 || request->y != 0) return NULL;
+    } else if (request->operation != CP_IO_FS_WRITE &&
+               request->operation != CP_IO_FS_APPEND &&
+               (request->x || request->y)) {
         return NULL;
+    }
     if (request->operation == CP_IO_FS_RENAME &&
         request->b_len && memchr(request->b, 0, request->b_len))
         return NULL;

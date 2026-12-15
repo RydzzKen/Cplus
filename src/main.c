@@ -187,6 +187,7 @@ static void usage(FILE *out) {
         "Usage:\n"
         "  cplus                      start the REPL\n"
         "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
+        "                             (app packages also add a command in ~/.local/bin)\n"
         "  cplus uninstall [--yes] MODULE [MODULE...] remove installed modules\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
         "  cplus list [--available]   list installed modules (or all registry modules)\n"

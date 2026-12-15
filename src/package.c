@@ -44,6 +44,7 @@ typedef struct {
     char version[MODULE_VERSION_MAX + 1];
     char commit[41];
     char entry[PATH_MAX];
+    int app;   /* 1 = registry entry memasang launcher command */
 } RegistryModule;
 
 typedef struct {
@@ -360,14 +361,163 @@ static int make_backup_path(const char *module_dir, const char *name,
     return unlink(backup) == 0;
 }
 
+/* ---- launcher untuk paket "app" -------------------------------------- */
+
+#define APP_LAUNCHER_MARKER "# cplus-app-launcher: "
+
+/* Direktori command pengguna. CPLUS_BIN_DIR dipakai untuk testing/prefix
+ * khusus; default-nya ~/.local/bin seperti `make install PREFIX=~/.local`. */
+static int app_bin_dir(char *out, size_t cap) {
+    const char *override = getenv("CPLUS_BIN_DIR");
+    if (override && *override)
+        return snprintf(out, cap, "%s", override) < (int)cap;
+    const char *home = getenv("HOME");
+    if (!home || !*home) return 0;
+    return snprintf(out, cap, "%s/.local/bin", home) < (int)cap;
+}
+
+static int launcher_path(const char *name, char *out, size_t cap) {
+    char dir[PATH_MAX];
+    if (!app_bin_dir(dir, sizeof dir)) return 0;
+    return snprintf(out, cap, "%s/%s", dir, name) < (int)cap;
+}
+
+static int launcher_content(const char *name, char *out, size_t cap) {
+    int n = snprintf(out, cap,
+                     "#!/usr/bin/env cplus\n"
+                     APP_LAUNCHER_MARKER "%s\n"
+                     "import \"%s\"\n",
+                     name, name);
+    return n > 0 && n < (int)cap;
+}
+
+/* 0 = belum ada, 1 = launcher milik cplus, 2 = file asing/tidak aman. */
+static int launcher_state(const char *path, const char *name) {
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return errno == ENOENT ? 0 : 2;
+    if (!S_ISREG(st.st_mode)) return 2;
+    char expected[2 * MODULE_NAME_MAX + 128];
+    if (!launcher_content(name, expected, sizeof expected)) return 2;
+    size_t want = strlen(expected);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 2;
+    char *buf = malloc(want + 1);
+    if (!buf) { fclose(f); return 2; }
+    size_t got = fread(buf, 1, want, f);
+    int extra = fgetc(f);
+    int ok = !ferror(f) && got == want && extra == EOF &&
+             memcmp(buf, expected, want) == 0;
+    free(buf);
+    fclose(f);
+    return ok ? 1 : 2;
+}
+
+static int launcher_write(const char *path, const char *name) {
+    char content[2 * MODULE_NAME_MAX + 128];
+    if (!launcher_content(name, content, sizeof content)) return 0;
+    char dir[PATH_MAX];
+    if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return 0;
+    char *slash = strrchr(dir, '/');
+    if (!slash) return 0;
+    if (slash == dir) slash[1] = '\0';
+    else *slash = '\0';
+    if (!sys_mkdir_p(dir)) {
+        fprintf(stderr, "cplus: cannot create launcher directory '%s': %s\n",
+                dir, strerror(errno));
+        return 0;
+    }
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof tmp, "%s/.%s.tmpXXXXXX", dir, name) >=
+        (int)sizeof tmp) {
+        fprintf(stderr, "cplus: launcher path is too long\n");
+        return 0;
+    }
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        fprintf(stderr, "cplus: cannot create launcher: %s\n", strerror(errno));
+        return 0;
+    }
+    int ok = fchmod(fd, 0755) == 0;
+    if (!ok)
+        fprintf(stderr, "cplus: cannot set launcher mode: %s\n", strerror(errno));
+    size_t len = strlen(content), done = 0;
+    while (ok && done < len) {
+        ssize_t n = write(fd, content + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            if (n == 0) errno = EIO;
+            fprintf(stderr, "cplus: cannot write launcher: %s\n", strerror(errno));
+            ok = 0;
+        } else {
+            done += (size_t)n;
+        }
+    }
+    if (ok && fsync(fd) != 0) {
+        fprintf(stderr, "cplus: cannot sync launcher: %s\n", strerror(errno));
+        ok = 0;
+    }
+    if (close(fd) != 0 && ok) {
+        fprintf(stderr, "cplus: cannot close launcher: %s\n", strerror(errno));
+        ok = 0;
+    }
+    if (ok && rename(tmp, path) != 0) {
+        fprintf(stderr, "cplus: cannot install launcher '%s': %s\n",
+                path, strerror(errno));
+        ok = 0;
+    }
+    if (!ok) unlink(tmp);
+    return ok;
+}
+
+static void launcher_remove_if_ours(const char *path, const char *name) {
+    if (launcher_state(path, name) != 1) return;
+    if (unlink(path) != 0)
+        fprintf(stderr, "cplus: cannot remove launcher '%s': %s\n",
+                path, strerror(errno));
+}
+
+static int path_lists_dir(const char *dir) {
+    const char *path = getenv("PATH");
+    if (!path || !*path) return 0;
+    size_t want = strlen(dir);
+    const char *part = path;
+    while (*part) {
+        const char *colon = strchr(part, ':');
+        size_t len = colon ? (size_t)(colon - part) : strlen(part);
+        if (len == want && strncmp(part, dir, len) == 0) return 1;
+        if (!colon) break;
+        part = colon + 1;
+    }
+    return 0;
+}
+
+/* Preflight: command tidak boleh menimpa file yang bukan launcher cplus. */
+static int launcher_preflight(const char *name, char *path, size_t cap) {
+    if (!launcher_path(name, path, cap)) {
+        fprintf(stderr, "cplus: cannot choose a launcher directory for '%s'\n", name);
+        return 0;
+    }
+    int state = launcher_state(path, name);
+    if (state == 2) {
+        fprintf(stderr,
+                "cplus: '%s' already exists and was not created by cplus; "
+                "remove or rename it, then retry\n", path);
+        return 0;
+    }
+    return 1;
+}
+
 static int registry_module_lookup(const char *doc, const char *name,
                                   RegistryModule *module) {
     Value git = registry_field(doc, name, "git");
     Value commit = registry_field(doc, name, "commit");
     Value entry = registry_field(doc, name, "entry");
     Value version = registry_field(doc, name, "version");
+    Value app = registry_field(doc, name, "app");
     int valid = git.type == VAL_STRING && commit.type == VAL_STRING &&
                 entry.type == VAL_STRING && version.type == VAL_STRING &&
+                (app.type == VAL_NIL || app.type == VAL_BOOL) &&
                 git.slen < (int)sizeof module->git &&
                 entry.slen < (int)sizeof module->entry &&
                 version.slen <= MODULE_VERSION_MAX &&
@@ -386,11 +536,13 @@ static int registry_module_lookup(const char *doc, const char *name,
         module->entry[entry.slen] = '\0';
         memcpy(module->version, version.sval, (size_t)version.slen);
         module->version[version.slen] = '\0';
+        module->app = app.type == VAL_BOOL && app.ival != 0;
     }
     value_free(git);
     value_free(commit);
     value_free(entry);
     value_free(version);
+    value_free(app);
     if (!valid)
         fprintf(stderr, "cplus: registry entry for '%s' is missing or invalid\n", name);
     return valid;
@@ -402,6 +554,7 @@ typedef struct {
     char name[MODULE_NAME_MAX + 1];
     char version[MODULE_VERSION_MAX + 1];
     char description[512];
+    int app;
 } RegistryEntryInfo;
 
 typedef struct {
@@ -490,6 +643,8 @@ static int registry_entries(const char *doc, RegistryEntryInfo **out, int *count
             Value *d = value_dict_get(*entry, "description", 11);
             if (d && d->type == VAL_STRING)
                 copy_trunc(e->description, sizeof e->description, d->sval, d->slen);
+            Value *a = value_dict_get(*entry, "app", 3);
+            if (a && a->type == VAL_BOOL && a->ival) e->app = 1;
         }
         kept++;
     }
@@ -889,8 +1044,9 @@ int package_install(const char *name) {
         return 1;
     }
     char registry_dir[PATH_MAX], index_path[PATH_MAX], entry_path[PATH_MAX];
-    char *doc = NULL, stage[PATH_MAX], checksum[17];
+    char *doc = NULL, stage[PATH_MAX], checksum[17], app_path[PATH_MAX];
     RegistryModule module;
+    int app = 0;
     int ok = fetch_registry_index(temp, registry_dir, index_path, &doc);
     if (ok && !registry_module_lookup(doc, name, &module)) {
         Candidates candidates;
@@ -898,6 +1054,10 @@ int package_install(const char *name) {
         print_suggestions(name, &candidates);
         candidates_free(&candidates);
         ok = 0;
+    }
+    if (ok && module.app) {
+        app = 1;
+        if (!launcher_preflight(name, app_path, sizeof app_path)) ok = 0;
     }
     if (ok && !fetch_module_entry(temp, name, &module, 0, entry_path))
         ok = 0;
@@ -919,7 +1079,25 @@ int package_install(const char *name) {
     if (ok && !install_staged_module(stage, installed, manifest_path,
                                      &installed_modules))
         ok = 0;
-    if (ok) printf("Installed %s@%s to %s\n", name, module.version, installed);
+    if (ok) {
+        printf("Installed %s@%s to %s\n", name, module.version, installed);
+        if (app) {
+            if (!launcher_write(app_path, name)) {
+                fprintf(stderr,
+                        "cplus: module '%s' is installed, but its command launcher "
+                        "could not be created\n", name);
+                ok = 0;
+            } else {
+                char bin_dir[PATH_MAX];
+                printf("Launcher: %s\n", app_path);
+                if (app_bin_dir(bin_dir, sizeof bin_dir) &&
+                    !path_lists_dir(bin_dir))
+                    fprintf(stderr,
+                            "cplus: warning: '%s' is not in PATH; add it to run '%s' directly\n",
+                            bin_dir, name);
+            }
+        }
+    }
     free(doc);
     sys_remove_tree(temp);
     installed_modules_free(&installed_modules);
@@ -1128,6 +1306,11 @@ int package_uninstall(int name_count, char *const names[], int yes) {
                                           &modules, plans[i].in_manifest,
                                           plans[i].stale_only);
         if (status != 0 && !result) result = status;
+        if (status == 0) {
+            char app_path[PATH_MAX];
+            if (launcher_path(plans[i].name, app_path, sizeof app_path))
+                launcher_remove_if_ours(app_path, plans[i].name);
+        }
     }
     free(plans);
     installed_modules_free(&modules);
@@ -1385,6 +1568,24 @@ int package_update(int name_count, char *const names[], int yes, int force) {
             installed = next;
             printf("Updated %s %s -> %s\n", plan->name,
                    plan->old_version, plan->latest.version);
+            char app_path[PATH_MAX];
+            if (launcher_path(plan->name, app_path, sizeof app_path)) {
+                if (plan->latest.app) {
+                    int state = launcher_state(app_path, plan->name);
+                    if (state == 2) {
+                        fprintf(stderr,
+                                "cplus: '%s' exists but is not a cplus launcher; "
+                                "left unchanged\n", app_path);
+                    } else if (!launcher_write(app_path, plan->name)) {
+                        fprintf(stderr,
+                                "cplus: module '%s' was updated, but its launcher "
+                                "could not be refreshed\n", plan->name);
+                        result = 1;
+                    }
+                } else {
+                    launcher_remove_if_ours(app_path, plan->name);
+                }
+            }
         } else {
             installed_modules_free(&next);
             result = 1;
@@ -1441,6 +1642,10 @@ int package_list(int available) {
                 InstalledModule *m = installed_find(&manifest, candidates.items[i].name);
                 if (m) printf(" %s", m->version);
             }
+            char app_path[PATH_MAX];
+            if (launcher_path(candidates.items[i].name, app_path, sizeof app_path) &&
+                launcher_state(app_path, candidates.items[i].name) == 1)
+                printf(" (app)");
             printf("\n");
         }
         if (have_manifest) installed_modules_free(&manifest);
@@ -1463,6 +1668,7 @@ int package_list(int available) {
     for (int i = 0; i < count; i++) {
         printf("  - %s", entries[i].name);
         if (entries[i].version[0]) printf(" %s", entries[i].version);
+        if (entries[i].app) printf(" (app)");
         if (module_file_present(module_dir, entries[i].name))
             printf(" (installed)");
         printf("\n");
@@ -1495,6 +1701,7 @@ int package_search(const char *term) {
             continue;
         printf("  - %s", entries[i].name);
         if (entries[i].version[0]) printf(" %s", entries[i].version);
+        if (entries[i].app) printf(" (app)");
         if (entries[i].description[0]) printf(" -- %s", entries[i].description);
         printf("\n");
         found = 1;

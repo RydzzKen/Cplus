@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.7.0] - 2026-12-15
+
+### Added
+
+- App packages in the module registry. An entry with `"app": true` is installed
+  as a module and also gets an executable launcher in `~/.local/bin/<name>`.
+  The launcher runs the module through `#!/usr/bin/env cplus`, forwards all
+  arguments, is refreshed by `cplus update`, and is removed by
+  `cplus uninstall` only when it still carries the C+ launcher marker.
+  Existing launchers or files not created by C+ are never overwritten.
+- `CPLUS_BIN_DIR` to override the launcher directory (default `~/.local/bin`).
+- `cplus list`, `cplus list --available`, and `cplus search` mark app packages.
+
+## [1.6.1] - 2026-12-15
+
+### Added
+
+- `crypto.xor(data, key)` for repeating-key XOR over byte strings. The result is
+  NUL-safe and has the same length as `data`; an empty key is rejected.
+- `fs.truncate(path, size)` to resize a file without reading its contents.
+- `fs.chmod(path, mode)` to change file permissions (`0..07777`).
+- `fs.write_atomic(path, text)` writes through a temporary file in the same
+  directory, preserves the existing mode, follows symlinks, and replaces the
+  target with an atomic `rename`.
+
+### Fixed
+
+- `chr(0)` now returns a single NUL byte instead of failing with a range error.
+  This also removes random failures when byte-oriented code round-trips binary
+  data through `chr`/`ord`.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added

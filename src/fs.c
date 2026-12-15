@@ -196,6 +196,60 @@ Value fs_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         request.y = args[2].ival;
         return read_result(line, "read_range", path, &request);
     }
+    if (fn_is(fn, fnlen, "truncate")) {
+        need_count(line, "truncate", argc, 2);
+        const char *path = need_path(line, "truncate", args[0], "path");
+        if (args[1].type != VAL_NUMBER) {
+            cp_report("Error line %d: fs.truncate() requires size to be a number\n",
+                      line);
+            cp_abort();
+        }
+        if (args[1].ival < 0) {
+            cp_report("Error line %d: fs.truncate() requires size to be non-negative\n",
+                      line);
+            cp_abort();
+        }
+        CPIORequest request = path_request(CP_IO_FS_TRUNCATE, path,
+                                          (size_t)args[0].slen);
+        request.x = args[1].ival;
+        CPIOResult result;
+        execute_or_abort(line, "truncate", path, &request, &result);
+        cp_io_result_clear(&result);
+        return value_bool(1);
+    }
+    if (fn_is(fn, fnlen, "chmod")) {
+        need_count(line, "chmod", argc, 2);
+        const char *path = need_path(line, "chmod", args[0], "path");
+        if (args[1].type != VAL_NUMBER) {
+            cp_report("Error line %d: fs.chmod() requires mode to be a number\n", line);
+            cp_abort();
+        }
+        if (args[1].ival < 0 || args[1].ival > 07777) {
+            cp_report("Error line %d: fs.chmod() requires mode between 0 and 07777\n",
+                      line);
+            cp_abort();
+        }
+        CPIORequest request = path_request(CP_IO_FS_CHMOD, path,
+                                          (size_t)args[0].slen);
+        request.x = args[1].ival;
+        CPIOResult result;
+        execute_or_abort(line, "chmod", path, &request, &result);
+        cp_io_result_clear(&result);
+        return value_bool(1);
+    }
+    if (fn_is(fn, fnlen, "write_atomic")) {
+        need_count(line, "write_atomic", argc, 2);
+        const char *path = need_path(line, "write_atomic", args[0], "path");
+        const char *text = need_string(line, "write_atomic", args[1], "text");
+        CPIORequest request = path_request(CP_IO_FS_WRITE_ATOMIC, path,
+                                          (size_t)args[0].slen);
+        request.b = text;
+        request.b_len = (size_t)args[1].slen;
+        CPIOResult result;
+        execute_or_abort(line, "write_atomic", path, &request, &result);
+        cp_io_result_clear(&result);
+        return value_bool(1);
+    }
     if (fn_is(fn, fnlen, "list")) {
         need_count(line, "list", argc, 1);
         const char *path = need_path(line, "list", args[0], "path");

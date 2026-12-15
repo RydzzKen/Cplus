@@ -493,6 +493,32 @@ static Value hex_decode(const char *s, int len) {
     return result;
 }
 
+/* XOR byte-per-byte dengan key yang diulang. Hasil boleh berisi NUL. */
+static Value crypto_xor(int line, Value *args, int argc) {
+    need_count(line, "xor", argc, 2);
+    int data_len = 0, key_len = 0;
+    const char *data = need_string(line, "xor", args[0], &data_len, "data");
+    const char *key = need_string(line, "xor", args[1], &key_len, "key");
+    if (key_len <= 0) {
+        cp_report("Error line %d: crypto.xor() requires a non-empty key\n", line);
+        cp_abort();
+    }
+    if (data_len == INT_MAX) {
+        cp_report("Error line %d: crypto.xor() data is too large\n", line);
+        cp_abort();
+    }
+    char *out = malloc((size_t)data_len + 1);
+    if (!out) {
+        cp_report("Error line %d: crypto.xor() out of memory\n", line);
+        cp_abort();
+    }
+    for (int i = 0; i < data_len; i++)
+        out[i] = (char)((unsigned char)data[i] ^ (unsigned char)key[i % key_len]);
+    Value result = value_string(out, data_len);
+    free(out);
+    return result;
+}
+
 /* ---------------------------------------------------------------- url */
 
 static int url_unreserved(unsigned char c) {
@@ -1334,6 +1360,7 @@ Value crypto_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         const char *s = need_string(line, "hex_decode", args[0], &len, "s");
         return hex_decode(s, len);
     }
+    if (fn_is(fn, fnlen, "xor")) return crypto_xor(line, args, argc);
     if (fn_is(fn, fnlen, "url_encode")) {
         need_count(line, "url_encode", argc, 1);
         int len = 0;

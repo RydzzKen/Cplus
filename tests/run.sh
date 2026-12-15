@@ -245,6 +245,89 @@ expect_eq "uninstall modul lokal tanpa manifest" \
     "Removed module 'localmod' ($uninstall_home/.local/share/cplus/modules/localmod.cp)" \
     "$(HOME="$uninstall_home" "$CPLUS" uninstall --yes localmod)"
 rm -rf "$uninstall_home"
+# Paket "app": install membuat launcher di CPLUS_BIN_DIR, update me-refresh,
+# uninstall hanya menghapus launcher yang dibuat cplus. Registry/git palsu
+# dipakai supaya tes tidak butuh jaringan.
+echo "== paket app (launcher)"
+app_home=$(mktemp -d)
+app_fake=$(mktemp -d)
+app_reg=$(mktemp -d)
+mkdir -p "$app_home/.local/bin" "$app_fake" "$app_reg"
+cat > "$app_fake/git" <<'FAKEGIT'
+#!/bin/sh
+if [ "$1" = "clone" ]; then
+    for last do :; done
+    mkdir -p "$last" || exit 1
+    case "$*" in
+        *registry*) cp "$FAKE_REG_INDEX" "$last/index.json" ;;
+    esac
+    exit 0
+fi
+if [ "$1" = "-C" ]; then
+    dir=$2
+    if [ "$3" = "checkout" ]; then
+        mkdir -p "$dir/$(dirname "$FAKE_ENTRY_REL")"
+        cp "$FAKE_ENTRY" "$dir/$FAKE_ENTRY_REL" || exit 1
+    fi
+    exit 0
+fi
+exit 0
+FAKEGIT
+chmod +x "$app_fake/git"
+cat > "$app_reg/index.json" <<'APPINDEX'
+{"schema_version":1,"modules":{"bytemark":{"git":"https://github.com/RydzzKen/bytemark.git","version":"1.1.0","commit":"0123456789abcdef0123456789abcdef01234567","entry":"bytemark.cp","app":true}}}
+APPINDEX
+cat > "$app_reg/bytemark.cp" <<'APPENTRY'
+print("BYTEMARK", argc(), arg(0))
+APPENTRY
+app_env() {
+    env HOME="$app_home" CPLUS_BIN_DIR="$app_home/.local/bin" \
+        FAKE_REG_INDEX="$app_reg/index.json" \
+        FAKE_ENTRY="$app_reg/bytemark.cp" FAKE_ENTRY_REL=bytemark.cp \
+        PATH="$app_fake:$(dirname "$CPLUS"):$app_home/.local/bin:$PATH" "$@"
+}
+app_out=$(app_env "$CPLUS" install bytemark 2>/dev/null)
+case "$app_out" in
+    *"Installed bytemark@1.1.0"*"Launcher: $app_home/.local/bin/bytemark"*)
+        ok "install paket app membuat launcher" ;;
+    *) bad "install paket app membuat launcher" "$app_out" ;;
+esac
+expect_eq "isi launcher app" "#!/usr/bin/env cplus
+# cplus-app-launcher: bytemark
+import \"bytemark\"" "$(cat "$app_home/.local/bin/bytemark")"
+expect_eq "command app meneruskan argumen" "BYTEMARK 1 halo" \
+    "$(app_env "$app_home/.local/bin/bytemark" halo)"
+expect_eq "list menandai app" "Installed modules:
+  - bytemark 1.1.0 (app)" "$(app_env "$CPLUS" list)"
+printf 'print("BYTEMARK2", argc())\n' > "$app_reg/bytemark.cp"
+cat > "$app_reg/index.json" <<'APPINDEX2'
+{"schema_version":1,"modules":{"bytemark":{"git":"https://github.com/RydzzKen/bytemark.git","version":"1.2.0","commit":"89abcdef0123456789abcdef0123456789abcdef","entry":"bytemark.cp","app":true}}}
+APPINDEX2
+expect_eq "update app" "Updated bytemark 1.1.0 -> 1.2.0" \
+    "$(app_env "$CPLUS" update --yes bytemark 2>/dev/null)"
+expect_eq "launcher tetap setelah update" "BYTEMARK2 0" \
+    "$(app_env "$app_home/.local/bin/bytemark")"
+expect_eq "uninstall app menghapus launcher" \
+    "Removed module 'bytemark' ($app_home/.local/share/cplus/modules/bytemark.cp)" \
+    "$(app_env "$CPLUS" uninstall --yes bytemark)"
+if [ ! -e "$app_home/.local/bin/bytemark" ]; then
+    ok "launcher hilang setelah uninstall"
+else
+    bad "launcher hilang setelah uninstall" "launcher masih ada"
+fi
+printf '#!/bin/sh\necho asing\n' > "$app_home/.local/bin/bytemark"
+chmod +x "$app_home/.local/bin/bytemark"
+expect_err "install app menolak launcher asing" "not created by cplus" 1 \
+    app_env "$CPLUS" install bytemark
+if [ ! -e "$app_home/.local/share/cplus/modules/bytemark.cp" ]; then
+    ok "install bentrok tidak memasang modul"
+else
+    bad "install bentrok tidak memasang modul" "modul terpasang"
+fi
+expect_eq "file asing tetap utuh" "#!/bin/sh
+echo asing" "$(cat "$app_home/.local/bin/bytemark")"
+rm -rf "$app_home" "$app_fake" "$app_reg"
+
 if git ls-remote https://github.com/RydzzKen/cplus-registry.git HEAD >/dev/null 2>&1; then
     expect_err "install salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \
         env "HOME=$list_home" "$CPLUS" install harbur
@@ -1780,6 +1863,14 @@ expect_eq "crypto: hex" "6869 hi 00010200ff 5" "$("$CPLUS" -e 'import "crypto"
 print(crypto.hex_encode("hi"), crypto.hex_decode("6869"), crypto.hex_encode(crypto.hex_decode("00010200FF")), len(crypto.hex_decode("00010200ff")))')"
 expect_eq "crypto: hex invalid" "nil nil" "$("$CPLUS" -e 'import "crypto"
 print(crypto.hex_decode("abc"), crypto.hex_decode("zz"))')"
+expect_eq "crypto: xor" "414141 6968 ffbe 0 00" "$("$CPLUS" -e 'import "crypto"
+print(crypto.hex_encode(crypto.xor(crypto.hex_decode("000000"), "A")), crypto.hex_encode(crypto.xor("hi", chr(1))), crypto.hex_encode(crypto.xor(crypto.hex_decode("0041"), crypto.hex_decode("ff"))), len(crypto.xor("", "k")), crypto.hex_encode(crypto.xor(crypto.hex_decode("00"), crypto.hex_decode("00"))))')"
+expect_eq "crypto: xor key berulang" "000000" "$("$CPLUS" -e 'import "crypto"
+print(crypto.hex_encode(crypto.xor(crypto.hex_decode("010203"), crypto.hex_decode("010203"))))')"
+expect_err "crypto: xor key kosong" "non-empty key" 1 "$CPLUS" -e 'import "crypto"
+crypto.xor("abc", "")'
+expect_err "crypto: xor data bukan string" "data to be a string" 1 "$CPLUS" -e 'import "crypto"
+crypto.xor(1, "k")'
 expect_eq "crypto: url" "a%20b%2Bc%2F%C3%A9%3F a b+c/é? | a b" "$("$CPLUS" -e 'import "crypto"
 print(crypto.url_encode("a b+c/é?"), crypto.url_decode("a%20b%2Bc%2F%C3%A9%3F"), "|", crypto.url_decode("a+b"))')"
 expect_eq "crypto: url invalid" "nil nil" "$("$CPLUS" -e 'import "crypto"
@@ -2009,6 +2100,37 @@ fs.read("tests/fixtures/missing.txt")'
 expect_eq "fs size/mtime/read_range" "10 true cdefg ij" "$("$CPLUS" -e "import \"fs\"
 fs.write(\"$fsdir/range.txt\", \"abcdefghij\")
 print(fs.size(\"$fsdir/range.txt\"), fs.mtime(\"$fsdir/range.txt\") > 0, fs.read_range(\"$fsdir/range.txt\", 2, 5), fs.read_range(\"$fsdir/range.txt\", 8, 100))")"
+expect_eq "fs truncate" "abc 3" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/trunc.txt\", \"abcdef\")
+fs.truncate(\"$fsdir/trunc.txt\", 3)
+print(fs.read(\"$fsdir/trunc.txt\"), fs.size(\"$fsdir/trunc.txt\"))")"
+expect_eq "fs truncate memperpanjang" "6 616263000000" "$("$CPLUS" -e "import \"fs\"
+import \"crypto\"
+fs.write(\"$fsdir/extend.txt\", \"abc\")
+fs.truncate(\"$fsdir/extend.txt\", 6)
+print(fs.size(\"$fsdir/extend.txt\"), crypto.hex_encode(fs.read(\"$fsdir/extend.txt\")))")"
+expect_err "fs truncate negatif" "non-negative" 1 "$CPLUS" -e "import \"fs\"
+fs.truncate(\"$fsdir/trunc.txt\", -1)"
+expect_eq "fs chmod" "493" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/mode.txt\", \"x\")
+fs.chmod(\"$fsdir/mode.txt\", 493)
+print(fs.stat(\"$fsdir/mode.txt\").mode % 4096)")"
+expect_err "fs chmod di luar rentang" "between 0 and 07777" 1 "$CPLUS" -e "import \"fs\"
+fs.chmod(\"$fsdir/mode.txt\", 5000)"
+expect_eq "fs write_atomic" "baru 493" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/atomic.txt\", \"lama\")
+fs.chmod(\"$fsdir/atomic.txt\", 493)
+fs.write_atomic(\"$fsdir/atomic.txt\", \"baru\")
+print(fs.read(\"$fsdir/atomic.txt\"), fs.stat(\"$fsdir/atomic.txt\").mode % 4096)")"
+expect_eq "fs write_atomic biner" "5 true" "$("$CPLUS" -e "import \"crypto\"
+import \"fs\"
+let data = crypto.hex_decode(\"00010200ff\")
+fs.write_atomic(\"$fsdir/atomic.bin\", data)
+let back = fs.read(\"$fsdir/atomic.bin\")
+print(len(back), back == data)")"
+expect_eq "fs write_atomic file baru" "x" "$("$CPLUS" -e "import \"fs\"
+fs.write_atomic(\"$fsdir/atomic-new.txt\", \"x\")
+print(fs.read(\"$fsdir/atomic-new.txt\"))")"
 expect_err "fs.read_range: offset negatif" "non-negative" 1 "$CPLUS" -e "import \"fs\"
 fs.read_range(\"$fsdir/range.txt\", -1, 2)"
 expect_err "fs: path NUL ditolak" "path must not contain NUL" 1 "$CPLUS" -e 'import "crypto"
@@ -2317,11 +2439,14 @@ expect_eq "keys" "2 x y" "$("$CPLUS" -e 'let d = {"x": 1, "y": 2}
 let k = keys(d)
 print(len(k), k[0], k[1])')"
 expect_eq "chr" "A 1" "$("$CPLUS" -e 'print(chr(65), len(chr(233)))')"
+expect_eq "chr byte nol" "1 0 00" "$("$CPLUS" -e 'import "crypto"
+let z = chr(0)
+print(len(z), ord(z), crypto.hex_encode(z))')"
 expect_eq "json.stringify" '{"a":1,"b":[true,null,"x\n"]}' "$("$CPLUS" -e 'import "json"
 print(json.stringify({"a": 1, "b": [true, nil, "x\n"]}))')"
 expect_err "push bukan array"   "requires an array"     1 "$CPLUS" -e 'push(1, 2)'
 expect_err "keys bukan dictionary" "requires a dictionary" 1 "$CPLUS" -e 'keys([])'
-expect_err "chr di luar byte"   "between 1 and 255"     1 "$CPLUS" -e 'chr(300)'
+expect_err "chr di luar byte"   "between 0 and 255"     1 "$CPLUS" -e 'chr(300)'
 
 echo "== modul net"
 expect_eq "net: listen port 0" "true" "$("$CPLUS" -e 'import "net"

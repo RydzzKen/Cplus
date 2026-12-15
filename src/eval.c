@@ -802,7 +802,8 @@ static Value builtin_keys(Node *call, Env *env) {
     return out;
 }
 
-/* chr(n) -> satu byte n (1..255) sebagai string */
+/* chr(n) -> satu byte n (0..255) sebagai string. Byte NUL sah karena string
+ * C+ menyimpan panjang eksplisit. */
 static Value builtin_chr(Node *call, Env *env) {
     need_args(call, "chr", 1);
     Value v = eval_expr(call->args[0], env);
@@ -814,8 +815,8 @@ static Value builtin_chr(Node *call, Env *env) {
     }
     int64_t c = v.ival;
     value_free(v);
-    if (c < 1 || c > 255) {
-        cp_report("Error line %d: chr() requires a byte between 1 and 255, got %" PRId64 "\n",
+    if (c < 0 || c > 255) {
+        cp_report("Error line %d: chr() requires a byte between 0 and 255, got %" PRId64 "\n",
                   call->line, c);
         cp_abort();
     }

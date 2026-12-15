@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.6.0](https://img.shields.io/badge/version-1.6.0-orange.svg)
+![Version: 1.7.0](https://img.shields.io/badge/version-1.7.0-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -502,6 +502,31 @@ Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memas
 `~/.local/share/cplus/modules/`. Setelah terpasang, gunakan `import "nama_modul"` seperti modul lain.
 Perintah ini menerima satu atau lebih nama; setiap modul dicoba dipasang dan perintah mengembalikan
 error jika ada yang gagal.
+
+Registry dapat menandai sebuah paket sebagai aplikasi dengan `"app": true`. Paket seperti ini
+tetap dipasang sebagai modul, tetapi `cplus install` juga membuat launcher executable di
+`~/.local/bin/<nama>`:
+
+```json
+"bytemark": {
+  "git": "https://github.com/RydzzKen/bytemark.git",
+  "version": "1.1.0",
+  "commit": "<commit>",
+  "entry": "bytemark.cp",
+  "app": true
+}
+```
+
+```sh
+cplus install bytemark
+bytemark foto.png --read-meta
+```
+
+Launcher berisi `#!/usr/bin/env cplus` dan `import "bytemark"`, jadi argumen diteruskan langsung ke
+script. `cplus update` me-refresh launcher, dan `cplus uninstall` menghapusnya hanya jika file itu
+masih launcher buatan C+ (ditandai `# cplus-app-launcher: <nama>`). File dengan nama sama yang bukan
+buatan C+ tidak pernah ditimpa. Pastikan `~/.local/bin` ada di `PATH`; installer memberi peringatan
+bila belum.
 Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
 repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
 clamp, interpolasi, dan perbandingan float dengan toleransi.
@@ -619,7 +644,7 @@ if argc() < 1 {
 | `substr(s, mulai, jumlah)` | potongan string, indeks mulai dari 0 |
 | `push(array, nilai)` | tambah `nilai` di akhir array |
 | `keys(dictionary)` | array berisi nama-nama key |
-| `chr(n)` | satu byte `n` (1..255) sebagai string |
+| `chr(n)` | satu byte `n` (0..255) sebagai string; `chr(0)` menghasilkan byte NUL |
 | `ord(s)` | nilai byte pertama `s` (0..255); `nil` kalau kosong/bukan string |
 | `spawn(fn, ...)` | jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
 | `argc()` | jumlah argumen skrip |
@@ -849,10 +874,16 @@ print(fs.list("."))
 | `fs.realpath(path)` | path absolut tanpa symlink; `nil` jika path tidak dapat diselesaikan |
 | `fs.is_symlink(path)` | apakah path itu symlink (tidak mengikuti target) |
 | `fs.stat(path)` | dictionary `{mode, size, mtime, is_file, is_dir, is_symlink}` |
+| `fs.truncate(path, size)` | potong atau perpanjang file menjadi `size` byte |
+| `fs.chmod(path, mode)` | ubah permission file/direktori (`0..07777`) |
+| `fs.write_atomic(path, text)` | tulis lewat file sementara di direktori yang sama, lalu `rename` |
 
 Path relatif dihitung dari direktori kerja proses dan tidak boleh berisi byte NUL.
 `fs.read`/`fs.read_range`/`fs.write` bersifat biner: byte NUL dan data non-teks tetap dipertahankan,
-dan panjang string dihitung eksplisit.
+dan panjang string dihitung eksplisit. `fs.truncate` dipakai untuk memotong trailer atau file besar
+tanpa membaca seluruh isinya. `fs.write_atomic` menjamin isi file lama tetap utuh bila penulisan
+gagal, mempertahankan mode file lama, menulis ke target symlink, dan membuat file baru mengikuti
+umask. `rename` mengganti inode, jadi hard link ke file lama tidak ikut berubah.
 Fungsi tulis/baca yang gagal menghasilkan error. Modul ini tidak membatasi akses berdasarkan folder,
 jadi jangan teruskan path dari request pengguna tanpa validasi.
 
@@ -865,6 +896,7 @@ let token = crypto.random_hex(16)              # 32 karakter hex
 let auth = crypto.base64_encode("user:pass")
 print(crypto.base64_decode(auth))               # user:pass
 print(crypto.hex_encode("hi"))                  # 6869
+print(crypto.hex_encode(crypto.xor("abc", "k")))# 0a0908
 print(crypto.url_encode("a b"))                 # a%20b
 print(crypto.timing_safe_equal(token, token))   # true
 print(crypto.hmac_sha256("key", "message"))     # HMAC-SHA256, hex
@@ -880,6 +912,7 @@ print(crypto.sha256("abc"))                     # ba7816bf...
 | `crypto.base64_encode(s)` / `base64_decode(s)` | base64 standar; decode mengembalikan `nil` kalau invalid |
 | `crypto.base64url_encode(s)` / `base64url_decode(s)` | base64 URL-safe tanpa padding (untuk JWT) |
 | `crypto.hex_encode(s)` / `hex_decode(s)` | konversi byte ↔ hex; decode `nil` kalau invalid |
+| `crypto.xor(data, key)` | XOR byte `data` dengan `key` yang diulang; aman untuk byte NUL, key tidak boleh kosong |
 | `crypto.url_encode(s)` / `url_decode(s)` | percent-encoding; decode juga mengubah `+` menjadi spasi |
 | `crypto.random_bytes(n)` | `n` byte acak dari `/dev/urandom` (0–1 MiB, boleh berisi NUL) |
 | `crypto.random_hex(n)` | `2n` karakter hex acak |

@@ -8,6 +8,7 @@
  *   base64_encode(s), base64_decode(s)
  *   base64url_encode(s), base64url_decode(s)
  *   hex_encode(s), hex_decode(s)
+ *   xor(data, key) -> byte data di-XOR dengan key yang diulang
  *   url_encode(s), url_decode(s)
  *   random_bytes(n), random_hex(n), random_int(min, max)
  *   repr(s), random_repr(n)

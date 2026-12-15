@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.6.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.7.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -359,7 +359,7 @@ try {
 | `substr(s, mulai, jumlah)` | Ambil potongan string; indeks mulai dari 0 |
 | `push(array, nilai)` | Tambah `nilai` di akhir array |
 | `keys(dictionary)` | Array berisi nama-nama key |
-| `chr(n)` | Satu byte `n` (1..255) sebagai string |
+| `chr(n)` | Satu byte `n` (0..255) sebagai string; `chr(0)` adalah byte NUL |
 | `ord(s)` | Nilai byte pertama `s` (0..255); `nil` jika kosong/bukan string |
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
@@ -393,6 +393,18 @@ cplus install modul1 modul2 modul3
 
 Satu perintah dapat menerima beberapa nama modul. Setelah dipasang, pakai seperti modul lain:
 `import "float_utils"`.
+
+Paket dengan `"app": true` di registry juga mendapat launcher di `~/.local/bin/<nama>`:
+
+```sh
+cplus install bytemark
+bytemark foto.png --read-meta
+```
+
+Launcher memakai `#!/usr/bin/env cplus` dan `import "bytemark"`. `cplus update` me-refresh launcher;
+`cplus uninstall` hanya menghapus launcher yang ditandai `# cplus-app-launcher: <nama>`. File asing
+dengan nama sama tidak ditimpa. Tambahkan `~/.local/bin` ke `PATH` agar command bisa dipanggil
+langsung.
 
 ## Library standar
 
@@ -758,6 +770,11 @@ print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
 - `fs.stat(path)` mengembalikan dictionary `{mode, size, mtime, is_file, is_dir, is_symlink}`.
   Operasi stat mengikuti symlink untuk `size`/`mtime`, sedangkan `is_symlink` menandai path itu
   sendiri.
+- `fs.truncate(path, size)` memotong atau memperpanjang file ke `size` byte; `fs.chmod(path, mode)`
+  mengubah permission (`0..07777`). `fs.write_atomic(path, text)` menulis ke file sementara di
+  direktori yang sama lalu me-`rename`-nya, sehingga file lama tetap utuh bila penulisan gagal.
+  Mode file lama dipertahankan, symlink ditulis ke targetnya, dan hard link ke inode lama tidak
+  ikut berubah.
 - Path relatif dihitung dari direktori kerja dan tidak boleh berisi NUL. Validasi path yang berasal
   dari request sebelum menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
 
@@ -796,6 +813,7 @@ let token = crypto.random_hex(16)
 let encoded = crypto.base64_encode("user:pass")
 print(crypto.base64_decode(encoded))
 print(crypto.hex_encode("hi"))                 # 6869
+print(crypto.hex_encode(crypto.xor("abc", "k")))  # 0a0908
 print(crypto.url_encode("a b+c"))              # a%20b%2Bc
 print(crypto.timing_safe_equal(token, token))  # true
 print(crypto.hmac_sha256("key", "message"))    # HMAC-SHA256, hex
@@ -811,6 +829,8 @@ print(len(binary))                             # 4, termasuk byte NUL
 
 - `base64_encode/decode`, `base64url_encode/decode`, dan `hex_encode/decode` mengubah byte; fungsi
   decode mengembalikan `nil` untuk input invalid.
+- `xor(data, key)` melakukan XOR byte dengan `key` yang diulang. Hasil boleh berisi NUL dan
+  panjangnya sama dengan `data`; `key` kosong menghasilkan error.
 - `url_encode/decode` memakai percent-encoding; decode juga mengubah `+` menjadi spasi.
 - `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
   karakter. `random_int(min, max)` memakai batas inklusif. `random_repr(n)` menghasilkan repr ala
