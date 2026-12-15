@@ -4,6 +4,8 @@
 # Keluarannya harus deterministik; lihat tests/lsan.supp untuk AST.
 import "supervisor_native"
 import "threading"
+import "pathlib"
+import "itertools"
 
 fn build(n) {
   let out = []
@@ -47,6 +49,29 @@ while round < 500 {
 }
 
 print("leaks", total)
+
+# Setiap Path membawa closure method. Pastikan scope pemanggilan tidak
+# membentuk siklus yang tertahan setelah objek dibuang.
+let path_round = 0
+while path_round < 200 {
+  let p = pathlib.Path("/tmp/demo/arsip.tar.gz")
+  let q = p.with_suffix(".zip").joinpath("sub", "catatan.txt")
+  let described = len(q.parts) + len(q.name) + len(q.suffixes) + len(q.parent.name)
+  path_round = path_round + 1
+}
+
+# Iterator tak hingga membawa closure method dan state dictionary. Pastikan
+# keduanya dilepas saat iterator tidak lagi dipakai.
+let iter_round = 0
+while iter_round < 100 {
+  let counter = itertools.count(iter_round, 2)
+  let values = counter.take(4)
+  let cyclic = itertools.cycle([1, 2, 3])
+  let repeated = itertools.repeat("x")
+  let picked = [cyclic.next(), repeated.next(), cyclic.to_array(3)]
+  let combos = itertools.combinations([1, 2, 3], 2)
+  iter_round = iter_round + 1
+}
 
 # Churn supervisor: setiap restart membuat coroutine baru. Tanpa cp_co_forget,
 # struct CpCo lama tetap tertaut sampai proses selesai.

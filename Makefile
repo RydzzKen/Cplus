@@ -29,6 +29,16 @@ CFLAGS += -DHAVE_OPENSSL $(OPENSSL_CFLAGS)
 LDLIBS += $(OPENSSL_LIBS)
 endif
 
+# TLS di modul `net` memakai OpenSSL libssl. Tanpanya interpreter tetap
+# dibangun; net.tls_available() mengembalikan false dan fungsi TLS lain
+# melaporkan bahwa dukungan TLS tidak tersedia.
+SSL_CFLAGS ?= $(shell pkg-config --cflags libssl 2>/dev/null)
+SSL_LIBS   ?= $(shell pkg-config --libs libssl 2>/dev/null)
+ifneq ($(strip $(SSL_LIBS)),)
+CFLAGS += -DHAVE_SSL $(SSL_CFLAGS)
+LDLIBS += $(SSL_LIBS)
+endif
+
 # SQLite is loaded dynamically; Linux needs libdl, but not SQLite headers.
 ifeq ($(shell uname -s 2>/dev/null),Linux)
 LDLIBS += -ldl

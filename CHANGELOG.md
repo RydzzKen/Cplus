@@ -1,6 +1,27 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.0] - 2026-12-15
+
+### Added
+
+- TLS/SSL support in the built-in `net` module when compiled with OpenSSL
+  `libssl`: `connect_tls`, `tls_wrap`, `tls_accept`, `tls_peer_cert`,
+  `tls_info`, `tls_available`, and `tls_last_error`. Supports certificate and
+  hostname verification, custom CAs, client certificates, SNI, ALPN, TLS
+  version/cipher options, handshake timeouts, and coroutine-friendly waits.
+- `SOCK_RAW` support in `net.socket(family, type [, protocol])` for raw IPv4
+  sockets (for example ICMP), subject to OS `CAP_NET_RAW` permissions.
+- `fs.realpath`, `fs.is_symlink`, and `fs.stat` for resolving absolute paths and
+  inspecting file metadata (mode, size, mtime, file/directory/symlink kind).
+- `pathlib` standard library with immutable path objects: component attributes,
+  `joinpath`, `with_suffix`/`with_name`/`with_stem`, `relative_to`, `resolve`,
+  `glob`/`rglob`/`match`, and filesystem helpers for reading, writing, creating,
+  renaming, and removing paths.
+- `itertools` standard library for sequence operations, combinatorics, and
+  infinite iterators: `chain`, `compress`, `islice`, `pairwise`, `batched`,
+  `accumulate`, `groupby`, `zip`/`zip_longest`, `product`, `permutations`,
+  `combinations`, `combinations_with_replacement`, `count`, `cycle`, and
+  `repeat`.
 
 ## [1.5.6] - 2026-12-14
 

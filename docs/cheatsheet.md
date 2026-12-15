@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.5.6. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.6.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -418,6 +418,73 @@ menghasilkan `-1` jika tidak ditemukan; `count` menghitung kemunculan yang tidak
 error); `replace` mengganti semua kemunculan `dari` (pencarian kosong adalah error). `chars`
 memecah string menjadi array karakter UTF-8; urutan byte yang tidak valid dikembalikan satu per satu.
 
+### `pathlib`
+
+Path POSIX berbasis objek. Path bersifat immutable: operasi pengubah mengembalikan objek baru.
+
+```cplus
+import "pathlib"
+
+let p = pathlib.Path("docs/panduan.txt")
+print(p.name, p.stem, p.suffix)          # panduan.txt panduan .txt
+print(p.parent.str(), p.parts[1])         # docs panduan.txt
+print(p.with_suffix(".md").str())         # docs/panduan.md
+print(p.exists())
+```
+
+- Pembuatan: `Path(nilai)`, `PurePath`, `PurePosixPath`, `PosixPath`, `cwd()`, dan `home()`.
+  Nilai boleh string atau objek Path. C+ tidak memisahkan kelas pure dan konkret, jadi semua
+  konstruktor menghasilkan objek Path yang sama.
+- Atribut: `name`, `stem`, `suffix`, `suffixes`, `parts`, `anchor`, `root`, `drive`, dan `parent`.
+- Manipulasi: `str()`, `as_posix()`, `is_absolute()`, `joinpath(...)`, `with_name()`,
+  `with_suffix()`, `with_stem()`, `relative_to()`, `is_relative_to()`, `resolve()`, `absolute()`,
+  `expanduser()`, dan `as_uri()`.
+- Filesystem: `exists()`, `is_file()`, `is_dir()`, `is_symlink()`, `stat()`, `read_text()`,
+  `write_text()`, `read_bytes()`, `write_bytes()`, `iterdir()`, `glob()`, `rglob()`, `match()`,
+  `mkdir(parents, exist_ok)`, `rmdir()`, `unlink(missing_ok)`, `rename()`, `replace()`, dan
+  `touch(exist_ok)`.
+- `glob`/`rglob` mendukung `*`, `?`, `[...]`, dan `**`. Penelusuran `**` tidak menuruni symlink
+  direktori agar tidak berputar. Hasil `iterdir`, `glob`, dan `rglob` diurutkan.
+- `resolve()` menyelesaikan symlink melalui filesystem; bila path belum ada dan `strict` bernilai
+  `false`, path diselesaikan secara leksikal. `as_uri()` memerlukan path absolut.
+- `mkdir(parents, exist_ok)` dan `unlink(missing_ok)` memakai argumen boolean opsional. Operasi
+  yang tidak valid (misalnya `with_suffix("gz")` atau `relative_to()` yang bukan subpath)
+  menghasilkan error.
+- Segmen `..` dipertahankan pada operasi path biasa dan baru diselesaikan oleh `resolve()`.
+
+### `itertools`
+
+Operasi urutan, kombinatorika, dan iterator. Operasi berhingga mengembalikan array; operasi tak
+hingga mengembalikan objek iterator dengan method `next()`, `take(n)`, `to_array(limit)`, dan
+`done()`.
+
+```cplus
+import "itertools"
+
+print(itertools.chain([1, 2], [3, 4]))
+print(itertools.combinations([1, 2, 3], 2))
+let c = itertools.count(10, 5)
+print(c.next(), c.take(3))
+```
+
+- Urutan: `chain(a, b, c, d)`, `chain_from_iterable(arrays)`, `compress(data, selectors)`,
+  `dropwhile(pred, items)`, `takewhile(pred, items)`, `filterfalse(pred, items)`,
+  `islice(items, start, stop, step)`, `pairwise(items)`, `enumerate(items, start)`,
+  `batched(items, size)`, `starmap(fn, rows)`, `accumulate(items, fn, initial)`, dan
+  `groupby(items, keyfn)`.
+- Penggabungan: `zip(a, b, c, d)` dan `zip_longest(a, b, c, d, fill)`.
+- Kombinatorika: `product(arrays, repeat)`, `permutations(items, r)`, `combinations(items, r)`, dan
+  `combinations_with_replacement(items, r)`.
+- Tak hingga: `count(start, step)`, `cycle(items)`, dan `repeat(value)`.
+  `repeat(value, times)` mengembalikan array berhingga.
+- `next()` mengembalikan nilai berikutnya atau `nil` saat habis; gunakan `done()` untuk membedakan
+  nilai `nil` yang sah. `take(n)` dan `to_array(limit)` memajukan iterator dan mengembalikan array
+  berisi paling banyak `n`/`limit` nilai.
+- `groupby` mengelompokkan kemunculan yang berurutan. `starmap` mendukung baris berisi 0 sampai 4
+  nilai. `product` menerima array dari array; `repeat` pada `product` mengulang daftar input.
+- Argumen yang tidak valid (bukan array, jumlah negatif, langkah nol, atau `r` negatif) menghasilkan
+  error.
+
 ## File `.env`
 
 Contoh isi file `.env`:
@@ -523,16 +590,31 @@ net.close(server)
 - `net.set_nonblock(fd [, on])` / `net.is_nonblock(fd)` mengatur mode non-blocking. Saat tidak ada
   data, `net.accept`/`net.read` mengembalikan `nil` dan `net.last_error()` menjadi `"would_block"`;
   `net.write` mengembalikan jumlah byte yang sudah terkirim. Nilai `net.last_error()` lain:
-  `"none"`, `"timeout"`, `"closed"`, `"error"`, `"resolve_error"`, `"connection_refused"`.
-- Primitif tingkat fd untuk facade external `socket` (`cplus install socket`): `net.socket(family, type)`
-  (`AF_INET`=2, `SOCK_STREAM`=1, `SOCK_DGRAM`=2), `net.bind(fd, host, port)`, `net.listen_fd(fd [, backlog])`,
+  `"none"`, `"timeout"`, `"closed"`, `"error"`, `"resolve_error"`, `"connection_refused"`,
+  `"tls_error"`, `"tls_verify"`.
+- Primitif tingkat fd untuk facade external `socket` (`cplus install socket`): `net.socket(family, type [, protocol])`
+  (`AF_INET`=2, `SOCK_STREAM`=1, `SOCK_DGRAM`=2, `SOCK_RAW`=3), `net.bind(fd, host, port)`,
+  `net.listen_fd(fd [, backlog])`,
   `net.connect_fd(fd, host, port [, timeout_ms])`, `net.accept_addr(fd)` → `[fd, [host, port]]`,
   `net.sendto(fd, data, host, port)`, `net.recvfrom(fd [, max])` → `[data, [host, port]]`,
   `net.getsockname(fd)` / `net.getpeername(fd)` → `[host, port]`, dan `net.shutdown(fd, how)`.
   Kegagalan primitif ini mengembalikan `nil` (bukan abort), termasuk timeout/refused pada `connect_fd`;
-  `timeout_ms` `-1` = blocking. Untuk API `socket.socket(...)` ala Python, pakai modul `socket`.
-- Socket default tetap blocking per operasi; tidak ada TLS. String C+ menyimpan panjang eksplisit,
-  jadi byte `\x00` aman dikirim lewat `net.write` dan dibaca lewat `net.read`.
+  `timeout_ms` `-1` = blocking. `SOCK_RAW` mengikuti izin OS (`CAP_NET_RAW`/root); tanpa izin
+  `net.socket` mengembalikan `nil` dengan `last_error` `"error"`.
+- TLS tersedia bila C+ dibangun dengan `libssl` (`net.tls_available()`). `net.connect_tls(host, port [, options])`
+  membuka koneksi + handshake client; `net.tls_wrap(fd [, options])` membungkus fd yang sudah ada
+  (client, atau `{"server": true}` untuk server) dan mengembalikan fd yang sama;
+  `net.tls_accept(server [, options])` melakukan `accept` + handshake server dan menghasilkan
+  `[fd, [host, port]]`. `net.tls_peer_cert(fd)` mengembalikan `subject`, `issuer`, `serial`, waktu,
+  `fingerprint_sha256`, `dns_names`, `ip_addresses`, dan `pem`; `net.tls_info(fd)` mengembalikan
+  `protocol`, `cipher`, `cipher_bits`, `alpn`, `server_name`, `verified`, dan `session_reused`.
+  Opsi: `server`, `verify`, `server_name`, `ca_file`, `ca_path`, `cert_file`, `key_file`,
+  `min_version`, `max_version`, `ciphers`, `ciphersuites`, `alpn`, `timeout` (ms; `-1` = tanpa batas).
+  Client memverifikasi sertifikat dan hostname secara default; mode server wajib `cert_file` +
+  `key_file`. Setelah dibungkus, `net.read`/`net.write`/`net.close` otomatis memakai TLS; handshake
+  melepas run token dan kegagalan mengembalikan `nil` (`tls_error`/`tls_verify`) dengan detail dari
+  `net.tls_last_error()`. String C+ menyimpan panjang eksplisit, jadi byte `\x00` aman dikirim lewat
+  `net.write` dan dibaca lewat `net.read`.
 
 Untuk routing, query, JSON, dan header, pakai `harbor`:
 
@@ -671,6 +753,11 @@ print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
   direktori kosong (tidak rekursif).
 - `fs.size(path)` dan `fs.mtime(path)` memberi ukuran (byte) dan waktu modifikasi file biasa.
   `fs.read_range(path, offset, length)` membaca potongan file; `length` dipotong di akhir file.
+- `fs.realpath(path)` mengembalikan path absolut setelah symlink diselesaikan, atau `nil` bila
+  path tidak dapat diselesaikan. `fs.is_symlink(path)` memeriksa symlink tanpa mengikuti target.
+- `fs.stat(path)` mengembalikan dictionary `{mode, size, mtime, is_file, is_dir, is_symlink}`.
+  Operasi stat mengikuti symlink untuk `size`/`mtime`, sedangkan `is_symlink` menandai path itu
+  sendiri.
 - Path relatif dihitung dari direktori kerja dan tidak boleh berisi NUL. Validasi path yang berasal
   dari request sebelum menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
 

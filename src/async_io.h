@@ -19,6 +19,9 @@ typedef enum {
     CP_IO_FS_SIZE,
     CP_IO_FS_MTIME,
     CP_IO_FS_LIST,
+    CP_IO_FS_REALPATH,
+    CP_IO_FS_IS_SYMLINK,
+    CP_IO_FS_STAT,
     CP_IO_SHELL_RUN,
     CP_IO_SHELL_EXEC,
     CP_IO_SHELL_WHICH,
@@ -35,6 +38,16 @@ typedef struct {
     int64_t y;   /* fs.read_range: length */
     int operation_timeout_ms;       /* 0 = no worker-side deadline */
 } CPIORequest;
+
+/* Payload hasil CP_IO_FS_STAT; dikirim sebagai byte di hasil worker. */
+typedef struct {
+    int64_t mode;
+    int64_t size;
+    int64_t mtime;
+    int64_t is_file;
+    int64_t is_dir;
+    int64_t is_symlink;
+} CPIOStat;
 
 typedef CPWorkerJob CPIOJob;
 typedef CPWorkerResult CPIOResult;

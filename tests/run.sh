@@ -2020,7 +2020,135 @@ let data = crypto.hex_decode(\"00010200ff\")
 fs.write(\"$fsdir/bin.dat\", data)
 let back = fs.read(\"$fsdir/bin.dat\")
 print(len(back), back == data)")"
+expect_eq "fs realpath" "$(cd "$fsdir" && pwd -P)" "$("$CPLUS" -e "import \"fs\"
+print(fs.realpath(\"$fsdir\"))")"
+expect_eq "fs realpath path hilang" "nil" "$("$CPLUS" -e "import \"fs\"
+print(fs.realpath(\"$fsdir/tidak-ada\"))")"
+expect_eq "fs bukan symlink" "false false" "$("$CPLUS" -e "import \"fs\"
+fs.write(\"$fsdir/target.txt\", \"hello\")
+fs.rename(\"$fsdir/target.txt\", \"$fsdir/target2.txt\")
+print(fs.is_symlink(\"$fsdir/target2.txt\"), fs.is_symlink(\"$fsdir\"))")"
+if ln -s "$fsdir/target2.txt" "$fsdir/link.txt" 2>/dev/null; then
+    expect_eq "fs is_symlink dan stat mengikuti target" "true true 5" "$("$CPLUS" -e "import \"fs\"
+let s = fs.stat(\"$fsdir/link.txt\")
+print(fs.is_symlink(\"$fsdir/link.txt\"), s.is_symlink, s.size)")"
+    expect_eq "fs stat file biasa" "true false false 5 true true" "$("$CPLUS" -e "import \"fs\"
+let s = fs.stat(\"$fsdir/target2.txt\")
+print(s.is_file, s.is_dir, s.is_symlink, s.size, s.mtime > 0, s.mode > 0)")"
+else
+    echo "  skip  fs symlink (ln -s tidak tersedia)"
+fi
+if ln -s "$fsdir/tidak-ada" "$fsdir/broken.txt" 2>/dev/null; then
+    expect_eq "fs symlink rusak" "true false" "$("$CPLUS" -e "import \"fs\"
+print(fs.is_symlink(\"$fsdir/broken.txt\"), fs.exists(\"$fsdir/broken.txt\"))")"
+fi
+expect_err "fs.stat: file hilang" "fs.stat('$fsdir/tidak-ada') failed" 1 "$CPLUS" -e "import \"fs\"
+fs.stat(\"$fsdir/tidak-ada\")"
 rm -rf "$fsdir"
+
+echo "== modul pathlib"
+expect_eq "pathlib komponen" "b.txt b .txt 3 /a" "$("$CPLUS" -e 'import "pathlib"
+let p = pathlib.Path("/a/b.txt")
+print(p.name, p.stem, p.suffix, len(p.parts), p.parent.str())')"
+expect_eq "pathlib suffix jamak" ".tar .gz true ." "$("$CPLUS" -e 'import "pathlib"
+let p = pathlib.Path("arsip.tar.gz")
+print(p.suffixes[0], p.suffixes[1], pathlib.Path(".env").suffix == "", pathlib.Path("foo.").suffix)')"
+expect_eq "pathlib manipulasi" "/a/b/d.md /a/b/c.log /a/b/e.txt
+/a/b/c.txt/../f b/c.txt true" "$("$CPLUS" -e 'import "pathlib"
+let p = pathlib.Path("/a/b/c.txt")
+print(p.with_name("d.md").str(), p.with_suffix(".log").str(), p.with_stem("e").str())
+print(p.joinpath("..", "f").str(), p.relative_to("/a").str(), p.is_relative_to("/a/b"))')"
+ptmp=$(mktemp -d)
+expect_eq "pathlib mkdir/tulis/baca" "true true
+true 4 halo 4" "$("$CPLUS" -e "import \"pathlib\"
+let base = pathlib.Path(\"$ptmp/proyek\")
+print(base.mkdir(true), base.exists())
+let p = base.joinpath(\"sub\", \"a.txt\")
+print(p.parent.mkdir(), p.write_text(\"halo\"), p.read_text(), p.stat().size)")"
+expect_eq "pathlib iterdir dan rglob" "1 sub
+1 a.txt" "$("$CPLUS" -e "import \"pathlib\"
+let base = pathlib.Path(\"$ptmp/proyek\")
+let items = base.iterdir()
+print(len(items), items[0].name)
+let found = base.rglob(\"*.txt\")
+print(len(found), found[0].name)")"
+if ln -s "$ptmp/proyek" "$ptmp/link" 2>/dev/null; then
+    expect_eq "pathlib resolve symlink" "true true" "$("$CPLUS" -e "import \"pathlib\"
+let link = pathlib.Path(\"$ptmp/link\")
+print(link.is_symlink(), link.joinpath(\"sub\", \"a.txt\").resolve().str() == \"$ptmp/proyek/sub/a.txt\")")"
+fi
+expect_eq "pathlib touch/unlink" "true true true false true" "$("$CPLUS" -e "import \"pathlib\"
+let p = pathlib.Path(\"$ptmp/touch.txt\")
+print(p.touch(), p.exists(), p.unlink(), p.exists(), p.unlink(true))")"
+expect_eq "pathlib rmdir" "true false" "$("$CPLUS" -e "import \"pathlib\"
+let p = pathlib.Path(\"$ptmp/kosong\")
+p.mkdir()
+print(p.rmdir(), p.exists())")"
+expect_eq "pathlib absolute/uri" "$(pwd -P)/x true file:///" "$("$CPLUS" -e 'import "pathlib"
+print(pathlib.Path("x").absolute().str(), pathlib.Path("~").expanduser().is_absolute(), pathlib.Path("/").as_uri())')"
+expect_err "pathlib suffix tidak valid" "invalid suffix" 1 "$CPLUS" -e 'import "pathlib"
+pathlib.Path("a").with_suffix("gz")'
+expect_err "pathlib nama tidak valid" "invalid name" 1 "$CPLUS" -e 'import "pathlib"
+pathlib.Path("a").with_name("b/c")'
+expect_err "pathlib bukan subpath" "is not relative to" 1 "$CPLUS" -e 'import "pathlib"
+pathlib.Path("/a/b").relative_to("/c")'
+expect_err "pathlib uri path relatif" "relative path has no URI" 1 "$CPLUS" -e 'import "pathlib"
+pathlib.Path("a").as_uri()'
+expect_err "pathlib unlink hilang" "file does not exist" 1 "$CPLUS" -e "import \"pathlib\"
+pathlib.Path(\"$ptmp/tidak-ada\").unlink()"
+expect_err "pathlib rmdir file" "not a directory" 1 "$CPLUS" -e "import \"pathlib\"
+pathlib.Path(\"$ptmp/berkas.txt\").write_text(\"x\")
+pathlib.Path(\"$ptmp/berkas.txt\").rmdir()"
+rm -rf "$ptmp"
+
+echo "== modul itertools"
+expect_eq "itertools chain/compress" "[1, 2, 3] [1, 3]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.chain([1, 2], [3]), itertools.compress([1, 2, 3, 4], [1, 0, 1, 0]))')"
+expect_eq "itertools take/drop/filter" "[3, 1] [1, 2] [3]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.dropwhile(fn(x) { return x < 3 }, [1, 2, 3, 1]), itertools.takewhile(fn(x) { return x < 3 }, [1, 2, 3, 1]), itertools.filterfalse(fn(x) { return x < 3 }, [1, 2, 3, 1]))')"
+expect_eq "itertools islice/pairwise/batched" "[1, 3] [[1, 2], [2, 3]] [[1, 2], [3, 4], [5]]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.islice([0, 1, 2, 3, 4, 5], 1, 5, 2), itertools.pairwise([1, 2, 3]), itertools.batched([1, 2, 3, 4, 5], 2))')"
+expect_eq "itertools enumerate/starmap/accumulate" "[[10, a], [11, b]] [6, 20]
+[1, 3, 6, 10] [2, 2, 4, 12]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.enumerate(["a", "b"], 10), itertools.starmap(fn(a, b) { return a * b }, [[2, 3], [4, 5]]))
+print(itertools.accumulate([1, 2, 3, 4]), itertools.accumulate([1, 2, 3], fn(a, b) { return a * b }, 2))')"
+expect_eq "itertools groupby" "3 a 2 b" "$("$CPLUS" -e 'import "itertools"
+let g = itertools.groupby(["a", "a", "b", "a"])
+print(len(g), g[0].key, len(g[0].items), g[1].key)')"
+expect_eq "itertools zip" "[[1, a], [2, b]] [[1, a], [2, -]]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.zip([1, 2, 3], ["a", "b"]), itertools.zip_longest([1, 2], ["a"], nil, nil, "-"))')"
+expect_eq "itertools kombinatorika" "[[1, a], [1, b], [2, a], [2, b]] [[1, 2], [1, 3], [2, 1], [2, 3], [3, 1], [3, 2]]
+[[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]] [[1, 1], [1, 2], [2, 2]]" "$("$CPLUS" -e 'import "itertools"
+print(itertools.product([[1, 2], ["a", "b"]]), itertools.permutations([1, 2, 3], 2))
+print(itertools.combinations([1, 2, 3, 4], 2), itertools.combinations_with_replacement([1, 2], 2))')"
+expect_eq "itertools count" "10 15 [20, 25] 30" "$("$CPLUS" -e 'import "itertools"
+let c = itertools.count(10, 5)
+print(c.next(), c.next(), c.take(2), c.next())')"
+expect_eq "itertools cycle" "[a, b, a, b, a] false" "$("$CPLUS" -e 'import "itertools"
+let c = itertools.cycle(["a", "b"])
+print(c.take(5), c.done())')"
+expect_eq "itertools repeat" "[7, 7, 7] [x, x] false" "$("$CPLUS" -e 'import "itertools"
+let r = itertools.repeat(7)
+print(r.take(3), itertools.repeat("x", 2), r.done())')"
+expect_eq "itertools cycle kosong" "nil true" "$("$CPLUS" -e 'import "itertools"
+let c = itertools.cycle([])
+print(c.next(), c.done())')"
+expect_err "itertools chain bukan array" "requires an array" 1 "$CPLUS" -e 'import "itertools"
+itertools.chain(1)'
+expect_err "itertools take negatif" "non-negative integer" 1 "$CPLUS" -e 'import "itertools"
+itertools.count(0).take(-1)'
+expect_err "itertools islice step nol" "positive integer" 1 "$CPLUS" -e 'import "itertools"
+itertools.islice([1], 0, 1, 0)'
+expect_err "itertools product bukan array" "requires an array" 1 "$CPLUS" -e 'import "itertools"
+itertools.product(1)'
+expect_err "itertools starmap arity" "at most 4 values" 1 "$CPLUS" -e 'import "itertools"
+itertools.starmap(fn(a, b) { return a }, [[1, 2, 3, 4, 5]])'
+expect_err "itertools groupby bukan fungsi" "requires a function" 1 "$CPLUS" -e 'import "itertools"
+itertools.groupby([1], 1)'
+expect_err "itertools kombinasi negatif" "non-negative integer" 1 "$CPLUS" -e 'import "itertools"
+itertools.combinations([1], -1)'
+expect_err "itertools repeat negatif" "non-negative integer" 1 "$CPLUS" -e 'import "itertools"
+itertools.repeat("x", -1)'
 
 echo "== modul sqlite_native (driver untuk paket external sqlite)"
 if "$CPLUS" -e 'import "sqlite_native"
@@ -2369,6 +2497,119 @@ expect_err "net.socket family salah" "only supports AF_INET" 1 "$CPLUS" -e 'impo
 net.socket(99, 1)'
 expect_err "net.socket tipe salah" "type must be SOCK_STREAM" 1 "$CPLUS" -e 'import "net"
 net.socket(2, 99)'
+expect_err "net.socket protocol salah" "protocol must be between 0 and 255" 1 "$CPLUS" -e 'import "net"
+net.socket(2, 3, 999)'
+expect_eq "net: raw socket" "true" "$("$CPLUS" -e 'import "net"
+let fd = net.socket(2, 3, 1)
+if fd == nil {
+  print(net.last_error() == "error")
+} else {
+  print(fd >= 0)
+  net.close(fd)
+}')"
+expect_err "net.tls_wrap opsi bukan dictionary" "options must be a dictionary" 1 "$CPLUS" -e 'import "net"
+net.tls_wrap(0, 1)'
+expect_err "net.tls_wrap opsi tidak dikenal" "unknown option 'foo'" 1 "$CPLUS" -e 'import "net"
+net.tls_wrap(0, {"foo": 1})'
+expect_err "net.connect_tls client-only" "client-only" 1 "$CPLUS" -e 'import "net"
+net.connect_tls("127.0.0.1", 1, {"server": true})'
+
+# TLS membutuhkan build dengan libssl dan CLI openssl untuk membuat sertifikat uji.
+tls_ready=$("$CPLUS" -e 'import "net"
+print(net.tls_available())' 2>/dev/null)
+if [ "$tls_ready" != "true" ]; then
+    echo "  skip  net TLS (build tanpa libssl)"
+elif ! command -v openssl >/dev/null 2>&1; then
+    echo "  skip  net TLS (openssl CLI tidak ditemukan)"
+else
+    tmp_tls=$(mktemp -d)
+    if openssl req -x509 -newkey rsa:2048 -sha256 -nodes \
+            -keyout "$tmp_tls/key.pem" -out "$tmp_tls/cert.pem" -days 2 \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1; then
+        cat > "$tmp_tls/server.cp" <<'CP'
+import "net"
+import "json"
+
+let s = net.listen(0)
+json.write(arg(0), net.port(s))
+let i = 0
+while i < 2 {
+  let pair = net.tls_accept(s, {"cert_file": arg(1), "key_file": arg(2), "alpn": ["echo/1"]})
+  if pair != nil {
+    let c = pair[0]
+    let data = net.read(c, 4096)
+    if data != nil {
+      net.write(c, "tls:" + data)
+    }
+    net.close(c)
+  }
+  i = i + 1
+}
+json.write(arg(3), {"ok": true})
+net.close(s)
+CP
+        "$CPLUS" "$tmp_tls/server.cp" "$tmp_tls/port" "$tmp_tls/cert.pem" \
+            "$tmp_tls/key.pem" "$tmp_tls/result.json" >"$tmp_tls/server.log" 2>&1 &
+        tls_srv=$!
+        i=0
+        while [ ! -s "$tmp_tls/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        tls_port=$(cat "$tmp_tls/port" 2>/dev/null)
+        if [ -n "$tls_port" ]; then
+            expect_eq "net: TLS client (tls_wrap) + ALPN + peer cert" "true none
+true true echo/1 localhost
+tls:halo
+true 95 true localhost 127.0.0.1 true" "$("$CPLUS" -e "import \"net\"
+let raw = net.connect(\"127.0.0.1\", $tls_port)
+let fd = net.tls_wrap(raw, {\"server_name\": \"localhost\", \"verify\": true, \"ca_file\": \"$tmp_tls/cert.pem\", \"alpn\": [\"echo/1\"]})
+print(fd == raw, net.last_error())
+let info = net.tls_info(fd)
+print(info[\"protocol\"] == \"TLSv1.3\" or info[\"protocol\"] == \"TLSv1.2\", info[\"verified\"], info[\"alpn\"], info[\"server_name\"])
+net.write(fd, \"halo\")
+print(net.read(fd, 64))
+let cert = net.tls_peer_cert(fd)
+print(cert[\"subject\"] == \"/CN=localhost\", len(cert[\"fingerprint_sha256\"]), cert[\"not_after_unix\"] > cert[\"not_before_unix\"], cert[\"dns_names\"][0], cert[\"ip_addresses\"][0], cert[\"verified\"])
+net.close(fd)")"
+            expect_eq "net: TLS verifikasi hostname gagal" "true tls_verify
+true" "$("$CPLUS" -e "import \"net\"
+let bad = net.connect_tls(\"127.0.0.1\", $tls_port, {\"server_name\": \"wrong.example\", \"verify\": true, \"ca_file\": \"$tmp_tls/cert.pem\"})
+print(bad == nil, net.last_error())
+print(net.tls_last_error() != \"\")")"
+            wait "$tls_srv" 2>/dev/null
+            expect_eq "net: TLS server selesai" '{"ok":true}' "$(cat "$tmp_tls/result.json" 2>/dev/null)"
+        else
+            bad "net: TLS client" "server tidak menulis port"
+        fi
+
+        cat > "$tmp_tls/silent.cp" <<'CP'
+import "net"
+import "json"
+import "threading"
+let s = net.listen(0)
+json.write(arg(0), net.port(s))
+let c = net.accept(s)
+threading.sleep(1500)
+net.close(c)
+net.close(s)
+CP
+        "$CPLUS" "$tmp_tls/silent.cp" "$tmp_tls/sport" >/dev/null 2>&1 &
+        silent_srv=$!
+        i=0
+        while [ ! -s "$tmp_tls/sport" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        sport=$(cat "$tmp_tls/sport" 2>/dev/null)
+        if [ -n "$sport" ]; then
+            expect_eq "net: TLS handshake timeout" "true timeout" "$("$CPLUS" -e "import \"net\"
+let fd = net.connect_tls(\"127.0.0.1\", $sport, {\"verify\": false, \"timeout\": 200})
+print(fd == nil, net.last_error())")"
+        else
+            bad "net: TLS handshake timeout" "server tidak menulis port"
+        fi
+        wait "$silent_srv" 2>/dev/null
+    else
+        echo "  skip  net TLS (gagal membuat sertifikat uji)"
+    fi
+    rm -rf "$tmp_tls"
+fi
 
 echo "== modul harbor (external)"
 harbor_src=${CPLUS_HARBOR:-}

@@ -9,6 +9,9 @@
  *   fs.size(path)                      -> ukuran file biasa (byte)
  *   fs.mtime(path)                     -> waktu modifikasi (timestamp detik)
  *   fs.read_range(path, offset, length)-> potongan file (dipotong di EOF)
+ *   fs.realpath(path)                  -> path absolut tanpa symlink, atau nil
+ *   fs.is_symlink(path)                -> apakah path itu symlink
+ *   fs.stat(path)                      -> {mode, size, mtime, is_file, is_dir, is_symlink}
  *
  * read/read_range mendukung byte NUL dan membatasi ukuran ke 64 MiB.
  * Argumen path harus string tanpa NUL. */

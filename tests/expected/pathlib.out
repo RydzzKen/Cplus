@@ -1,0 +1,18 @@
+arsip.tar.gz arsip.tar .gz
+.tar .gz 4
+/tmp/demo / tmp
+/tmp/demo/arsip.tar.zip
+/tmp/demo/catatan.txt
+/tmp/demo/data.gz
+/tmp/demo/arsip.tar.gz/sub/file.txt
+a/b/c
+true false
+arsip.tar.gz
+true
+true
+file:///tmp/a%20b.txt
+4 halo true
+4 true false
+2 catatan.txt data.txt
+true
+false

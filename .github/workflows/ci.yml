@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install libcurl
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
 
       - name: Build
         run: make
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install libcurl
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
 
       # Jaring pengaman untuk refactor fondasi (batch B1): seluruh suite
       # dijalankan dengan AddressSanitizer + UndefinedBehaviorSanitizer.

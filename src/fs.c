@@ -107,12 +107,15 @@ Value fs_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     }
     if (fn_is(fn, fnlen, "exists") ||
         fn_is(fn, fnlen, "is_file") ||
-        fn_is(fn, fnlen, "is_dir")) {
+        fn_is(fn, fnlen, "is_dir") ||
+        fn_is(fn, fnlen, "is_symlink")) {
         const char *name = fn_is(fn, fnlen, "exists") ? "exists" :
-                           fn_is(fn, fnlen, "is_file") ? "is_file" : "is_dir";
+                           fn_is(fn, fnlen, "is_file") ? "is_file" :
+                           fn_is(fn, fnlen, "is_dir") ? "is_dir" : "is_symlink";
         CPIOOperation operation = fn_is(fn, fnlen, "exists") ? CP_IO_FS_EXISTS :
                                   fn_is(fn, fnlen, "is_file") ? CP_IO_FS_IS_FILE :
-                                  CP_IO_FS_IS_DIR;
+                                  fn_is(fn, fnlen, "is_dir") ? CP_IO_FS_IS_DIR :
+                                  CP_IO_FS_IS_SYMLINK;
         need_count(line, name, argc, 1);
         const char *path = need_path(line, name, args[0], "path");
         CPIORequest request = path_request(operation, path,
@@ -220,6 +223,49 @@ Value fs_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         }
         cp_io_result_clear(&result);
         return entries;
+    }
+    if (fn_is(fn, fnlen, "realpath")) {
+        need_count(line, "realpath", argc, 1);
+        const char *path = need_path(line, "realpath", args[0], "path");
+        CPIORequest request = path_request(CP_IO_FS_REALPATH, path,
+                                          (size_t)args[0].slen);
+        CPIOResult result;
+        if (!cp_io_execute(&request, &result)) {
+            cp_report("Error line %d: fs.realpath('%s') failed: worker pool unavailable\n",
+                      line, path);
+            cp_abort();
+        }
+        if (result.status != CP_WORK_OK) {
+            cp_io_result_clear(&result);
+            return value_nil();
+        }
+        Value resolved = value_string((const char *)result.data, (int)result.data_len);
+        cp_io_result_clear(&result);
+        return resolved;
+    }
+    if (fn_is(fn, fnlen, "stat")) {
+        need_count(line, "stat", argc, 1);
+        const char *path = need_path(line, "stat", args[0], "path");
+        CPIORequest request = path_request(CP_IO_FS_STAT, path,
+                                          (size_t)args[0].slen);
+        CPIOResult result;
+        execute_or_abort(line, "stat", path, &request, &result);
+        if (result.data_len != sizeof(CPIOStat)) {
+            cp_io_result_clear(&result);
+            cp_report("Error line %d: fs.stat() received invalid worker data\n", line);
+            cp_abort();
+        }
+        CPIOStat info;
+        memcpy(&info, result.data, sizeof(info));
+        cp_io_result_clear(&result);
+        Value dict = value_collection(VAL_DICT);
+        value_dict_set(&dict, "mode", 4, value_number(info.mode));
+        value_dict_set(&dict, "size", 4, value_number(info.size));
+        value_dict_set(&dict, "mtime", 5, value_number(info.mtime));
+        value_dict_set(&dict, "is_file", 7, value_bool(info.is_file));
+        value_dict_set(&dict, "is_dir", 6, value_bool(info.is_dir));
+        value_dict_set(&dict, "is_symlink", 10, value_bool(info.is_symlink));
+        return dict;
     }
 
     cp_report("Error line %d: module 'fs' has no function '%.*s'\n",

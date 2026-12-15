@@ -345,6 +345,42 @@ static void fs_worker(CPWorkerJob *job, const unsigned char *input,
                 result->data_len = names.len;
             }
         }
+    } else if (operation == CP_IO_FS_REALPATH) {
+        char *resolved = realpath(path, NULL);
+        if (!resolved) {
+            worker_error(result, "realpath", strerror(errno));
+        } else {
+            result->data = (unsigned char *)resolved;
+            result->data_len = strlen(resolved);
+            result->code = 1;
+        }
+    } else if (operation == CP_IO_FS_IS_SYMLINK) {
+        struct stat st;
+        if (lstat(path, &st) != 0)
+            result->code = 0;
+        else
+            result->code = S_ISLNK(st.st_mode);
+    } else if (operation == CP_IO_FS_STAT) {
+        struct stat st;
+        struct stat lst;
+        if (stat(path, &st) != 0) {
+            worker_error(result, "stat", strerror(errno));
+        } else {
+            CPIOStat *info = malloc(sizeof(*info));
+            if (!info) {
+                worker_error(result, "stat", "out of memory");
+            } else {
+                info->mode = (int64_t)st.st_mode;
+                info->size = (int64_t)st.st_size;
+                info->mtime = (int64_t)st.st_mtime;
+                info->is_file = S_ISREG(st.st_mode);
+                info->is_dir = S_ISDIR(st.st_mode);
+                info->is_symlink = lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode);
+                result->data = (unsigned char *)info;
+                result->data_len = sizeof(*info);
+                result->code = 1;
+            }
+        }
     } else {
         worker_error(result, "filesystem request", "unsupported operation");
     }
@@ -654,7 +690,7 @@ static void io_worker(CPWorkerJob *job, const unsigned char *input,
         return;
     }
     CPIOOperation operation = (CPIOOperation)packet.operation;
-    if (operation >= CP_IO_FS_READ && operation <= CP_IO_FS_LIST)
+    if (operation >= CP_IO_FS_READ && operation <= CP_IO_FS_STAT)
         fs_worker(job, input, input_len, result);
     else if (operation == CP_IO_SHELL_RUN || operation == CP_IO_SHELL_EXEC ||
              operation == CP_IO_SHELL_WHICH)
@@ -678,7 +714,7 @@ CPIOJob *cp_io_submit(const CPIORequest *request) {
         sizeof(IOPacket) > IO_PACKET_MAX - request->a_len - request->b_len)
         return NULL;
     if (((request->operation >= CP_IO_FS_READ &&
-          request->operation <= CP_IO_FS_LIST) ||
+          request->operation <= CP_IO_FS_STAT) ||
          request->operation == CP_IO_SHELL_RUN ||
          request->operation == CP_IO_SHELL_EXEC ||
          request->operation == CP_IO_SHELL_WHICH ||

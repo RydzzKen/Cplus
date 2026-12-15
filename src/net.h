@@ -14,15 +14,17 @@
  *   net.read(fd [, max])      -> string, atau nil saat koneksi ditutup/error
  *   net.write(fd, data)       -> jumlah byte terkirim, atau nil kalau gagal
  *   net.timeout(fd, ms)       -> true; batas baca/tulis (0 = tanpa batas)
- *   net.close(fd)             -> true
+ *   net.close(fd)             -> true; ikut menutup sesi TLS pada fd
  *   net.select(read_fds, write_fds, timeout_ms)
  *       -> {"read": [...], "write": [...], "error": [...]}; timeout_ms 0 =
  *          langsung kembali. Memungkinkan event loop banyak koneksi tanpa
  *          thread, mis. di modul harbor.
  *
  * Primitif tingkat fd (dipakai facade external `socket`):
- *   net.socket(family, type) -> fd                  family hanya AF_INET (2);
- *       type SOCK_STREAM (1) atau SOCK_DGRAM (2). nil bila gagal.
+ *   net.socket(family, type [, protocol]) -> fd
+ *       family hanya AF_INET (2); type SOCK_STREAM (1), SOCK_DGRAM (2),
+ *       atau SOCK_RAW (3); protocol 0-255 (mis. 1 = ICMP untuk raw).
+ *       SOCK_RAW tetap mengikuti izin OS (CAP_NET_RAW/root).
  *   net.bind(fd, host, port) -> true                host "*" = semua interface.
  *   net.listen_fd(fd [, backlog]) -> true
  *   net.connect_fd(fd, host, port [, timeout_ms]) -> true
@@ -36,6 +38,25 @@
  *   Kegagalan primitif ini mengembalikan nil dengan net.last_error()
  *   ("timeout", "connection_refused", "resolve_error", "would_block",
  *   "closed", "error"); kesalahan pemakaian (tipe/jumlah argumen) tetap abort.
+ *
+ * TLS (opsional; butuh OpenSSL libssl saat build):
+ *   net.tls_available() -> bool
+ *   net.connect_tls(host, port [, options]) -> fd   client + handshake
+ *   net.tls_wrap(fd [, options]) -> fd              bungkus fd client/server;
+ *       mengembalikan fd yang sama sehingga read/write/close otomatis TLS.
+ *   net.tls_accept(server_fd [, options]) -> [fd, [host, port]]
+ *       accept + handshake sisi server (options.server selalu true).
+ *   net.tls_peer_cert(fd) -> dict, atau nil         sertifikat peer
+ *   net.tls_info(fd) -> dict                        protokol, cipher, ALPN,
+ *       server_name, verified, session_reused
+ *   net.tls_last_error() -> string                  detail error OpenSSL
+ *   options: server, verify, server_name, ca_file, ca_path, cert_file,
+ *   key_file, min_version, max_version, ciphers, ciphersuites, alpn, timeout.
+ *   Client default verify=true dan memakai CA sistem; server default
+ *   verify=false dan wajib cert_file+key_file. Handshake selalu melepas run
+ *   token selama menunggu dan menghormati timeout (ms, -1 = tanpa batas).
+ *   Kegagalan handshake mengembalikan nil dengan last_error "tls_error" atau
+ *   "tls_verify"; fd tidak ditutup oleh tls_wrap (connect_tls menutupnya).
  *
  * Socket diwakili nomor file descriptor (number). Operasi baca/tulis tetap
  * blocking; gunakan net.select untuk menunggu fd siap sebelum membaca.

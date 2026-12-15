@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.5.6](https://img.shields.io/badge/version-1.5.6-orange.svg)
+![Version: 1.6.0](https://img.shields.io/badge/version-1.6.0-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -32,7 +32,13 @@ for i in range(10) {
   majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
 - `__FILE__` berisi path absolut file yang sedang dieksekusi; nilainya mengikuti modul tempat kode ditulis
-- Library standar yang ditulis dalam C+ sendiri (`math`, `text`, `logging`)
+- Library standar yang ditulis dalam C+ sendiri (`math`, `text`, `logging`, `pathlib`, `itertools`)
+- Modul `pathlib` untuk path POSIX berbasis objek: atribut `name`/`stem`/`suffix`/`parts`/`parent`,
+  operasi `joinpath`/`with_suffix`/`relative_to`, serta `glob`, `rglob`, `resolve`, dan operasi
+  filesystem `read_text`/`write_text`/`mkdir`/`unlink`
+- Modul `itertools` untuk operasi urutan dan kombinatorika: `chain`, `compress`, `islice`,
+  `pairwise`, `batched`, `accumulate`, `groupby`, `zip`, `product`, `permutations`,
+  `combinations`, serta iterator tak hingga `count`, `cycle`, dan `repeat`
 - Modul `regex` (POSIX ERE): `match`, `search`, `find_all`, `replace`, dan `split`
 - Modul `uuid` (RFC 4122/9562): `v4`, `v7`, `is_valid`, `parse`, `to_bytes`, `from_bytes`, `version`, dan `variant`
 - Modul `binary` ala Python `struct`: `pack`, `unpack`, `unpack_one`, `size`, dengan endianness dan pengulangan
@@ -65,7 +71,8 @@ diagnostik sintaks, dan autocomplete.
 
 Butuh `gcc` (atau compiler yang mendukung C11) dan `make`. `libcurl` dan OpenSSL
 opsional; tanpanya interpreter tetap bisa dibangun, tetapi fitur HTTP atau hash
-yang bergantung padanya tidak tersedia.
+yang bergantung padanya tidak tersedia. OpenSSL `libcrypto` dipakai untuk hash,
+sedangkan `libssl` untuk TLS di modul `net`.
 
 ```sh
 git clone https://github.com/RydzzKen/Cplus.git
@@ -839,6 +846,9 @@ print(fs.list("."))
 | `fs.size(path)` | ukuran file biasa dalam byte |
 | `fs.mtime(path)` | waktu modifikasi (timestamp detik) |
 | `fs.read_range(path, offset, length)` | baca sebagian file; `length` dipotong di akhir file |
+| `fs.realpath(path)` | path absolut tanpa symlink; `nil` jika path tidak dapat diselesaikan |
+| `fs.is_symlink(path)` | apakah path itu symlink (tidak mengikuti target) |
+| `fs.stat(path)` | dictionary `{mode, size, mtime, is_file, is_dir, is_symlink}` |
 
 Path relatif dihitung dari direktori kerja proses dan tidak boleh berisi byte NUL.
 `fs.read`/`fs.read_range`/`fs.write` bersifat biner: byte NUL dan data non-teks tetap dipertahankan,
@@ -1188,7 +1198,15 @@ net.close(server)
 | `net.poll(read_fds, write_fds, timeout_ms)` | seperti `select`, memakai `poll(2)`: tanpa batas `FD_SETSIZE`, `timeout_ms` `-1` = tunggu terus |
 | `net.set_nonblock(fd [, on])` | set/lepas mode non-blocking; `on` default `1`, kembalikan status baru |
 | `net.is_nonblock(fd)` | `true` kalau fd sedang non-blocking |
-| `net.last_error()` | status operasi terakhir: `"none"`, `"would_block"`, `"timeout"`, `"closed"`, atau `"error"` |
+| `net.socket(family, type [, protocol])` | buat socket mentah: `AF_INET`=2, `SOCK_STREAM`=1, `SOCK_DGRAM`=2, `SOCK_RAW`=3; `protocol` 0–255 (mis. `1` = ICMP) |
+| `net.last_error()` | status operasi terakhir: `"none"`, `"would_block"`, `"timeout"`, `"closed"`, `"error"`, `"resolve_error"`, `"connection_refused"`, `"tls_error"`, atau `"tls_verify"` |
+| `net.tls_available()` | `true` kalau interpreter dibangun dengan OpenSSL `libssl` |
+| `net.connect_tls(host, port [, options])` | buka koneksi TCP lalu handshake TLS sebagai client; hasil fd atau `nil` |
+| `net.tls_wrap(fd [, options])` | bungkus fd yang sudah terhubung dengan TLS (client, atau server dengan `{"server": true}`); mengembalikan fd yang sama |
+| `net.tls_accept(server_fd [, options])` | `accept` + handshake TLS sisi server; hasil `[fd, [host, port]]` atau `nil` |
+| `net.tls_peer_cert(fd)` | dictionary sertifikat peer (`subject`, `issuer`, `serial`, waktu, fingerprint SHA-256, `dns_names`, `ip_addresses`, `pem`), atau `nil` |
+| `net.tls_info(fd)` | dictionary sesi TLS: `protocol`, `cipher`, `cipher_bits`, `alpn`, `server_name`, `verified`, `session_reused` |
+| `net.tls_last_error()` | detail error TLS terakhir dari OpenSSL (string, untuk diagnosa) |
 
 Socket diwakili nomor file descriptor (number). `net.accept`/`net.read` bisa dibuat non-blocking:
 operasi yang tidak bisa langsung selesai mengembalikan `nil` dan menyetel `net.last_error()` menjadi
@@ -1196,8 +1214,46 @@ operasi yang tidak bisa langsung selesai mengembalikan `nil` dan menyetel `net.l
 fd non-blocking mengembalikan jumlah byte yang sudah terkirim (bisa kurang dari panjang data) dan
 menyetel `would_block`; panggil lagi dengan sisanya. `net.select` dan `net.poll` melepas run token
 selama menunggu, jadi coroutine lain (misalnya worker server) tetap bisa berjalan. Status ini
-thread-local, sama seperti state evaluasi lain. Tidak ada TLS, DNS selain IPv4, atau `fork`/thread
-di modul ini.
+thread-local, sama seperti state evaluasi lain.
+
+**TLS.** Kalau C+ dibangun dengan `libssl`, `net.tls_available()` bernilai `true` dan koneksi bisa
+dienkripsi tanpa modul tambahan:
+
+```cplus
+import "net"
+
+let fd = net.connect_tls("example.com", 443, {
+  "server_name": "example.com",   # SNI + verifikasi hostname
+  "verify": true,                 # default true untuk client
+  "min_version": "tls1.2",
+  "alpn": ["http/1.1"]
+})
+if fd == nil {
+  print(net.last_error())         # "tls_verify" untuk sertifikat/hostname salah
+  print(net.tls_last_error())
+} else {
+  net.write(fd, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+  print(net.read(fd, 4096))
+  let info = net.tls_info(fd)
+  print(info["protocol"], info["cipher"], info["alpn"])
+  let cert = net.tls_peer_cert(fd)
+  print(cert["subject"], cert["fingerprint_sha256"])
+  net.close(fd)                   # ikut menutup sesi TLS
+}
+```
+
+Opsi TLS yang didukung: `server`, `verify`, `server_name`, `ca_file`, `ca_path`, `cert_file`,
+`key_file`, `min_version`, `max_version`, `ciphers`, `ciphersuites`, `alpn`, dan `timeout` (ms;
+`-1` = tanpa batas). Client memakai CA sistem bila `ca_file`/`ca_path` tidak diberikan. Mode server
+wajib menyertakan `cert_file` dan `key_file`; `tls_accept(server, {...})` melakukan `accept` sekaligus
+handshake. Setelah `tls_wrap` berhasil, `net.read`/`net.write`/`net.close` pada fd tersebut otomatis
+memakai TLS. Handshake melepas run token selama menunggu sehingga coroutine lain tetap berjalan;
+kegagalan handshake mengembalikan `nil` tanpa menutup fd (kecuali `connect_tls`/`tls_accept` yang
+menutup koneksi yang baru dibuat).
+
+**Raw socket.** `net.socket(2, 3, protocol)` membuat `SOCK_RAW` untuk kebutuhan diagnostik jaringan
+(misalnya ICMP). Pembuatan tetap mengikuti izin OS: tanpa `CAP_NET_RAW`/root, fungsi mengembalikan
+`nil` dengan `net.last_error()` `"error"`. Alamat tetap IPv4; DNS juga IPv4.
 
 Untuk web server siap pakai (routing, query, JSON, header), pasang modul external `harbor` dari
 registry (`cplus install harbor`); dokumentasinya ada di
@@ -1365,6 +1421,8 @@ time.sleep(1)
 | [`examples/csv.cp`](examples/csv.cp) | modul `csv`: parsing, objek header, quoting, dan stringify |
 | [`examples/compression.cp`](examples/compression.cp) | modul `compression_native`: gzip, zlib, deflate, dan checksum |
 | [`examples/logging.cp`](examples/logging.cp) | modul `logging`: level, handler, dan field terstruktur |
+| [`examples/pathlib.cp`](examples/pathlib.cp) | modul `pathlib`: atribut path, `glob`/`rglob`, dan operasi filesystem |
+| [`examples/itertools.cp`](examples/itertools.cp) | modul `itertools`: urutan, kombinatorika, dan iterator tak hingga |
 | [`examples/process.cp`](examples/process.cp) | modul `process`, `float()`, `ord()`, dan `text.chars()` |
 | [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
 | [`examples/shell.cp`](examples/shell.cp) | modul `shell`: jalankan perintah dan baca `out`/`err`/`status` |

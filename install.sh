@@ -129,6 +129,9 @@ fi
 if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libcrypto; then
     printf 'Note: OpenSSL development files were not found; C+ will build without hash/crypto support.\n'
 fi
+if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libssl; then
+    printf 'Note: OpenSSL libssl development files were not found; C+ will build without TLS support in net.\n'
+fi
 
 umask 022
 if [ -n "${TMPDIR:-}" ] && make_temp_dir "$TMPDIR"; then

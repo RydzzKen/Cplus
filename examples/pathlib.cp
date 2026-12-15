@@ -1,0 +1,36 @@
+# Modul pathlib: path berbasis objek dan operasi filesystem.
+import "pathlib"
+
+let p = pathlib.Path("/tmp/demo/arsip.tar.gz")
+print(p.name, p.stem, p.suffix)
+print(p.suffixes[0], p.suffixes[1], len(p.parts))
+print(p.parent.str(), p.parts[0], p.parts[1])
+print(p.with_suffix(".zip").str())
+print(p.with_name("catatan.txt").str())
+print(p.with_stem("data").str())
+print(p.joinpath("sub", "file.txt").str())
+print(pathlib.Path("a/./b//c/").str())
+print(p.is_absolute(), pathlib.Path("a").is_absolute())
+print(p.relative_to("/tmp/demo").str())
+print(p.is_relative_to("/tmp/demo"))
+print(pathlib.Path("a/b/c.txt").match("*.txt"))
+print(pathlib.Path("/tmp/a b.txt").as_uri())
+
+let base = pathlib.Path("examples/.pathlib-demo")
+base.mkdir(true, true)
+let note = base.joinpath("catatan.txt")
+print(note.write_text("halo"), note.read_text(), note.exists())
+print(note.stat().size, note.is_file(), note.is_dir())
+
+let sub = base.joinpath("sub")
+sub.mkdir(true, true)
+sub.joinpath("data.txt").write_text("x")
+let found = base.rglob("*.txt")
+print(len(found), found[0].name, found[1].name)
+print(found[0].match("**/*.txt"))
+
+sub.joinpath("data.txt").unlink()
+note.unlink()
+sub.rmdir()
+base.rmdir()
+print(base.exists())
