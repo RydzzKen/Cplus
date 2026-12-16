@@ -2415,6 +2415,20 @@ print(r.out)')"
 expect_eq "shell.run() perintah hilang" "127 true" "$("$CPLUS" -e 'import "shell"
 let r = shell.run("perintah_tidak_ada_xyz")
 print(r.status, len(r.err) > 0)')"
+expect_eq "shell.run() timeout membunuh perintah" "caught" "$("$CPLUS" -e 'import "shell"
+try {
+  shell.run("sleep 5", 100)
+  print("no error")
+} catch e {
+  print("caught")
+}')"
+expect_eq "shell.run() timeout 0 tanpa batas" "selesai 0" "$("$CPLUS" -e 'import "shell"
+let r = shell.run("printf selesai", 0)
+print(r.out, r.status)')"
+expect_err "shell.run: timeout bukan number" "requires timeout to be a number" 1 "$CPLUS" -e 'import "shell"
+shell.run("true", "100")'
+expect_err "shell.run: terlalu banyak argumen" "requires 1 or 2 argument(s)" 1 "$CPLUS" -e 'import "shell"
+shell.run("true", 1, 2)'
 expect_eq "shell.exec() output langsung + exit code" "direct7" "$("$CPLUS" -e 'import "shell"
 let code = shell.exec("printf direct; exit 7")
 print(code)')"
@@ -2431,7 +2445,7 @@ expect_err "shell.exec: cmd bukan string" "requires cmd to be a string" 1 "$CPLU
 shell.exec(1)'
 expect_err "shell.which: name bukan string" "requires name to be a string" 1 "$CPLUS" -e 'import "shell"
 shell.which(1)'
-expect_err "shell.run: jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "shell"
+expect_err "shell.run: jumlah argumen" "requires 1 or 2 argument(s)" 1 "$CPLUS" -e 'import "shell"
 shell.run()'
 expect_err "shell.exec: jumlah argumen" "requires 1 argument(s)" 1 "$CPLUS" -e 'import "shell"
 shell.exec()'

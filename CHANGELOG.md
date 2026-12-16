@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `shell.run(cmd [, timeout_ms])`: optional per-command deadline. When
+  `timeout_ms > 0` the command is killed after that many milliseconds and
+  `shell.run` raises a catchable `operation timed out` error; `0` keeps the
+  previous unlimited behavior. Useful for brute-force/network tooling that
+  must not hang on a single slow child process.
+
 ## [1.7.2] - 2026-12-15
 
 ### Added

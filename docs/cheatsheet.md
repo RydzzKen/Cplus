@@ -544,8 +544,10 @@ print(status)                 # exit code (0)
 print(shell.which("git"))    # path absolut, atau nil
 ```
 
-- `shell.run(cmd)` menjalankan `cmd` lewat `/bin/sh -c`, jadi pipe (`|`), redirect (`>`), `&&`, dan
-  ekspansi variabel shell bisa dipakai.
+- `shell.run(cmd, timeout_ms = 0)` menjalankan `cmd` lewat `/bin/sh -c`, jadi pipe (`|`), redirect (`>`), `&&`, dan
+  ekspansi variabel shell bisa dipakai. Bila `timeout_ms > 0`, perintah dibunuh setelah
+  batas waktu itu habis dan `shell.run` melempar error `operation timed out` (bisa ditangkap
+  `try/catch`); `0` berarti tanpa batas waktu.
 - `shell.exec(cmd)` menjalankan perintah yang sama tetapi meneruskan stdout/stderr langsung ke proses C+;
   hasilnya hanya exit code.
 - Hasilnya dictionary: `out` (stdout), `err` (stderr), `status` (exit code; `128 + N` kalau dihentikan

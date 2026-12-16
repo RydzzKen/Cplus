@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 static CP_TLS char g_error[256] = "";
 
@@ -28,12 +29,14 @@ static void need_string(int line, const char *name, Value v, const char *what) {
 }
 
 /* jalankan cmd lewat /bin/sh -c; return dictionary hasil, atau nil kalau gagal
- * (pesan ada di g_error). */
-static Value run_command(const char *cmd) {
+ * (pesan ada di g_error). timeout_ms > 0 membunuh perintah yang melewati
+ * batas waktu; 0 berarti tanpa batas. */
+static Value run_command(const char *cmd, int timeout_ms) {
     CPIORequest request = {
         .operation = CP_IO_SHELL_RUN,
         .a = cmd,
-        .a_len = strlen(cmd)
+        .a_len = strlen(cmd),
+        .operation_timeout_ms = timeout_ms
     };
     CPIOResult worker_result;
     if (cp_io_execute(&request, &worker_result)) {
@@ -131,9 +134,22 @@ Value shell_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         return r;
     }
     if (fn_is(fn, fnlen, "run")) {
-        need(line, "run", argc, 1);
+        if (argc < 1 || argc > 2) {
+            cp_report("Error line %d: shell.run() requires 1 or 2 argument(s)\n", line);
+            cp_abort();
+        }
         need_string(line, "run", args[0], "cmd");
-        Value r = run_command(args[0].sval);
+        int timeout_ms = 0;
+        if (argc == 2) {
+            if (args[1].type != VAL_NUMBER) {
+                cp_report("Error line %d: shell.run() requires timeout to be a number\n", line);
+                cp_abort();
+            }
+            if (args[1].ival > 0) {
+                timeout_ms = args[1].ival > INT_MAX ? INT_MAX : (int)args[1].ival;
+            }
+        }
+        Value r = run_command(args[0].sval, timeout_ms);
         if (r.type == VAL_NIL) {
             cp_report("Error line %d: shell.run() failed: %s\n", line, g_error);
             cp_abort();

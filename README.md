@@ -1167,6 +1167,13 @@ if not r.ok {
   print(r.err)             # stderr
 }
 
+# batas waktu: perintah dibunuh dan error dilempar bila lewat 1 detik
+try {
+  print(shell.run("sleep 5", 1000).out)
+} catch e {
+  print("timeout: ${e}")
+}
+
 let status = shell.exec("echo langsung ke terminal")
 print(status)               # exit code (0)
 
@@ -1175,13 +1182,14 @@ print(shell.which("git"))  # /usr/bin/git, atau nil
 
 | Fungsi | Keterangan |
 |---|---|
-| `shell.run(cmd)` | jalankan `cmd` lewat `/bin/sh -c`; hasil `{status, out, err, ok}` |
+| `shell.run(cmd [, timeout_ms])` | jalankan `cmd` lewat `/bin/sh -c`; hasil `{status, out, err, ok}`; `timeout_ms > 0` membunuh perintah yang terlalu lama |
 | `shell.exec(cmd)` | jalankan `cmd` dengan stdout/stderr langsung; mengembalikan exit code |
 | `shell.which(name)` | path absolut `name` di `PATH`, atau `nil` kalau tidak ditemukan |
 
 `status` adalah exit code (`128 + N` kalau dihentikan sinyal `N`). Exit code selain 0 **bukan** error:
 `shell.run` tetap mengembalikan hasil, jadi cek `status` atau `ok`. Error yang bisa ditangkap `try/catch`
-hanya terjadi kalau proses gagal dijalankan atau output `run` melebihi 16 MB per stream (stdout/stderr).
+hanya terjadi kalau proses gagal dijalankan, output `run` melebihi 16 MB per stream (stdout/stderr),
+atau `timeout_ms` habis (perintah dibunuh dan `shell.run` melempar `operation timed out`).
 `shell.exec` juga mengembalikan exit code selain 0 tanpa menganggapnya sebagai error; error yang bisa
 ditangkap hanya terjadi jika proses gagal dibuat atau ditunggu. Perintah mewarisi environment dan stdin
 proses C+; `run` menangkap stdout/stderr, sedangkan `exec` meneruskannya langsung.
