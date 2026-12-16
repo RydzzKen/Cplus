@@ -19,6 +19,7 @@
 #include "supervisor.h"
 #include "regexp.h"
 #include "process.h"
+#include "multiprocessing_native.h"
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
@@ -1049,6 +1050,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
         r = threading_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "supervisor_native") == 0)
         r = supervisor_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "multiprocessing_native") == 0)
+        r = mp_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "regex") == 0)
         r = regex_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "process") == 0)
@@ -1591,4 +1594,12 @@ void eval_reset(void) {
     g_ret = value_nil();
     cp_cleanup_thread_cleanup();
     env_thread_cleanup();
+}
+
+/* Fase 0: nilai return yang "terbang" dan kedalaman panggilan milik parent
+ * tidak boleh diwarisi child. */
+void eval_after_fork_child(void) {
+    g_depth = 0;
+    value_free(g_ret);
+    g_ret = value_nil();
 }

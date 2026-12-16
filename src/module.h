@@ -22,4 +22,7 @@ void module_rollback(const ModMark *m);
 /* REPL: bersihkan state modul setelah error di tengah import */
 void module_reset(void);
 
+/* Fase 0 fork-safety: bersihkan flag loading warisan di proses child. */
+void module_after_fork_child(void);
+
 #endif

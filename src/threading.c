@@ -1259,3 +1259,59 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
               line, fnlen, fn);
     cp_abort();
 }
+
+/* Fase 0: handle sinkronisasi tetap dapat dipakai di child, tetapi state
+ * transiennya harus bersih: lock yang dipegang parent dianggap unlocked,
+ * antrian park tidak boleh menunjuk coroutine yang pthread-nya tak ada. */
+void threading_after_fork_child(void) {
+    for (int i = 0; i < g_sync_count; i++) {
+        SyncHandle *handle = g_sync_handles[i];
+        if (!handle) continue;
+        cp_co_wait_queue_reset(handle->queue);
+        handle->waiters = 0;
+        if (handle->kind == SYNC_LOCK || handle->kind == SYNC_RLOCK) {
+            handle->locked = 0;
+            handle->owner = -1;
+            handle->depth = 0;
+        } else if (handle->kind == SYNC_BARRIER) {
+            handle->waiting = 0;
+        } else if (handle->kind == SYNC_THREAD) {
+            if (handle->started && !handle->is_main) {
+                if (!handle->finished) {
+                    handle->finished = 1;
+                    handle->failed = 0;
+                    handle->error[0] = '\0';
+                }
+                handle->co_id = -1;
+            }
+        } else if (handle->kind == SYNC_TIMER) {
+            if (handle->started && !handle->done) {
+                handle->cancelled = 1;
+                handle->done = 1;
+                handle->co_id = -1;
+                timer_release_resources(handle);
+            }
+        } else if (handle->kind == SYNC_LOCAL) {
+            int j = 0;
+            while (j < handle->local_count) {
+                if (handle->local_entries[j].co_id != 0) {
+                    value_free(handle->local_entries[j].dict);
+                    handle->local_entries[j] =
+                        handle->local_entries[handle->local_count - 1];
+                    handle->local_count--;
+                } else {
+                    j++;
+                }
+            }
+        }
+    }
+#ifdef CPLUS_TESTING
+    for (int i = 0; i < 16; i++) g_test_queues[i] = NULL;
+#endif
+    g_thread_counter = 0;
+    g_hooks_registered = 0;
+    if (g_main_thread_handle < 0 || g_main_thread_handle >= g_sync_count ||
+        !g_sync_handles[g_main_thread_handle] ||
+        g_sync_handles[g_main_thread_handle]->kind != SYNC_THREAD)
+        g_main_thread_handle = -1;
+}

@@ -930,6 +930,10 @@ Node *parse_expression_source(const char *source, int line) {
 }
 
 /* ---------- entry ---------- */
+void parser_after_fork_child(void) {
+    g_parser_source = NULL;
+}
+
 Node *parse(const char *source) {
     NodeSource *saved_source = g_parser_source;
     NodeSource *current_source = malloc(sizeof(NodeSource));

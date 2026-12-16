@@ -12,4 +12,7 @@ typedef struct {
 Node *parse(const char *source);
 Node *parse_expression_source(const char *source, int line);
 
+/* Fase 0 fork-safety: reset sumber parser TLS di proses child. */
+void parser_after_fork_child(void);
+
 #endif

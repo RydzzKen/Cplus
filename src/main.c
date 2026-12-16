@@ -10,6 +10,7 @@
 #include "error.h"
 #include "coroutine.h"
 #include "async_io.h"
+#include "multiprocessing_native.h"
 #include <errno.h>
 
 #ifndef CPLUS_VERSION
@@ -127,6 +128,7 @@ static void repl(void) {
                     cp_co_shutdown();
                     cp_io_shutdown();
                     cp_cleanup_thread_cleanup();
+                    mp_process_shutdown();
                     env_force_free(env);
                     env_thread_cleanup();
                     return;
@@ -141,6 +143,7 @@ static void repl(void) {
                 cp_co_shutdown();
                 cp_io_shutdown();
                 cp_cleanup_thread_cleanup();
+                mp_process_shutdown();
                 env_force_free(env);
                 env_thread_cleanup();
                 return;
@@ -212,6 +215,7 @@ static void usage(FILE *out) {
 }
 
 int main(int argc, char **argv) {
+    mp_atfork_init();
     if (argc >= 2 && strcmp(argv[1], "upgrade") == 0)
         return upgrade_run(argc - 1, argv + 1, argv[0]);
     if (argc >= 2 && strcmp(argv[1], "install") == 0) {
@@ -392,6 +396,7 @@ int main(int argc, char **argv) {
         cp_co_shutdown();
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
+        mp_process_shutdown();
         env_force_free(env);
         env_thread_cleanup();
         return 0;
@@ -409,6 +414,7 @@ int main(int argc, char **argv) {
         cp_co_shutdown();
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
+        mp_process_shutdown();
         env_force_free(env);
         env_thread_cleanup();
         free(src);

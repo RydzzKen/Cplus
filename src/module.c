@@ -96,7 +96,8 @@ void module_init(const char *argv0, const char *script_path) {
 static const char *NATIVE_NAMES[] = {
     "http", "time", "datetime", "json", "env", "shell", "net", "fs",
     "crypto", "uuid", "secret", "sqlite_native", "threading", "supervisor_native",
-    "regex", "process", "binary", "csv", "compression_native"
+    "regex", "process", "binary", "csv", "compression_native",
+    "multiprocessing_native"
 };
 #define NATIVE_COUNT ((int)(sizeof NATIVE_NAMES / sizeof NATIVE_NAMES[0]))
 static Env *g_native_envs[NATIVE_COUNT];
@@ -254,4 +255,11 @@ void module_reset(void) {
     /* buang modul yang gagal dimuat (loading masih 1) */
     while (g_mod_count > 0 && g_mods[g_mod_count - 1].loading) g_mod_count--;
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_script_dir);
+}
+
+/* Fase 0: fork bisa terjadi saat import sedang berjalan; flag loading
+ * warisan harus dibersihkan agar import di child tidak dianggap melingkar. */
+void module_after_fork_child(void) {
+    for (int i = 0; i < g_mod_count; i++)
+        g_mods[i].loading = 0;
 }

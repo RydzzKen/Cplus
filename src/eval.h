@@ -12,4 +12,7 @@ void eval_set_args(int argc, char **argv);   /* argumen skrip untuk argc() / arg
 /* Menjalankan Value fungsi dengan argumen yang dipinjam (thread coroutine). */
 Value eval_call_value(Value fn, const Value *args, int nargs, int line);
 
+/* Fase 0 fork-safety: reset TLS evaluator di proses child. */
+void eval_after_fork_child(void);
+
 #endif

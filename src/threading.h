@@ -50,4 +50,7 @@
  * (nil bila kunci belum diset pada coroutine pemanggil). */
 Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc);
 
+/* Fase 0 fork-safety: reset state sinkronisasi warisan di proses child. */
+void threading_after_fork_child(void);
+
 #endif

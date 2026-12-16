@@ -5,7 +5,7 @@ VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.0.0)
 # terpisah antar coroutine/thread (lihat src/context.h).
 CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\" \
           -DCPLUS_VERSION=\"$(VERSION)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/uuid.c src/binary.c src/csv.c src/compression.c src/secret.c src/sqlite.c src/threading.c src/supervisor.c src/regexp.c src/process.c src/error.c src/main.c src/sha256.c src/sysutil.c src/download.c src/version.c src/upgrade.c
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/uuid.c src/binary.c src/csv.c src/compression.c src/secret.c src/sqlite.c src/threading.c src/supervisor.c src/regexp.c src/process.c src/multiprocessing_native.c src/error.c src/main.c src/sha256.c src/sysutil.c src/download.c src/version.c src/upgrade.c
 CORE_SRC = $(filter-out src/main.c,$(SRC))
 TARGET  = cplus
 UPGRADE_UNIT = cplus-upgrade-unit

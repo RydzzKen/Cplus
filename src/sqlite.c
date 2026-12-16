@@ -457,3 +457,16 @@ Value sqlite_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     cp_abort();
     return value_nil();
 }
+
+/* Fase 0: koneksi SQLite tidak boleh dipakai/di-close di dua proses.
+ * Di child, lupakan handle warisan tanpa memanggil sqlite3_close (itu akan
+ * mengganggu koneksi parent); handle akan dibebaskan saat child keluar. */
+void sqlite_after_fork_child(void) {
+    for (int i = 0; i < g_database_count; i++)
+        g_databases[i].db = NULL;
+    g_database_count = 0;
+    g_database_cap = 0;
+    free(g_databases);
+    g_databases = NULL;
+    g_next_id = 1;
+}

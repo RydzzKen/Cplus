@@ -872,3 +872,14 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     }
     return r;
 }
+
+void http_after_fork_child(void) {
+    g_status = 0;
+    g_error[0] = '\0';
+#ifdef HAVE_CURL
+    /* once/status libcurl warisan parent tidak boleh dipakai ulang apa adanya
+     * di child; biarkan permintaan pertama child menginisialisasi ulang. */
+    g_curl_once = PTHREAD_ONCE_INIT;
+    g_curl_init_status = CURLE_FAILED_INIT;
+#endif
+}

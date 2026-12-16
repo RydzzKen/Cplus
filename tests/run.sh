@@ -3263,6 +3263,141 @@ park wake timeout done
 pool fs shell http quick timeout cancel restart done" "$(timeout 60 "$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
 fi
 
+echo "== multiprocessing Fase 0 (fork-safety)"
+expect_eq "fork child fs.read setelah worker pool hidup" "child-fs-read
+fork true true" "$("$CPLUS" -e 'import "fs"
+import "time"
+import "multiprocessing_native"
+let warm = fs.read("tests/run.sh")
+if len(warm) == 0 { error("warm read empty") }
+fn child_read() {
+  let data = fs.read("tests/run.sh")
+  if len(data) == 0 { error("child read empty") }
+  print("child-fs-read")
+}
+let before = time.clock()
+let ok = multiprocessing_native._fork_test(child_read)
+let elapsed = time.clock() - before
+let again = fs.read("tests/run.sh")
+if len(again) == 0 { error("parent read empty") }
+print("fork", ok, elapsed < 1000)')"
+expect_eq "fork child fs.read diulang 200x" "true" \
+    "$(timeout 60 "$CPLUS" -e 'import "fs"
+import "multiprocessing_native"
+let warm = fs.read("tests/run.sh")
+if len(warm) == 0 { error("warm read empty") }
+fn child_read() {
+  let data = fs.read("tests/run.sh")
+  if len(data) == 0 { error("child read empty") }
+}
+let i = 0
+let all = true
+while i < 200 {
+  if multiprocessing_native._fork_test(child_read) == false { all = false }
+  i = i + 1
+}
+print(all)')"
+expect_err "fork menolak coroutine non-main aktif" \
+    "multiprocessing: fork requires a quiet runtime (no active threads)" 1 \
+    "$CPLUS" -e 'import "threading"
+import "multiprocessing_native"
+let e = threading.event_new()
+let t = threading.thread_new(fn() { threading.event_wait(e) })
+threading.thread_start(t)
+multiprocessing_native._fork_test(fn() {})'
+expect_eq "fork mereset lock threading di child" "child-unlocked
+true" "$(timeout 10 "$CPLUS" -e 'import "threading"
+import "multiprocessing_native"
+let l = threading.lock_new()
+threading.lock_acquire(l)
+let ok = multiprocessing_native._fork_test(fn() {
+  threading.lock_acquire(l)
+  threading.lock_release(l)
+  print("child-unlocked")
+})
+threading.lock_release(l)
+print(ok)')"
+
+echo "== multiprocessing Fase 1 (Process lifecycle)"
+mp_dir=$(mktemp -d)
+expect_eq "Process: 2 proses menulis file berbeda" "true true 0 0 satu dua" \
+    "$("$CPLUS" -e "import \"multiprocessing\"
+import \"fs\"
+fn tulis(path, isi) { fs.write(path, isi) }
+let p1 = multiprocessing.Process(tulis, [\"$mp_dir/a.txt\", \"satu\"])
+let p2 = multiprocessing.Process(tulis, [\"$mp_dir/b.txt\", \"dua\"])
+p1.start()
+p2.start()
+let ok1 = p1.join(5000)
+let ok2 = p2.join(5000)
+print(ok1, ok2, p1.exitcode, p2.exitcode, fs.read(\"$mp_dir/a.txt\"), fs.read(\"$mp_dir/b.txt\"))
+p1.close()
+p2.close()" 2>&1)"
+expect_eq "Process: error child tertangkap di parent" "true true true true" \
+    "$("$CPLUS" -e 'import "multiprocessing"
+import "text"
+let p = multiprocessing.Process(fn() { error("boom") })
+p.start()
+let ok = p.join(5000)
+let err = p.error()
+print(ok, p.exitcode != 0, err != nil, text.contains(err, "boom"))
+p.close()' 2>&1)"
+mp_non_pid="$mp_dir/non.pid"
+timeout 5 "$CPLUS" -e "import \"multiprocessing\"
+import \"threading\"
+import \"fs\"
+fn sleeper() { threading.sleep(200) }
+let p = multiprocessing.Process(sleeper)
+p.start()
+fs.write(\"$mp_non_pid\", str(p.pid))
+exit(0)" >/dev/null 2>&1
+mp_rc=$?
+mp_child=$(cat "$mp_non_pid" 2>/dev/null)
+if [ "$mp_rc" -eq 0 ] && [ -n "$mp_child" ] && ! kill -0 "$mp_child" 2>/dev/null; then
+    ok "Process: parent exit(0) menjemput child non-daemon (tanpa zombie)"
+else
+    bad "Process: parent exit(0) menjemput child non-daemon (tanpa zombie)" \
+        "rc=$mp_rc pid=$mp_child"
+fi
+mp_daemon_pid="$mp_dir/daemon.pid"
+mp_daemon_out=$(timeout 5 "$CPLUS" -e "import \"multiprocessing\"
+import \"threading\"
+import \"fs\"
+fn sleeper() { threading.sleep(10000) }
+let p = multiprocessing.Process(sleeper)
+p.set_daemon(true)
+print(p.daemon)
+p.start()
+fs.write(\"$mp_daemon_pid\", str(p.pid))
+exit(0)" 2>&1)
+mp_rc=$?
+mp_child=$(cat "$mp_daemon_pid" 2>/dev/null)
+if [ "$mp_rc" -eq 0 ] && [ "$mp_daemon_out" = "true" ] && \
+   [ -n "$mp_child" ] && ! kill -0 "$mp_child" 2>/dev/null; then
+    ok "Process: daemon dimatikan saat parent exit"
+else
+    bad "Process: daemon dimatikan saat parent exit" \
+        "rc=$mp_rc out=$mp_daemon_out pid=$mp_child"
+fi
+expect_eq "Process: 100 proses berurutan tanpa bocor fd" "true" \
+    "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
+import "fs"
+let warm = fs.list("/proc/self/fd")
+let before = len(fs.list("/proc/self/fd"))
+fn noop(i) { return i }
+let i = 0
+let all = true
+while i < 100 {
+  let p = multiprocessing.Process(noop, [i])
+  p.start()
+  if p.join(5000) == false { all = false }
+  p.close()
+  i = i + 1
+}
+let after = len(fs.list("/proc/self/fd"))
+print(all and before == after)' 2>&1)"
+rm -rf "$mp_dir"
+
 echo
 echo "$pass lulus, $fail gagal"
 [ "$fail" -eq 0 ]

@@ -49,4 +49,10 @@ void          cp_worker_release(CPWorkerJob *job);
 void          cp_worker_result_clear(CPWorkerResult *result);
 void          cp_worker_shutdown(void);
 
+/* Fase 0 fork-safety (lihat plan §8.1). */
+void          cp_worker_after_fork_child(void);
+int           cp_worker_pending_jobs(void);
+void          cp_worker_fork_lock(void);
+void          cp_worker_fork_unlock(void);
+
 #endif

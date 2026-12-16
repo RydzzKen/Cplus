@@ -713,6 +713,15 @@ CpCoWaitQueue *cp_co_wait_queue_new(void) {
     return queue;
 }
 
+/* Fase 0: child tidak boleh menyentuh coroutine parent yang tercatat di
+ * antrian; cukup buang seluruh isi antrian (pemanggil ada di child satu thread). */
+void cp_co_wait_queue_reset(CpCoWaitQueue *queue) {
+    if (!queue) return;
+    queue->head = NULL;
+    queue->tail = NULL;
+    queue->count = 0;
+}
+
 void cp_co_wait_queue_free(CpCoWaitQueue *queue) {
     if (!queue) return;
     cp_co_wake_all(queue);
@@ -1016,5 +1025,68 @@ void cp_co_shutdown(void) {
     g_active = 0;
     g_ready_head = g_ready_tail = NULL;
     g_inited = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* Fase 0: setelah fork di child, hanya coroutine aktif (tls_co) yang
+ * diwarisi maknanya. Pointer coroutine lain sengaja dibuang (bukan
+ * di-free) karena pthread-nya tidak ada di child dan child berumur pendek. */
+void cp_co_after_fork_child(void) {
+    CpCo *self = tls_co;
+    if (!g_inited || !self) {
+        g_list = NULL;
+        g_main = NULL;
+        g_current = NULL;
+        g_active = 0;
+        g_ready_head = g_ready_tail = NULL;
+        g_shutdown = 0;
+        g_inited = 0;
+        tls_blocked = 0;
+        tls_checkpoint_suppression = 0;
+        tls_slice_started = 0;
+        return;
+    }
+
+    self->registry_next = NULL;
+    self->ready_next = NULL;
+    self->park_next = NULL;
+    self->park_queue = NULL;
+    self->park_has_deadline = 0;
+    self->park_deadline.tv_sec = 0;
+    self->park_deadline.tv_nsec = 0;
+    self->state = CO_RUNNING;
+    self->cancel = 0;
+    /* Kondvar warisan bisa menyimpan penunggu parent; buat ulang di alamat
+     * yang sama. Child hanya punya satu thread, jadi aman. */
+    (void)co_cond_init(&self->cv);
+
+    g_list = self;
+    g_main = self;
+    g_current = self;
+    g_active = 1;
+    g_ready_head = NULL;
+    g_ready_tail = NULL;
+    g_shutdown = 0;
+    g_inited = 1;
+    tls_blocked = 0;
+    tls_checkpoint_suppression = 0;
+    co_slice_reset();
+}
+
+int cp_co_live_nonmain(void) {
+    if (!g_inited) return 0;
+    pthread_mutex_lock(&g_mu);
+    int live = 0;
+    for (CpCo *co = g_list; co; co = co->registry_next)
+        if (co != g_main && !co->done) live++;
+    pthread_mutex_unlock(&g_mu);
+    return live;
+}
+
+void cp_co_fork_lock(void) {
+    pthread_mutex_lock(&g_mu);
+}
+
+void cp_co_fork_unlock(void) {
     pthread_mutex_unlock(&g_mu);
 }

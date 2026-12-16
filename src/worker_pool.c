@@ -319,3 +319,37 @@ void cp_worker_shutdown(void) {
     g_initialized = 0;
     pthread_mutex_unlock(&g_mu);
 }
+
+/* Fase 0: worker thread parent tidak ikut ke child. Buang antrian/job
+ * warisan dan tandai belum terinisialisasi supaya lazy init membuat pool
+ * baru milik child. */
+void cp_worker_after_fork_child(void) {
+    pthread_mutex_lock(&g_mu);
+    g_worker_count = 0;
+    g_initialized = 0;
+    g_shutdown = 0;
+    g_queue_count = 0;
+    g_queue_head = NULL;
+    g_queue_tail = NULL;
+    g_jobs = NULL;
+    /* Kondvar antrian bisa menyimpan penunggu parent; buat ulang. */
+    (void)pthread_cond_init(&g_queue_cv, NULL);
+    pthread_mutex_unlock(&g_mu);
+}
+
+int cp_worker_pending_jobs(void) {
+    pthread_mutex_lock(&g_mu);
+    int pending = 0;
+    for (CPWorkerJob *job = g_jobs; job; job = job->all_next)
+        if (job->state == JOB_QUEUED || job->state == JOB_RUNNING) pending++;
+    pthread_mutex_unlock(&g_mu);
+    return pending;
+}
+
+void cp_worker_fork_lock(void) {
+    pthread_mutex_lock(&g_mu);
+}
+
+void cp_worker_fork_unlock(void) {
+    pthread_mutex_unlock(&g_mu);
+}

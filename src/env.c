@@ -371,6 +371,16 @@ void env_force_free(Env *e) {
     env_destroy(e);
 }
 
+/* Fase 0: buang deferred-free warisan parent; pointer Env di dalamnya
+ * sengaja tidak disentuh/di-free di child (child berumur pendek). */
+void env_after_fork_child(void) {
+    g_release_depth = 0;
+    g_grave_n = 0;
+    g_grave_cap = 0;
+    free(g_grave);
+    g_grave = NULL;
+}
+
 void env_define(Env *e, const char *name, int len, Value v) {
     /* let ulang di scope yang sama: timpa nilai lama, jangan tambah entri ganda */
     Value *existing = env_get_local(e, name, len);

@@ -273,3 +273,26 @@ void cp_exit_request(int code) {
     g_exit_code = code;
     cp_abort();
 }
+
+void cp_error_after_fork_child(void) {
+    memset(&g_jmp, 0, sizeof g_jmp);
+    memset(g_try, 0, sizeof g_try);
+    memset(g_try_cleanup, 0, sizeof g_try_cleanup);
+    g_armed = 0;
+    g_capture_unhandled = 0;
+    g_try_top = 0;
+    g_cleanup_count = 0;
+    free(g_cleanups);
+    g_cleanups = NULL;
+    g_cleanup_cap = 0;
+    g_msg_len = 0;
+    g_msg[0] = '\0';
+    g_source_path[0] = '\0';
+    g_source_text = NULL;
+    g_err_line = 0;
+    g_err_col = 0;
+    g_exit_pending = 0;
+    g_exit_code = 0;
+    g_sigint_pending = 0;
+    g_sigint_exit = 0;
+}

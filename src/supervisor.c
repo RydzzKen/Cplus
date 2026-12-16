@@ -313,18 +313,33 @@ static void sup_add_zombie(Supervisor *sup, int co) {
  * supervisor yang menunggu coroutine ini lalu membangunkan monitor. Tidak ada
  * akses Value di sini, jadi aman dipanggil di luar run token. */
 static void sup_finish_hook(int co_id) {
-    sup_lock();
-    for (int s = 0; s < g_sup_count; s++) {
-        Supervisor *sup = g_sups[s];
-        int wake = 0;
-        if (sup->monitor_co == co_id) wake = 1;
-        for (int i = 0; i < sup->nchildren && !wake; i++)
-            if (sup->children[i].co_id == co_id) wake = 1;
-        for (int i = 0; i < sup->nzombies && !wake; i++)
-            if (sup->zombies[i] == co_id) wake = 1;
-        if (wake) cp_co_wake_all(sup->queue);
+    /* Jangan panggil cp_co_wake_all() sambil memegang g_sup_mu: atfork
+     * prepare mengunci coroutine lalu supervisor, jadi urutan sebaliknya
+     * (supervisor -> coroutine) bisa deadlock dengan fork dari worker thread.
+     * Ambil pointer queue di bawah lock, lalu wake di luar lock. */
+    int start = 0;
+    for (;;) {
+        CpCoWaitQueue *queue = NULL;
+        sup_lock();
+        int count = g_sup_count;
+        for (int s = start; s < count; s++) {
+            Supervisor *sup = g_sups[s];
+            int wake = 0;
+            if (sup->monitor_co == co_id) wake = 1;
+            for (int i = 0; i < sup->nchildren && !wake; i++)
+                if (sup->children[i].co_id == co_id) wake = 1;
+            for (int i = 0; i < sup->nzombies && !wake; i++)
+                if (sup->zombies[i] == co_id) wake = 1;
+            if (wake) {
+                queue = sup->queue;
+                start = s + 1;
+                break;
+            }
+        }
+        sup_unlock();
+        if (!queue) break;
+        cp_co_wake_all(queue);
     }
-    sup_unlock();
 }
 
 static void sup_ensure_hook(void) {
@@ -1016,4 +1031,32 @@ Value supervisor_call(int line, const char *fn, int fnlen, Value *args, int argc
               line, fnlen, fn);
     cp_abort();
     return value_nil();
+}
+
+int supervisor_count(void) {
+    sup_lock();
+    int active = 0;
+    for (int i = 0; i < g_sup_count; i++)
+        if (g_sups[i] && g_sups[i]->running) active++;
+    sup_unlock();
+    return active;
+}
+
+void supervisor_fork_lock(void) {
+    sup_lock();
+}
+
+void supervisor_fork_unlock(void) {
+    sup_unlock();
+}
+
+/* Fase 0: buang registry/monitor warisan parent di child. Supervisor yang
+ * sedang aktif sudah ditolak oleh kontrak quiet fork; entri yang tersisa
+ * hanya state henti yang tidak boleh menyentuh coroutine parent. */
+void supervisor_after_fork_child(void) {
+    g_sups = NULL;
+    g_sup_count = 0;
+    g_sup_cap = 0;
+    g_next_sup_id = 1;
+    g_hook_registered = 0;
 }

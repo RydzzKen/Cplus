@@ -55,6 +55,7 @@ void cp_co_wait_queue_free(CpCoWaitQueue *queue); /* bangunkan semua penunggu la
 int  cp_co_park(CpCoWaitQueue *queue, int timeout_ms); /* park coroutine aktif; timeout_ms < 0 = tanpa batas */
 int  cp_co_wake_one(CpCoWaitQueue *queue);  /* bangunkan penunggu paling depan (FIFO) */
 int  cp_co_wake_all(CpCoWaitQueue *queue);  /* bangunkan semua penunggu, urut FIFO */
+void cp_co_wait_queue_reset(CpCoWaitQueue *queue); /* Fase 0: kosongkan queue di child */
 int   cp_co_self_id(void);              /* id coroutine aktif, -1 bila tidak ada */
 int   cp_co_is_main(void);              /* 1 bila coroutine aktif adalah utama */
 void  cp_co_sigint_check(void);         /* lempar KeyboardInterrupt, hanya di utama */
@@ -68,5 +69,11 @@ void  cp_co_block_begin(void);          /* lepaskan run token saat menunggu work
 void  cp_co_block_end(void);            /* ambil kembali run token setelah worker */
 void  cp_co_drain(void);                /* jalankan coroutine non-daemon yang tersisa */
 void  cp_co_shutdown(void);             /* drain non-daemon, batalkan daemon, join thread OS */
+
+/* Fase 0 fork-safety: helper internal untuk fork diam (lihat plan §8.1). */
+void  cp_co_after_fork_child(void);     /* reset scheduler di proses child */
+int   cp_co_live_nonmain(void);         /* jumlah coroutine non-main yang belum selesai */
+void  cp_co_fork_lock(void);            /* kunci scheduler untuk pthread_atfork prepare */
+void  cp_co_fork_unlock(void);          /* lepas kunci scheduler (parent/child) */
 
 #endif
