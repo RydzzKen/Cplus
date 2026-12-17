@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
 ![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.7.2](https://img.shields.io/badge/version-1.7.2-orange.svg)
+![Version: 1.8.0](https://img.shields.io/badge/version-1.8.0-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
 ![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
 
@@ -52,6 +52,7 @@ for i in range(10) {
   dan `Ctrl+C` (`KeyboardInterrupt`) yang juga dapat ditangkap
 - **Coroutine** dengan `async fn`, operator `await`, dan `spawn(fn, ...)`
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
+- Modul `multiprocessing` untuk paralelisme multicore: `Process`, `Queue`, `Pipe`, `Pool`, sync lintas proses (`Lock`/`Event`/`Semaphore`/`Barrier`), `with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`, `Value`, `Array`, serta start method `fork`/`spawn`/`forkserver`
 - **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
@@ -62,7 +63,8 @@ for i in range(10) {
 - Installer source satu langkah lewat `install.sh`
 
 Lihat [cheat sheet C+](docs/cheatsheet.md) untuk ringkasan sintaks, fungsi bawaan, modul, dan CLI.
-Panduan modul `threading` ada di [docs/threading.md](docs/threading.md), dan supervisor native di
+Panduan modul `threading` ada di [docs/threading.md](docs/threading.md), multiprocessing di
+[docs/multiprocessing.md](docs/multiprocessing.md), dan supervisor native di
 [docs/supervisor.md](docs/supervisor.md).
 Extension VS Code di [`editors/vscode/`](editors/vscode/README.md) menyediakan syntax highlighting,
 diagnostik sintaks, dan autocomplete.
@@ -1308,6 +1310,56 @@ Untuk web server siap pakai (routing, query, JSON, header), pasang modul externa
 registry (`cplus install harbor`); dokumentasinya ada di
 [`cplus-registry/packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor).
 
+**`multiprocessing`** (ditulis dalam C+ di `lib/multiprocessing.cp` + driver native `multiprocessing_native`). Proses OS terpisah untuk paralelisme multicore. Panduan lengkap, tabel paritas, dan caveat ada di
+[docs/multiprocessing.md](docs/multiprocessing.md).
+
+```cplus
+import "multiprocessing"
+
+fn kali_dua(qin, qout) { qout.put(qin.get(1000) * 2) }
+let qin = multiprocessing.Queue()
+let qout = multiprocessing.Queue()
+let p = multiprocessing.Process(kali_dua, [qin, qout])
+p.start()
+qin.put(21)
+print(qout.get(2000))          # 42
+p.join()
+p.close(); qin.close(); qout.close()
+
+with multiprocessing.Manager() as m {
+  let d = m.dict()
+  d["k"] = 1
+  let ns = m.Namespace()
+  ns.x = 2
+  print(d["k"], ns.x)
+}
+
+let arr = multiprocessing.Array("i", 10)
+arr[0] = 42
+let v = multiprocessing.Value("d", 0.0)
+v.value = 1.5
+with multiprocessing.shared_memory(size=4096) as shm {
+  shm.write(0, "abc")
+  print(shm.read(0, 3))
+}
+arr.close(); v.close()
+```
+
+| API | Keterangan |
+|---|---|
+| `Process(target, args [, name [, method]])` | child proses; `start`, `join`, `is_alive`, `terminate`, `kill`, `close`, `pid`, `exitcode`, `error()`, `daemon`, `name` |
+| `Queue([maxsize])` | antrean JSON-marshallable lintas proses: `put(v [, timeout_ms])`, `get([timeout_ms])`, `empty`, `qsize`, `close` |
+| `pipe()` | pasangan koneksi `[a, b]` dengan `send`/`recv`/`poll`/`close` |
+| `Pool(n)` | fork worker per `map`/`starmap`/`apply`; target boleh closure (ADR-6); `close`, `join`, `terminate`, `with` |
+| `Lock`, `Event`, `Semaphore`, `Barrier` | primitif sinkronisasi lintas proses berbasis `sem_open` + `mmap`; timeout dalam milidetik |
+| `Manager()` | proses server + RPC JSON; `Namespace`, `dict`, `list`, `Queue`; nilai harus JSON-marshallable |
+| `Array(code, n)`, `Value(code, init)` | memori bersama numerik (`b B h H i I q Q f d`); `arr[i]`, `v[0]`/`v.value`, `get_lock()`, `close()` |
+| `shared_memory([size])` | blok byte `MAP_SHARED`; `size`, `read(offset, len)`, `write(offset, data)`, `close()`, `with` |
+| `set_start_method(nama [, force])`, `start_method()`, `get_context([nama])` | start method `fork`/`spawn`/`forkserver`; `spawn` butuh guard `__name__ == "__main__"` dan target fungsi top-level |
+| `current_process()`, `active_children()`, `cpu_count()` | informasi proses dan jumlah CPU |
+
+Catatan penting: `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda, atau supervisor aktif; ADR-3). `spawn`/`forkserver` memuat ulang file skrip sehingga top-level code wajib di dalam guard `if __name__ == "__main__"`. Builtin `spawn(fn, ...)` adalah scheduler coroutine dan berbeda dari start method `"spawn"`. Fase 6 (`class`/subclassing `Process`) belum tersedia.
+
 **`threading`** (bawaan, ditulis dalam C). Thread sebagai objek, primitif sinkronisasi, timer, dan storage per-thread untuk model coroutine C+. Panduan mendalam ada di [`docs/threading.md`](docs/threading.md).
 
 ```cplus
@@ -1473,6 +1525,7 @@ time.sleep(1)
 | [`examples/pathlib.cp`](examples/pathlib.cp) | modul `pathlib`: atribut path, `glob`/`rglob`, dan operasi filesystem |
 | [`examples/itertools.cp`](examples/itertools.cp) | modul `itertools`: urutan, kombinatorika, dan iterator tak hingga |
 | [`examples/process.cp`](examples/process.cp) | modul `process`, `float()`, `ord()`, dan `text.chars()` |
+| [`examples/multiprocessing.cp`](examples/multiprocessing.cp) | modul `multiprocessing`: `Process`+`Queue`, `Manager`, `shared_memory`, `Array`, dan `Value` |
 | [`examples/data.cp`](examples/data.cp) | array, dictionary, float, modul `env`, dan `json.write` |
 | [`examples/shell.cp`](examples/shell.cp) | modul `shell`: jalankan perintah dan baca `out`/`err`/`status` |
 | [`cplus-registry: packages/harbor`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/harbor) | web server: routing, parameter, JSON, dan header (modul external `harbor`) |
@@ -1552,8 +1605,18 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - Modul `regex` memakai POSIX ERE: belum ada lazy quantifier, lookaround, named group, atau
   shorthand seperti `\d`. Pola/teks tidak boleh mengandung byte NUL dan eksekusi tidak punya
   batas waktu.
-- Evaluator tetap menjalankan satu thread pada satu waktu (model GIL-style dengan preemption
-  `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel multicore.
+- Evaluator di dalam satu proses tetap menjalankan satu thread pada satu waktu (model GIL-style
+  dengan preemption `switch_interval`); modul `threading` tidak menyediakan evaluasi paralel
+  multicore. Untuk paralelisme multicore gunakan `multiprocessing`, yang menjalankan proses OS
+  terpisah sehingga objek yang dibagi harus `JSON`-marshallable (atau memakai `shared_memory`,
+  `Value`, `Array`, dan `Manager`).
+- Multiprocessing: `fork` hanya sah pada runtime tenang (tanpa coroutine non-main aktif, job
+  worker pool tertunda, atau supervisor aktif). `spawn`/`forkserver` memuat ulang file skrip
+  (wajib guard `__name__ == "__main__"`), hanya menerima target fungsi top-level, dan argumen
+  mengikuti batas marshal JSON. `Manager` memakai nilai JSON-marshallable dan server
+  single-threaded; `shared_memory` hanya blok byte; `Value`/`Array` hanya numerik. `forkserver`
+  saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten. Fase 6
+  (`class`/subclassing `Process`/`Pool`) belum diimplementasikan.
 - Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
 - Supervisor bersifat kooperatif: tidak ada kill preemptif, link, mailbox, atau reset global saat restart.
 - Baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.
@@ -1575,3 +1638,5 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `regex` (POSIX ERE) dan helper `text.trim`/`split`/`replace`
 - [x] Modul `process` untuk output mentah, builtin `float()`/`ord()`, dan `text.chars()`
 - [x] `__FILE__` berisi path absolut file yang sedang dieksekusi
+- [x] Multiprocessing lintas proses: `Process`/`Queue`/`Pipe`/`Pool`/sync/`with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`/`Value`/`Array`, `set_start_method`/`get_context`, dan start method `fork`/`spawn`/`forkserver` ([docs](docs/multiprocessing.md))
+- [ ] Fase 6 opsional: `class` dan subclassing `Process`/`Pool`

@@ -29,10 +29,31 @@ expect_err() {
     esac
 }
 
+# Deteksi fitur opsional untuk matriks build dengan/tanpa libcurl/OpenSSL/zlib.
+if "$CPLUS" -e 'import "compression_native"; compression_native.gzip_compress("x")' >/dev/null 2>&1; then
+    has_zlib=yes
+else
+    has_zlib=no
+fi
+if "$CPLUS" -e 'import "http"; http.get("http://127.0.0.1:1/")' 2>&1 | grep -q "without libcurl"; then
+    has_curl=no
+else
+    has_curl=yes
+fi
+if "$CPLUS" -e 'import "crypto"; crypto.sha256("")' >/dev/null 2>&1; then
+    has_crypto=yes
+else
+    has_crypto=no
+fi
+
 echo "== contoh di examples/"
 for exp in tests/expected/*.out; do
     name=$(basename "$exp" .out)
     in=tests/expected/$name.in
+    if [ "$name" = compression ] && [ "$has_zlib" != yes ]; then
+        echo "  skip  compression.cp (build tanpa zlib)"
+        continue
+    fi
     if [ "$name" = data ]; then
         tmp=$(mktemp)
         out=$("$CPLUS" "examples/$name.cp" "$tmp" 2>&1 < /dev/null)
@@ -99,12 +120,16 @@ csv_tmp=$(mktemp)
 expect_eq "csv tulis dan baca file" "2 b 2" \
     "$("$CPLUS" -e "import \"csv\"; csv.write(\"$csv_tmp\", [[\"a\", \"b\"], [1, 2]]); let r = csv.read(\"$csv_tmp\"); print(len(r), r[0][1], r[1][1])")"
 rm -f "$csv_tmp"
-expect_eq "compression roundtrip gzip" "true" \
-    "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == s)')"
-expect_err "compression level di luar batas" "level must be -1..9" 1 \
-    "$CPLUS" -e 'import "compression_native"; compression_native.gzip_compress("x", 10)'
-expect_eq "compression data tidak valid" "nil" \
-    "$("$CPLUS" -e 'import "compression_native"; print(compression_native.gzip_decompress("x"))')"
+if [ "$has_zlib" = yes ]; then
+    expect_eq "compression roundtrip gzip" "true" \
+        "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == s)')"
+    expect_err "compression level di luar batas" "level must be -1..9" 1 \
+        "$CPLUS" -e 'import "compression_native"; compression_native.gzip_compress("x", 10)'
+    expect_eq "compression data tidak valid" "nil" \
+        "$("$CPLUS" -e 'import "compression_native"; print(compression_native.gzip_decompress("x"))')"
+else
+    echo "  skip  compression (build tanpa zlib)"
+fi
 expect_eq "logging filter level" "1 b" \
     "$("$CPLUS" -e 'import "logging"; let seen = []; let l = logging.get_logger("t", {"console": false}); l.add_handler(fn(e) { push(seen, e["message"]) }); l.set_level("error"); l.info("a"); l.error("b"); print(len(seen), seen[0])')"
 expect_err "logging level tidak dikenal" "unknown level" 1 \
@@ -1603,10 +1628,14 @@ expect_eq "http.status() awal" "0" "$("$CPLUS" -e 'import "http"
 print(http.status())')"
 expect_err "http: options bukan dictionary" "options must be a dictionary" 1 "$CPLUS" -e 'import "http"
 http.get("http://127.0.0.1:1/", 1)'
-expect_err "http: headers bukan dictionary" "option 'headers' must be a dictionary" 1 "$CPLUS" -e 'import "http"
+if [ "$has_curl" = yes ]; then
+    expect_err "http: headers bukan dictionary" "option 'headers' must be a dictionary" 1 "$CPLUS" -e 'import "http"
 http.get("http://127.0.0.1:1/", {"headers": 1})'
-expect_err "http: header berisi CRLF" "contains CR or LF" 1 "$CPLUS" -e 'import "http"
+    expect_err "http: header berisi CRLF" "contains CR or LF" 1 "$CPLUS" -e 'import "http"
 http.get("http://127.0.0.1:1/", {"headers": {"X-Test": "a\r\nInjected: 1"}})'
+else
+    echo "  skip  http validasi header (build tanpa libcurl)"
+fi
 expect_err "http.request: method kosong" "requires a non-empty method" 1 "$CPLUS" -e 'import "http"
 http.request("", "http://127.0.0.1:1/")'
 expect_err "http.request: method invalid" "method may only contain" 1 "$CPLUS" -e 'import "http"
@@ -2707,16 +2736,19 @@ if fd == nil {
   print(fd >= 0)
   net.close(fd)
 }')"
-expect_err "net.tls_wrap opsi bukan dictionary" "options must be a dictionary" 1 "$CPLUS" -e 'import "net"
-net.tls_wrap(0, 1)'
-expect_err "net.tls_wrap opsi tidak dikenal" "unknown option 'foo'" 1 "$CPLUS" -e 'import "net"
-net.tls_wrap(0, {"foo": 1})'
-expect_err "net.connect_tls client-only" "client-only" 1 "$CPLUS" -e 'import "net"
-net.connect_tls("127.0.0.1", 1, {"server": true})'
-
 # TLS membutuhkan build dengan libssl dan CLI openssl untuk membuat sertifikat uji.
 tls_ready=$("$CPLUS" -e 'import "net"
 print(net.tls_available())' 2>/dev/null)
+if [ "$tls_ready" = "true" ]; then
+    expect_err "net.tls_wrap opsi bukan dictionary" "options must be a dictionary" 1 "$CPLUS" -e 'import "net"
+net.tls_wrap(0, 1)'
+    expect_err "net.tls_wrap opsi tidak dikenal" "unknown option 'foo'" 1 "$CPLUS" -e 'import "net"
+net.tls_wrap(0, {"foo": 1})'
+    expect_err "net.connect_tls client-only" "client-only" 1 "$CPLUS" -e 'import "net"
+net.connect_tls("127.0.0.1", 1, {"server": true})'
+else
+    echo "  skip  net TLS opsi (build tanpa libssl)"
+fi
 if [ "$tls_ready" != "true" ]; then
     echo "  skip  net TLS (build tanpa libssl)"
 elif ! command -v openssl >/dev/null 2>&1; then
@@ -3516,6 +3548,7 @@ p.close()
 q.close()
 sig.close()
 ack.close()' 2>&1)"
+if [ "$has_crypto" = yes ]; then
 expect_eq "Queue: 2 penulis besar bersamaan tidak interleave" "true 20 20 true true 0 0" \
     "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
 import "crypto"
@@ -3570,6 +3603,9 @@ print(ok, c1, c2, j1, j2, p1.exitcode, p2.exitcode)
 p1.close()
 p2.close()
 q.close()' 2>&1)"
+else
+    echo "  skip  Queue 2 penulis besar (build tanpa OpenSSL crypto)"
+fi
 expect_eq "Queue: 10.000 pesan bolak-balik < 2 detik" "true true true 0" \
     "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
 import "time"
@@ -3601,6 +3637,7 @@ print(ok, elapsed < 2000, joined, p.exitcode)
 p.close()
 a.close()
 b.close()' 2>&1)"
+if [ "$has_crypto" = yes ]; then
 expect_eq "Queue: payload 1 MB utuh (sha256)" "1048576 true true true 0" \
     "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
 import "crypto"
@@ -3631,6 +3668,9 @@ print(len(s), r[0] == len(s), r[1] == h, joined, p.exitcode)
 p.close()
 qin.close()
 qout.close()' 2>&1)"
+else
+    echo "  skip  Queue payload 1 MB (build tanpa OpenSSL crypto)"
+fi
 # Pola benar: baca queue selagi child hidup, baru join. Pola salah (join dulu
 # sebelum menguras queue saat payload melebihi buffer pipe) akan menggantung;
 # peringatannya ada di komentar lib/multiprocessing.cp.
@@ -4464,6 +4504,63 @@ expect_err "Fase 7 Manager: kind tidak dikenal" "requires kind" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.manager_create(0, "bogus")'
 rm -rf "$f7dir"
+
+echo "== multiprocessing Fase 8 (stress + audit zombie/fd)"
+expect_eq "Fase 8 stress: 200 fork berurutan tanpa bocor fd/zombie" \
+    "true true true" \
+    "$(timeout 60 "$CPLUS" -e 'import "multiprocessing"
+import "fs"
+let before = len(fs.list("/proc/self/fd"))
+fn noop(i) { return i }
+let i = 0
+let all = true
+while i < 200 {
+  let p = multiprocessing.Process(noop, [i])
+  p.start()
+  if p.join(5000) == false or p.exitcode != 0 { all = false }
+  p.close()
+  i = i + 1
+}
+let after = len(fs.list("/proc/self/fd"))
+print(all, before == after, len(multiprocessing.active_children()) == 0)' 2>&1)"
+expect_eq "Fase 8 stress: 1000 pesan Queue lintas proses" \
+    "true 499500 true 0 true" \
+    "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
+fn prod(q) {
+  let i = 0
+  while i < 1000 { q.put(i); i = i + 1 }
+  q.close()
+}
+let q = multiprocessing.Queue()
+let p = multiprocessing.Process(prod, [q])
+p.start()
+let sum = 0
+let n = 0
+let ok = true
+while n < 1000 {
+  let v = q.get(5000)
+  if v != n { ok = false }
+  sum = sum + v
+  n = n + 1
+}
+let j = p.join(10000)
+let empty = q.empty()
+print(ok, sum, j, p.exitcode, empty)
+p.close()
+q.close()' 2>&1)"
+expect_eq "Fase 8 stress: Pool(16) map 32 item + urutan tetap" \
+    "true true 992" \
+    "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
+let pool = multiprocessing.Pool(16)
+let items = []
+let i = 0
+while i < 32 { push(items, i); i = i + 1 }
+let out = pool.map(fn(x) { return x * 2 }, items)
+let sum = 0
+for v in out { sum = sum + v }
+print(len(out) == 32, out[31] == 62, sum)
+pool.close()
+pool.join()' 2>&1)"
 
 echo
 echo "$pass lulus, $fail gagal"

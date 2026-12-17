@@ -1,14 +1,35 @@
 # Changelog
 
-## [Unreleased]
+## [1.8.0] - 2026-12-17
 
 ### Added
 
+- Multiprocessing module (`lib/multiprocessing.cp` +
+  `src/multiprocessing_native.c`): `Process` lifecycle with fork/spawn/forkserver,
+  `Queue`/`Pipe` with JSON marshalling, `Pool` (`map`/`starmap`/`apply`),
+  cross-process `Lock`/`Event`/`Semaphore`/`Barrier`, `current_process`,
+  `active_children`, `cpu_count`, and contextual `with` support.
+- `multiprocessing.Manager()` process server with RPC JSON pipe protocol and
+  `Namespace`/`dict`/`list`/`Queue` proxy facades, plus `with` cleanup.
+- `shared_memory` (`mmap(MAP_SHARED)` byte blocks with `read`/`write`/`with`),
+  `Value`, and `Array` with numeric type codes `b B h H i I q Q f d`, index and
+  member hooks, `get_lock()`, and `close()`.
+- Start method selection: `set_start_method()`, `start_method()`,
+  `get_context()`, and worker entrypoint `cplus --mp-worker <fd>`. Spawn uses
+  the `__name__ == "__main__"` guard and top-level function targets.
 - `shell.run(cmd [, timeout_ms])`: optional per-command deadline. When
   `timeout_ms > 0` the command is killed after that many milliseconds and
   `shell.run` raises a catchable `operation timed out` error; `0` keeps the
   previous unlimited behavior. Useful for brute-force/network tooling that
   must not hang on a single slow child process.
+
+### Notes
+
+- `class` syntax and `Process`/`Pool` subclassing (Fase 6, optional) are not
+  implemented yet. Multiprocessing parity is documented honestly in
+  `docs/multiprocessing.md` (≈11.0/12 without class).
+- `forkserver` currently uses the clean-fd spawn worker path rather than a
+  persistent preloaded server process.
 
 ## [1.7.2] - 2026-12-15
 

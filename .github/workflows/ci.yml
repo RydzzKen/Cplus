@@ -7,22 +7,51 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.platform }} (${{ matrix.optional_deps }} libcurl/OpenSSL)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-22.04
+            optional_deps: with
+          - platform: linux-aarch64
+            runner: ubuntu-22.04-arm
+            optional_deps: with
+          - platform: linux-x86_64
+            runner: ubuntu-22.04
+            optional_deps: without
+          - platform: linux-aarch64
+            runner: ubuntu-22.04-arm
+            optional_deps: without
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install libcurl
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+      - name: Install optional dependencies
+        if: matrix.optional_deps == 'with'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev libssl-dev zlib1g-dev
 
-      - name: Build
-        run: make
-
-      - name: Test
-        run: make test
+      - name: Build and test
+        run: |
+          flags=""
+          if [ "${{ matrix.optional_deps }}" = "without" ]; then
+            # Paksa jalur build tanpa libcurl/OpenSSL/zlib meski dev package
+            # kebetulan tersedia di image runner.
+            flags="CURL_CFLAGS= CURL_LIBS= OPENSSL_CFLAGS= OPENSSL_LIBS= SSL_CFLAGS= SSL_LIBS= ZLIB_CFLAGS= ZLIB_LIBS="
+          fi
+          make $flags
+          make test $flags
 
       - name: Install (staging) and run from the installed location
         run: |
-          make install PREFIX=/usr/local DESTDIR="$RUNNER_TEMP/stage"
+          flags=""
+          if [ "${{ matrix.optional_deps }}" = "without" ]; then
+            flags="CURL_CFLAGS= CURL_LIBS= OPENSSL_CFLAGS= OPENSSL_LIBS= SSL_CFLAGS= SSL_LIBS= ZLIB_CFLAGS= ZLIB_LIBS="
+          fi
+          make install PREFIX=/usr/local DESTDIR="$RUNNER_TEMP/stage" $flags
           printf 'import "math"\nprint(math.max(3, 9))\n' > "$RUNNER_TEMP/m.cp"
           # lib ada di <prefix>/share/cplus/lib, bukan di samping binary
           CPLUS_HOME="$RUNNER_TEMP/stage/usr/local/share/cplus" \
@@ -33,8 +62,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install libcurl
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+      - name: Install optional dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev libssl-dev zlib1g-dev
 
       # Jaring pengaman untuk refactor fondasi (batch B1): seluruh suite
       # dijalankan dengan AddressSanitizer + UndefinedBehaviorSanitizer.

@@ -1,14 +1,24 @@
-# Multiprocessing C+ — Fase 7 dan Dokumen Paritas
+# Multiprocessing C+ — Panduan, Fase 7, dan Dokumen Paritas
 
-Dokumen ini merangkum implementasi Fase 7 (multiprocessing track `v2.0`) dan
-memberikan tabel paritas 12 item sesuai rubrik pada
-`cplus-multiprocessing-plan.md` §6. Angka pada tabel adalah status nyata di
-repository ini, bukan target.
+Dokumen ini merangkum implementasi multiprocessing (Fase 0–8, track `v2.0` pada
+`cplus-multiprocessing-plan.md`) dan memberikan tabel paritas 12 item sesuai
+rubrik §6. Angka pada tabel adalah status nyata di repository ini, bukan target.
 
-## Ringkasan API Fase 7
+## Ringkasan API
 
 ```cplus
 import "multiprocessing"
+
+# Process + Queue
+fn kerja(qin, qout) { qout.put(qin.get(1000) * 2) }
+let qin = multiprocessing.Queue()
+let qout = multiprocessing.Queue()
+let p = multiprocessing.Process(kerja, [qin, qout], "pekerja")
+p.start()
+qin.put(21)
+print(qout.get(2000))       # 42
+print(p.join(5000), p.exitcode)
+p.close(); qin.close(); qout.close()
 
 # Manager: proses server fork + RPC JSON lewat pipe
 let m = multiprocessing.Manager()
@@ -64,7 +74,50 @@ multiprocessing.get_context("forkserver")  # objek konteks dengan API sama
 - **Bedakan** dengan builtin `spawn()` yang merupakan scheduler coroutine
   (`async fn ...; let task = spawn(...); await task`).
 
-### Manager dan batasan
+## Caveat fork dan ADR
+
+### ADR-3 — kontrak quiet fork
+
+`fork` hanya sah bila runtime dalam keadaan tenang:
+
+- tidak ada coroutine non-main yang hidup (`cp_co_live_nonmain() == 0`),
+- tidak ada job worker pool tertunda (`cp_worker_pending_jobs() == 0`),
+- tidak ada supervisor aktif (`supervisor_count() == 0`),
+- dan dipanggil dari coroutine utama.
+
+Pelanggaran ditolak dengan error keras `multiprocessing: fork requires a quiet
+runtime (no active threads)`, bukan fallback diam-diam. Setelah `fork`, child
+mereset state runtime yang tidak aman disalin: error/jmp_buf, evaluator, env,
+coroutine, worker pool, threading, supervisor, sqlite, http, modul, dan parser.
+`print`/stdio di-flush sebelum `_exit()` agar output child tidak terpotong.
+
+### ADR-6 — semantik `Pool`
+
+`Pool(n)` mem-fork worker per pemanggilan `map`/`starmap`/`apply`, setelah
+target diketahui. Karena itu target boleh closure/anonim, tetapi worker tidak
+persisten, tidak ada `apply_async`, dan overhead fork dibayar per pemanggilan.
+Ini divergensi yang disengaja dari CPython.
+
+### ADR-9 — siklus refcount dan `class`
+
+Fase 6 (`class`/subclassing `Process`/`Pool`) opsional dan ditunda. Bila nanti
+diimplementasikan, instance↔closure yang siklik akan diterima sebagai kebocoran
+yang didokumentasikan, bukan ditutup dengan cycle collector mark-sweep. Sampai
+saat ini tidak ada instance `class`, dan skor paritas dihitung jujur tanpa Fase 6.
+Facade Fase 1–5 yang memakai `self` dict tetap memutus siklus lewat `close()`
+(ADR-5); proxy Manager Fase 7 hanya menangkap handle/id numerik sehingga tidak
+membentuk siklus.
+
+### ADR-10 — reaping per pid
+
+Setiap child dijemput dengan `waitpid(pid, ...)` miliknya sendiri (`WNOHANG` di
+`join`/`is_alive`, blocking di `join`/shutdown), ditambah cleanup `atexit`.
+Tidak ada `waitpid(-1)` sehingga child milik `shell.run` atau komponen lain
+tidak dicuri. Audit sumber memastikan semua pemanggilan `waitpid` di
+`src/multiprocessing_native.c`, `src/async_io.c`, dan `src/sysutil.c` memakai
+pid spesifik.
+
+## Manager dan batasan
 
 - Server Manager adalah proses fork dengan protokol frame JSON
   `{u32 LE len}{payload}` dan lock `sem_t` pshared di mmap.
@@ -75,8 +128,9 @@ multiprocessing.get_context("forkserver")  # objek konteks dengan API sama
 - Proxy dict memakai hook evaluator `__getindex__`, `__setindex__`,
   `__getattr__`, `__setattr__`, `__len__`, `__push__`; closure hanya menangkap
   handle/id numerik sehingga tidak membentuk siklus refcount.
+- Owner pid guard mencegah child menutup resource milik parent saat shutdown.
 
-### shared_memory / Value / Array
+## shared_memory / Value / Array
 
 - Memakai `mmap(MAP_SHARED | MAP_ANONYMOUS)` sehingga handle yang dibuat
   sebelum `fork` terlihat oleh parent dan child.
@@ -96,8 +150,8 @@ Rubrik: tiap item 0–100%; skor = rata-rata persentase / 12.
 | 2 | Error & exit code child | error child ditangkap, exit code, `cp_exit_pending` | 100 |
 | 3 | `Queue`/`SimpleQueue`/`JoinableQueue` | Queue + timeout/Empty/Full/EOF/close; SimpleQueue/JoinableQueue tidak terpisah (join memakai close/API umum) | 100 |
 | 4 | `Pipe`/`Connection` | `pipe()`, send/recv/poll/close + timeout/EOF | 100 |
-| 5 | `Pool` (`map`/`starmap`/`apply`) | map/starmap/apply + with + error propagation; tanpa async | 100 |
-| 6 | Lock/Event/Semaphore lintas proses | lengkap; Event.wait/Semaphore/Barrier pakai sem_open+mmap; tanpa recusive lock/condition | 95 |
+| 5 | `Pool` (`map`/`starmap`/`apply`) | map/starmap/apply + with + error propagation; tanpa async (ADR-6) | 100 |
+| 6 | Lock/Event/Semaphore lintas proses | lengkap; Event.wait/Semaphore/Barrier pakai sem_open+mmap; tanpa recursive lock/condition | 95 |
 | 7 | `Manager` | Namespace/dict/list/Queue via server fork + RPC JSON, proxy dict, with; nilai terbatas JSON; server single-threaded | 90 |
 | 8 | `shared_memory`/`Value`/`Array` | bytes shared_memory dengan with + read/write; Value/Array numerik dengan index hook + get_lock; tanpa layout non-numerik | 90 |
 | 9 | `current_process`/`active_children` | MainProcess + view child; tanpa objek current di child | 95 |
@@ -112,17 +166,25 @@ Catatan: angka 11,3/12 pada plan mengasumsikan Fase 6 selesai (item 12 = 85).
 Karena Fase 6 opsional ditunda, skor jujur saat ini adalah ≈ 11,0/12, bukan
 11,3/12.
 
-## Verifikasi
+## Verifikasi (Fase 8)
 
-- `make test` (suite penuh, termasuk blok Fase 7 di `tests/run.sh`)
-- `make asan`
-- `make leaks` (termasuk `tests/multiprocessing.cp` yang kini mencakup
-  Manager/Array/Value/shared_memory)
-- `make ubsan`
+- `make test`: suite penuh termasuk contoh `examples/multiprocessing.cp` dan
+  stress Fase 8 (200 fork berurutan tanpa bocor fd/zombie, 1000 pesan Queue
+  lintas proses, `Pool(16)` memetakan 32 item).
+- `make asan`, `make ubsan`, `make leaks` (termasuk `tests/multiprocessing.cp`
+  yang mencakup Manager/Array/Value/shared_memory).
 - `make tsan` **hanya** harness coroutine (`tests/coroutines.cp`); tidak
   mengklaim cakupan TSan untuk multiprocessing.
+- CI `.github/workflows/ci.yml` matrice Linux x86_64 + aarch64, build dengan
+  dan tanpa libcurl/OpenSSL/zlib; tes fitur opsional di-skip dengan pesan jelas
+  saat dependensi tidak ada.
+- Audit zombie/fd: sumber diaudit untuk memastikan tidak ada `waitpid(-1)`;
+  tes runtime memeriksa jumlah fd sebelum/sesudah 200 fork dan
+  `active_children() == 0`. Di lingkungan dengan `strace`, audit dapat diulang
+  dengan `strace -f -e trace=clone,wait4 ...`.
 - `--check` seluruh `examples/*.cp`
 - `git diff --check`
+- `cplus upgrade` tidak berubah (tidak ada perubahan format installer/rilis).
 
 ## Batasan / plafon yang tidak diklaim
 

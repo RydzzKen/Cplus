@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v1.7.2. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v1.8.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -31,6 +31,7 @@ Ringkasan sintaks dan fitur C+ v1.7.2. Untuk penjelasan lebih panjang dan contoh
 - [Modul crypto](#modul-crypto)
 - [Modul secret](#modul-secret)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
+- [Multiprocessing](#multiprocessing)
 - [Threading](#threading)
 - [Supervisor](#supervisor)
 - [Argumen skrip](#argumen-skrip)
@@ -1018,6 +1019,58 @@ print(datetime.format(ts, "%d/%m/%Y %H:%M"))
   tidak valid. `datetime.parse("YYYY-MM-DD[ HH:MM:SS]")` mengurai tanggal; format atau tanggal salah
   menghasilkan `nil`.
 - Timestamp adalah integer 64-bit (detik sejak epoch), jadi tidak ada batas 2038.
+
+## Multiprocessing
+
+Panduan lengkap, tabel paritas, caveat fork, dan batasan ada di
+[multiprocessing.md](multiprocessing.md). Ringkasan cepat:
+
+```cplus
+import "multiprocessing"
+
+fn kali_dua(qin, qout) { qout.put(qin.get(1000) * 2) }
+let qin = multiprocessing.Queue()
+let qout = multiprocessing.Queue()
+let p = multiprocessing.Process(kali_dua, [qin, qout], "pekerja")
+p.start()
+qin.put(21)
+print(qout.get(2000), p.name)       # 42 pekerja
+print(p.join(5000), p.exitcode)     # true 0
+p.close(); qin.close(); qout.close()
+
+with multiprocessing.Manager() as m {
+  let ns = m.Namespace(); ns.x = 1
+  let d = m.dict(); d["k"] = 2
+  let l = m.list(); push(l, 3)
+  let q = m.Queue(); q.put(4); print(q.get(1000))
+}
+
+let arr = multiprocessing.Array("i", 10); arr[0] = 42
+let v = multiprocessing.Value("d", 0.0); v.value = 1.5
+let lk = arr.get_lock(); lk.acquire(); lk.release(); lk.close()
+arr.close(); v.close()
+```
+
+- `Process(target, args [, name [, method]])`: `start`, `join`, `is_alive`, `terminate`, `kill`,
+  `close`, `pid`, `exitcode`, `error()`, `daemon`, `name`. Target boleh closure pada `fork`.
+- `Queue([maxsize])`: `put(v [, timeout_ms])`, `get([timeout_ms])`, `empty()`, `qsize()`, `close()`.
+  Nilai harus JSON-marshallable. `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
+- `Pool(n)`: `map`, `starmap`, `apply`, `close`, `join`, `terminate`, `with`. Worker di-fork per
+  pemanggilan map/starmap/apply (ADR-6), jadi target boleh closure dan tidak ada worker persisten.
+- Sync lintas proses: `Lock()`, `Event()`, `Semaphore(n)`, `Barrier(n)`; semua timeout dalam milidetik.
+- `Manager()`: `Namespace()`, `dict()`, `list()`, `Queue()`, `close()`, dan `with`; server proses
+  fork + RPC JSON. Proxy mendukung `d["k"]`, `ns.x = v`, `len(d)`, `keys(d)`, `push(l, v)`, `q.get(ms)`.
+- `Array(code, n)` / `Value(code, init)`: type code `b B h H i I q Q f d`; akses `arr[i]`,
+  `v[0]`/`v.value`, lock lewat `get_lock()`, dan `close()`.
+- `shared_memory([size])`: blok byte `MAP_SHARED`; `size`, `read(offset, len)`, `write(offset, data)`,
+  `close()`, dan `with`.
+- Start method: `set_start_method("fork"|"spawn"|"forkserver" [, force])`, `start_method()`,
+  `get_context([nama])`. `spawn`/`forkserver` memuat ulang file skrip: bungkus top-level code
+  dengan `if __name__ == "__main__"` dan pakai target fungsi top-level dengan argumen JSON-marshallable.
+  `forkserver` saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten.
+- `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda,
+  atau supervisor aktif); pelanggaran adalah error keras. `class`/subclassing `Process` (Fase 6)
+  belum tersedia. Builtin `spawn(fn, ...)` adalah scheduler coroutine, bukan start method.
 
 ## Threading
 
