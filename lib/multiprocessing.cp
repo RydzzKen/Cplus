@@ -1,4 +1,5 @@
-# multiprocessing: Process + Queue + Pipe + Pool + sync + with (Fase 1–5)
+# multiprocessing: Process + Queue + Pipe + Pool + sync + with + Manager +
+# shared_memory/Value/Array + start method fork/spawn/forkserver (Fase 1–7)
 #
 #   import "multiprocessing"
 #   fn kerja(nama) { ... }
@@ -63,7 +64,7 @@ fn cpu_count() {
   return multiprocessing_native.cpu_count()
 }
 
-fn Process(target, args = [], name = nil) {
+fn Process(target, args = [], name = nil, method = nil) {
   let self = {
     "_mp": "process",
     "name": name,
@@ -71,7 +72,12 @@ fn Process(target, args = [], name = nil) {
     "exitcode": nil,
     "daemon": false
   }
-  let h = multiprocessing_native.process_new(target, args)
+  let h = nil
+  if method == nil {
+    h = multiprocessing_native.process_new(target, args)
+  } else {
+    h = multiprocessing_native.process_new(target, args, method)
+  }
   if name != nil and type(name) == "string" {
     multiprocessing_native.process_set_name(h, name)
   }
@@ -651,8 +657,8 @@ fn start_method(name = nil) {
   return multiprocessing_native.start_method(name)
 }
 
-# Objek konteks: API sama dengan modul multiprocessing. Saat ini hanya
-# start method "fork" yang tersedia; nama "spawn"/"forkserver" ditolak jelas.
+# Objek konteks: API sama dengan modul multiprocessing untuk start method
+# fork/spawn/forkserver. Process konteks meneruskan method terpilih ke native.
 # Dikembalikan sebagai dict literal tanpa variabel lokal pemegang dict supaya
 # closure tidak membentuk siklus env -> closure -> dict (ADR-5).
 fn _context_object(method) {
@@ -660,7 +666,7 @@ fn _context_object(method) {
     "_mp": "context",
     "method": method,
     "Process": fn(target, args = [], name = nil) {
-      return Process(target, args, name)
+      return Process(target, args, name, method)
     },
     "Queue": fn(maxsize = 0) {
       return Queue(maxsize)
@@ -703,6 +709,48 @@ fn _context_object(method) {
     },
     "get_context": fn(name = nil) {
       return get_context(name)
+    },
+    "manager_new": fn() {
+      return manager_new()
+    },
+    "manager_create": fn(handle, kind) {
+      return manager_create(handle, kind)
+    },
+    "manager_get": fn(handle, id, key) {
+      return manager_get(handle, id, key)
+    },
+    "manager_set": fn(handle, id, key, value) {
+      return manager_set(handle, id, key, value)
+    },
+    "manager_has": fn(handle, id, key) {
+      return manager_has(handle, id, key)
+    },
+    "manager_len": fn(handle, id) {
+      return manager_len(handle, id)
+    },
+    "manager_keys": fn(handle, id) {
+      return manager_keys(handle, id)
+    },
+    "manager_push": fn(handle, id, value) {
+      return manager_push(handle, id, value)
+    },
+    "manager_close": fn(handle) {
+      return manager_close(handle)
+    },
+    "Array": fn(type_code, count = 0) {
+      return Array(type_code, count)
+    },
+    "Value": fn(type_code, initial = nil) {
+      return Value(type_code, initial)
+    },
+    "shared_memory": fn(type_code, size = 0) {
+      return shared_memory(type_code, size)
+    },
+    "set_start_method": fn(method, force = false) {
+      return set_start_method(method, force)
+    },
+    "Manager": fn() {
+      return Manager()
     }
   }
 }
@@ -715,4 +763,247 @@ fn get_context(method = nil) {
     chosen = multiprocessing_native.get_context(method)
   }
   return _context_object(chosen)
+}
+
+fn set_start_method(method, force = false) {
+  return multiprocessing_native.set_start_method(method, force)
+}
+
+# Manager facade functions (native handle level; Manager() wraps them)
+fn manager_new() {
+  return multiprocessing_native.manager_new()
+}
+
+fn manager_create(handle, kind) {
+  if type(kind) != "string" {
+    error("manager_create requires kind to be 'dict', 'namespace', 'list', or 'queue'")
+  }
+  if kind != "dict" and kind != "namespace" and kind != "list" and kind != "queue" {
+    error("manager_create requires kind to be 'dict', 'namespace', 'list', or 'queue'")
+  }
+  return multiprocessing_native.manager_create(handle, kind)
+}
+
+fn manager_get(handle, id, key) {
+  return multiprocessing_native.manager_get(handle, id, key)
+}
+
+fn manager_set(handle, id, key, value) {
+  return multiprocessing_native.manager_set(handle, id, key, value)
+}
+
+fn manager_del(handle, id, key) {
+  return multiprocessing_native.manager_del(handle, id, key)
+}
+
+fn manager_has(handle, id, key) {
+  return multiprocessing_native.manager_has(handle, id, key)
+}
+
+fn manager_len(handle, id) {
+  return multiprocessing_native.manager_len(handle, id)
+}
+
+fn manager_keys(handle, id) {
+  return multiprocessing_native.manager_keys(handle, id)
+}
+
+fn manager_push(handle, id, value) {
+  return multiprocessing_native.manager_push(handle, id, value)
+}
+
+fn manager_qget(handle, id, timeout = -1) {
+  return multiprocessing_native.manager_qget(handle, id, timeout)
+}
+
+fn manager_close(handle) {
+  return multiprocessing_native.manager_close(handle)
+}
+
+# Proxy dict untuk Manager.Namespace / Manager.dict. Closure hanya menangkap
+# (handle, id) numerik, bukan dirinya sendiri, sehingga bebas siklus refcount.
+fn _manager_dict_proxy(handle, id) {
+  return {
+    "_mp": "manager_dict",
+    "__getindex__": fn(key) {
+      return manager_get(handle, id, key)
+    },
+    "__setindex__": fn(key, value) {
+      manager_set(handle, id, key, value)
+      return nil
+    },
+    "__getattr__": fn(name) {
+      return manager_get(handle, id, name)
+    },
+    "__setattr__": fn(name, value) {
+      manager_set(handle, id, name, value)
+      return nil
+    },
+    "__len__": fn() {
+      return manager_len(handle, id)
+    },
+    "keys": fn() {
+      return manager_keys(handle, id)
+    },
+    "has": fn(key) {
+      return manager_has(handle, id, key)
+    },
+    "get": fn(key, default = nil) {
+      if manager_has(handle, id, key) == false {
+        return default
+      }
+      return manager_get(handle, id, key)
+    },
+    "set": fn(key, value) {
+      manager_set(handle, id, key, value)
+      return nil
+    },
+    "delete": fn(key) {
+      manager_del(handle, id, key)
+      return nil
+    },
+    "close": fn() {
+      return nil
+    },
+    "__enter__": fn() {
+      return _manager_dict_proxy(handle, id)
+    },
+    "__exit__": fn(err) {
+      return nil
+    }
+  }
+}
+
+fn _manager_list_proxy(handle, id) {
+  return {
+    "_mp": "manager_list",
+    "__getindex__": fn(index) {
+      return manager_get(handle, id, index)
+    },
+    "__setindex__": fn(index, value) {
+      manager_set(handle, id, index, value)
+      return nil
+    },
+    "__push__": fn(value) {
+      manager_push(handle, id, value)
+      return nil
+    },
+    "__len__": fn() {
+      return manager_len(handle, id)
+    },
+    "len": fn() {
+      return manager_len(handle, id)
+    },
+    "close": fn() {
+      return nil
+    },
+    "__enter__": fn() {
+      return _manager_list_proxy(handle, id)
+    },
+    "__exit__": fn(err) {
+      return nil
+    }
+  }
+}
+
+fn _manager_queue_proxy(handle, id) {
+  return {
+    "_mp": "manager_queue",
+    "put": fn(value, timeout = -1) {
+      manager_push(handle, id, value)
+      return nil
+    },
+    "get": fn(timeout = -1) {
+      return manager_qget(handle, id, timeout)
+    },
+    "empty": fn() {
+      return manager_len(handle, id) == 0
+    },
+    "qsize": fn() {
+      return manager_len(handle, id)
+    },
+    "close": fn() {
+      return nil
+    }
+  }
+}
+
+fn _manager_object(handle) {
+  return {
+    "_mp": "manager",
+    "Namespace": fn() {
+      let id = manager_create(handle, "namespace")
+      return _manager_dict_proxy(handle, id)
+    },
+    "dict": fn() {
+      let id = manager_create(handle, "dict")
+      return _manager_dict_proxy(handle, id)
+    },
+    "list": fn() {
+      let id = manager_create(handle, "list")
+      return _manager_list_proxy(handle, id)
+    },
+    "Queue": fn(maxsize = 0) {
+      let id = manager_create(handle, "queue")
+      return _manager_queue_proxy(handle, id)
+    },
+    "close": fn() {
+      manager_close(handle)
+      return nil
+    },
+    "__enter__": fn() {
+      return _manager_object(handle)
+    },
+    "__exit__": fn(err) {
+      manager_close(handle)
+      return nil
+    }
+  }
+}
+
+fn Manager() {
+  return _manager_object(manager_new())
+}
+
+# Array facade
+fn Array(type_code, count = 0) {
+  return multiprocessing_native.array_new(type_code, count)
+}
+
+fn Value(type_code, initial = nil) {
+  return multiprocessing_native.value_new(type_code, initial)
+}
+
+# Shared memory facade (blok bytes MAP_SHARED; mendukung `with`).
+fn _shared_memory_object(handle) {
+  return {
+    "_mp": "shared_memory",
+    "size": multiprocessing_native.shm_size(handle),
+    "read": fn(offset, length) {
+      return multiprocessing_native.shm_read(handle, offset, length)
+    },
+    "write": fn(offset, data) {
+      return multiprocessing_native.shm_write(handle, offset, data)
+    },
+    "close": fn() {
+      multiprocessing_native.shm_close(handle)
+      return nil
+    },
+    "unlink": fn() {
+      multiprocessing_native.shm_close(handle)
+      return nil
+    },
+    "__enter__": fn() {
+      return _shared_memory_object(handle)
+    },
+    "__exit__": fn(err) {
+      multiprocessing_native.shm_close(handle)
+      return nil
+    }
+  }
+}
+
+fn shared_memory(size = 4096) {
+  let h = multiprocessing_native.shm_new(size)
+  return _shared_memory_object(h)
 }

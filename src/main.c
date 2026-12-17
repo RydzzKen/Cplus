@@ -216,6 +216,12 @@ static void usage(FILE *out) {
 
 int main(int argc, char **argv) {
     mp_atfork_init();
+    /* Fase 7: worker internal untuk start method spawn/forkserver.
+     * Format: cplus --mp-worker <fd>; job JSON dibaca dari fd. */
+    if (argc >= 3 && strcmp(argv[1], "--mp-worker") == 0) {
+        int fd = atoi(argv[2]);
+        return mp_worker_run(argv[0], fd);
+    }
     if (argc >= 2 && strcmp(argv[1], "upgrade") == 0)
         return upgrade_run(argc - 1, argv + 1, argv[0]);
     if (argc >= 2 && strcmp(argv[1], "install") == 0) {

@@ -13,6 +13,7 @@
 #include "threading.h"
 #include "worker_pool.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -22,6 +23,7 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -29,11 +31,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+extern char **environ;
+
 static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
+static int g_start_method = 0;      /* 0=fork, 1=spawn, 2=forkserver */
+static int g_start_method_set = 0;
 static void mp_queue_after_fork_child(void);
 static void mp_queue_shutdown_impl(void);
 static void mp_process_after_fork_child(void);
@@ -41,6 +48,8 @@ static void mp_pipe_after_fork_child(void);
 static void mp_pipe_shutdown_impl(void);
 static void mp_sync_after_fork_child(void);
 static void mp_sync_shutdown_impl(void);
+static void mp_shm_shutdown_impl(void);
+static void mp_manager_shutdown_impl(void);
 
 /* Urutan lock tetap: coroutine -> worker_pool -> supervisor. */
 static void mp_atfork_prepare(void) {
@@ -146,6 +155,23 @@ static void mp_need_count(int line, const char *name, int argc,
     mp_report(line, name, "requires %d to %d arguments", min, max);
 }
 
+static int mp_method_from_value(int line, const char *name, Value v) {
+    if (v.type != VAL_STRING || !v.sval)
+        mp_report(line, name, "requires start method name to be a string, got %s",
+                  mp_type_name(v));
+    if (strcmp(v.sval, "fork") == 0) return 0;
+    if (strcmp(v.sval, "spawn") == 0) return 1;
+    if (strcmp(v.sval, "forkserver") == 0) return 2;
+    mp_report(line, name, "unknown start method '%s'", v.sval);
+    return 0;
+}
+
+static const char *mp_method_name(int method) {
+    if (method == 1) return "spawn";
+    if (method == 2) return "forkserver";
+    return "fork";
+}
+
 static int64_t mp_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -184,6 +210,7 @@ typedef struct {
     int has_exitcode;
     int64_t exitcode;
     int daemon;
+    int method;
     int has_error;
     char error[1024];
     char name[128];
@@ -196,6 +223,8 @@ typedef struct {
     int read_overflow;
     int result_parsed;
 } MpProc;
+
+static void mp_process_start_spawn(int line, const char *name, MpProc *p);
 
 static MpProc **g_procs = NULL;
 static int g_proc_count = 0;
@@ -579,6 +608,8 @@ void mp_process_shutdown(void) {
     mp_queue_shutdown_impl();
     mp_pipe_shutdown_impl();
     mp_sync_shutdown_impl();
+    mp_shm_shutdown_impl();
+    mp_manager_shutdown_impl();
 }
 
 static void mp_process_init_once(void) {
@@ -616,17 +647,20 @@ static void mp_proc_need_started(int line, const char *name, MpProc *p) {
 
 static Value mp_process_new(int line, Value *args, int argc) {
     const char *name = "process_new";
-    mp_need_count(line, name, argc, 1, 2);
+    mp_need_count(line, name, argc, 1, 3);
     mp_process_init();
     if (args[0].type != VAL_FUNC || !args[0].fn) {
         mp_report(line, name,
                   "requires target to be a user-defined function, got %s",
                   mp_type_name(args[0]));
     }
-    if (argc == 2 && args[1].type != VAL_ARRAY) {
+    if (argc >= 2 && args[1].type != VAL_ARRAY) {
         mp_report(line, name, "requires args to be an array, got %s",
                   mp_type_name(args[1]));
     }
+    int method = g_start_method;
+    if (argc == 3 && args[2].type != VAL_NIL)
+        method = mp_method_from_value(line, name, args[2]);
 
     if (g_proc_count >= g_proc_cap) {
         int cap = g_proc_cap ? g_proc_cap * 2 : 16;
@@ -642,8 +676,9 @@ static Value mp_process_new(int line, Value *args, int argc) {
     p->owner = getpid();
     p->result_fd = -1;
     p->state = MP_NEW;
+    p->method = method;
     p->target = value_copy(args[0]);
-    p->args = argc == 2 ? value_clone_deep(args[1])
+    p->args = argc >= 2 ? value_clone_deep(args[1])
                         : value_collection(VAL_ARRAY);
     g_procs[g_proc_count++] = p;
     return value_number(p->id);
@@ -655,6 +690,11 @@ static Value mp_process_start(int line, Value *args, int argc) {
     MpProc *p = mp_proc_at(line, name, args[0]);
     if (p->started || p->state != MP_NEW)
         mp_report(line, name, "process has already been started");
+
+    if (p->method != 0) {
+        mp_process_start_spawn(line, name, p);
+        return value_bool(1);
+    }
 
     int fds[2];
     if (pipe(fds) != 0)
@@ -2415,33 +2455,1382 @@ static Value mp_mbarrier_close(int line, Value *args, int argc) {
     return value_bool(1);
 }
 
+
+/* ---------------------------------------------- Fase 7: shared memory */
+/* shared_memory + Value/Array: blok mmap MAP_SHARED (warisan fork) dengan
+ * type code numerik ala binary: b B h H i I q Q f d. Hanya numerik; objek
+ * Value/Array adalah modul native khusus yang di-hook oleh evaluator. */
+
+enum {
+    MP_SHM_BYTES = 0,
+    MP_SHM_ARRAY = 1,
+    MP_SHM_VALUE = 2
+};
+
+typedef struct {
+    int id;
+    pid_t owner;
+    int kind;
+    void *map;
+    size_t map_size;       /* ukuran mmap (minimal 1 byte) */
+    size_t nbytes;         /* ukuran logis yang diminta */
+    char code;
+    int64_t count;
+    size_t elem_size;
+    int closed;
+    int lock_h;            /* handle MpSync lock untuk Value/Array */
+} MpShm;
+
+static MpShm **g_shms = NULL;
+static int g_shm_count = 0;
+static int g_shm_cap = 0;
+static pthread_once_t g_shm_once = PTHREAD_ONCE_INIT;
+static pid_t g_shm_owner = 0;
+
+static void mp_shm_init_once(void) {
+    g_shm_owner = getpid();
+    atexit(mp_process_shutdown);
+}
+
+static void mp_shm_init(void) {
+    (void)pthread_once(&g_shm_once, mp_shm_init_once);
+}
+
+static void mp_shm_shutdown_impl(void) {
+    if (!g_shms) return;
+    if (g_shm_owner != getpid()) return;
+    for (int i = 0; i < g_shm_count; i++) {
+        MpShm *s = g_shms[i];
+        if (!s) continue;
+        if (!s->closed && s->map)
+            munmap(s->map, s->map_size);
+        s->map = NULL;
+        s->closed = 1;
+        free(s);
+    }
+    free(g_shms);
+    g_shms = NULL;
+    g_shm_count = 0;
+    g_shm_cap = 0;
+}
+
+static size_t mp_elem_size(char c, int *is_float) {
+    if (is_float) *is_float = 0;
+    switch (c) {
+        case 'b': case 'B': return 1;
+        case 'h': case 'H': return 2;
+        case 'i': case 'I': case 'f': return 4;
+        case 'q': case 'Q': if (is_float) *is_float = 0; return 8;
+        case 'd': if (is_float) *is_float = 1; return 8;
+        default: return 0;
+    }
+}
+
+static int mp_code_is_valid(const char *code, int len) {
+    if (len != 1) return 0;
+    switch (code[0]) {
+        case 'b': case 'B': case 'h': case 'H': case 'i': case 'I':
+        case 'q': case 'Q': case 'f': case 'd': return 1;
+        default: return 0;
+    }
+}
+
+static MpShm *mp_shm_create(int line, const char *name, size_t nbytes,
+                            int kind, char code, int64_t count) {
+    mp_shm_init();
+    int is_float = 0;
+    size_t elem = 0;
+    if (kind != MP_SHM_BYTES) {
+        elem = mp_elem_size(code, &is_float);
+        if (elem == 0)
+            mp_report(line, name, "unsupported type code '%c'", code);
+    }
+    size_t map_size = nbytes ? nbytes : 1;
+    void *map = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED)
+        mp_report(line, name, "mmap failed: %s", strerror(errno));
+
+    if (g_shm_count >= g_shm_cap) {
+        int cap = g_shm_cap ? g_shm_cap * 2 : 8;
+        MpShm **grown = realloc(g_shms, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            munmap(map, map_size);
+            mp_report(line, name, "out of memory");
+        }
+        g_shms = grown;
+        g_shm_cap = cap;
+    }
+    MpShm *s = calloc(1, sizeof *s);
+    if (!s) {
+        munmap(map, map_size);
+        mp_report(line, name, "out of memory");
+    }
+    s->id = g_shm_count;
+    s->owner = getpid();
+    s->kind = kind;
+    s->map = map;
+    s->map_size = map_size;
+    s->nbytes = nbytes;
+    s->code = code;
+    s->count = count;
+    s->elem_size = elem;
+    s->lock_h = -1;
+    g_shms[g_shm_count++] = s;
+    return s;
+}
+
+static int mp_shm_valid(MpShm *s, int64_t idx) {
+    if (!s || s->closed || !s->map) return 0;
+    return idx >= 0 && idx < s->count;
+}
+
+static Value mp_shm_value_read(MpShm *s, int64_t idx, int *ok) {
+    *ok = 0;
+    if (!mp_shm_valid(s, idx)) return value_nil();
+    unsigned char *p = (unsigned char *)s->map + (size_t)idx * s->elem_size;
+    switch (s->code) {
+        case 'b': { signed char v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'B': { unsigned char v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'h': { short v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'H': { unsigned short v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'i': { int v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'I': { unsigned int v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'q': { int64_t v; memcpy(&v, p, sizeof v); *ok = 1; return value_number(v); }
+        case 'Q': { uint64_t v; memcpy(&v, p, sizeof v); *ok = 1; return value_number((int64_t)v); }
+        case 'f': { float v; memcpy(&v, p, sizeof v); *ok = 1; return value_float((double)v); }
+        case 'd': { double v; memcpy(&v, p, sizeof v); *ok = 1; return value_float(v); }
+        default: return value_nil();
+    }
+}
+
+static int mp_shm_value_write(MpShm *s, int64_t idx, Value v) {
+    if (!mp_shm_valid(s, idx)) return 0;
+    unsigned char *p = (unsigned char *)s->map + (size_t)idx * s->elem_size;
+    if (s->code == 'f' || s->code == 'd') {
+        double d;
+        if (v.type == VAL_FLOAT) d = v.fval;
+        else if (v.type == VAL_NUMBER) d = (double)v.ival;
+        else return 0;
+        if (s->code == 'f') { float f = (float)d; memcpy(p, &f, sizeof f); }
+        else memcpy(p, &d, sizeof d);
+        return 1;
+    }
+    if (v.type != VAL_NUMBER) return 0;
+    int64_t n = v.ival;
+    switch (s->code) {
+        case 'b': { signed char x = (signed char)n; memcpy(p, &x, sizeof x); break; }
+        case 'B': { unsigned char x = (unsigned char)n; memcpy(p, &x, sizeof x); break; }
+        case 'h': { short x = (short)n; memcpy(p, &x, sizeof x); break; }
+        case 'H': { unsigned short x = (unsigned short)n; memcpy(p, &x, sizeof x); break; }
+        case 'i': { int x = (int)n; memcpy(p, &x, sizeof x); break; }
+        case 'I': { unsigned int x = (unsigned int)n; memcpy(p, &x, sizeof x); break; }
+        case 'q': { int64_t x = n; memcpy(p, &x, sizeof x); break; }
+        case 'Q': { uint64_t x = (uint64_t)n; memcpy(p, &x, sizeof x); break; }
+        default: return 0;
+    }
+    return 1;
+}
+
+static Value mp_shm_new(int line, Value *args, int argc) {
+    const char *name = "shm_new";
+    mp_need_count(line, name, argc, 0, 1);
+    int64_t size = 4096;
+    if (argc == 1 && args[0].type != VAL_NIL) {
+        if (args[0].type != VAL_NUMBER)
+            mp_report(line, name, "requires size to be a number, got %s",
+                      mp_type_name(args[0]));
+        if (args[0].ival < 0)
+            mp_report(line, name, "requires size to be non-negative");
+        if (args[0].ival > (int64_t)INT_MAX)
+            mp_report(line, name, "size is too large");
+        size = args[0].ival;
+    }
+    MpShm *s = mp_shm_create(line, name, (size_t)size, MP_SHM_BYTES, 0, 0);
+    return value_number(s->id);
+}
+
+static MpShm *mp_shm_at(int line, const char *name, Value v, int kind) {
+    if (v.type != VAL_NUMBER || v.ival < 0 || v.ival >= g_shm_count)
+        mp_report(line, name, "requires a valid shared memory handle");
+    MpShm *s = g_shms[(int)v.ival];
+    if (!s || s->id != (int)v.ival || s->closed ||
+        (kind >= 0 && s->kind != kind))
+        mp_report(line, name, "requires a valid shared memory handle");
+    return s;
+}
+
+static Value mp_shm_size(int line, Value *args, int argc) {
+    const char *name = "shm_size";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_shm_init();
+    MpShm *s = mp_shm_at(line, name, args[0], MP_SHM_BYTES);
+    return value_number((int64_t)s->nbytes);
+}
+
+static Value mp_shm_read(int line, Value *args, int argc) {
+    const char *name = "shm_read";
+    mp_need_count(line, name, argc, 3, 3);
+    mp_shm_init();
+    MpShm *s = mp_shm_at(line, name, args[0], MP_SHM_BYTES);
+    if (args[1].type != VAL_NUMBER || args[2].type != VAL_NUMBER)
+        mp_report(line, name, "requires offset and length to be numbers");
+    int64_t off = args[1].ival, len = args[2].ival;
+    if (off < 0 || len < 0 || (uint64_t)off > s->nbytes ||
+        (uint64_t)len > s->nbytes - (uint64_t)off)
+        mp_report(line, name, "read out of range");
+    return value_string((const char *)s->map + off, (int)len);
+}
+
+static Value mp_shm_write(int line, Value *args, int argc) {
+    const char *name = "shm_write";
+    mp_need_count(line, name, argc, 3, 3);
+    mp_shm_init();
+    MpShm *s = mp_shm_at(line, name, args[0], MP_SHM_BYTES);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires offset to be a number");
+    if (args[2].type != VAL_STRING)
+        mp_report(line, name, "requires data to be a string");
+    int64_t off = args[1].ival, len = args[2].slen;
+    if (off < 0 || len < 0 || (uint64_t)off > s->nbytes ||
+        (uint64_t)len > s->nbytes - (uint64_t)off)
+        mp_report(line, name, "write out of range");
+    if (len > 0) memcpy((unsigned char *)s->map + off, args[2].sval, (size_t)len);
+    return value_number(len);
+}
+
+static Value mp_shm_close(int line, Value *args, int argc) {
+    const char *name = "shm_close";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_shm_init();
+    MpShm *s = mp_shm_at(line, name, args[0], MP_SHM_BYTES);
+    if (!s->closed && s->map) munmap(s->map, s->map_size);
+    s->map = NULL;
+    s->closed = 1;
+    return value_bool(1);
+}
+
+/* ---- objek native indexable Array/Value ---- */
+
+static const char *mp_obj_marker(Value obj) {
+    if (obj.type != VAL_MODULE || !obj.env || !obj.env->native) return NULL;
+    const char *n = obj.env->native;
+    if (strcmp(n, "mp_array") == 0 || strcmp(n, "mp_value") == 0)
+        return n;
+    return NULL;
+}
+
+static MpShm *mp_obj_shm(Value obj, const char *marker) {
+    if (!obj.env) return NULL;
+    Value *hv = env_get_local(obj.env, "__h", 3);
+    if (!hv || hv->type != VAL_NUMBER) return NULL;
+    int64_t id = hv->ival;
+    if (id < 0 || id >= g_shm_count) return NULL;
+    MpShm *s = g_shms[(int)id];
+    if (!s || s->id != (int)id || s->closed || !s->map) return NULL;
+    (void)marker;
+    return s;
+}
+
+int mp_native_is_indexable(Value obj) {
+    const char *marker = mp_obj_marker(obj);
+    return marker != NULL && mp_obj_shm(obj, marker) != NULL;
+}
+
+int mp_native_index_get(Value obj, Value key, Value *out) {
+    const char *marker = mp_obj_marker(obj);
+    if (!marker) return 0;
+    MpShm *s = mp_obj_shm(obj, marker);
+    if (!s || key.type != VAL_NUMBER) return 0;
+    int ok = 0;
+    Value v = mp_shm_value_read(s, key.ival, &ok);
+    if (!ok) return 0;
+    *out = v;
+    return 1;
+}
+
+int mp_native_index_set(Value obj, Value key, Value rhs) {
+    const char *marker = mp_obj_marker(obj);
+    if (!marker) return 0;
+    MpShm *s = mp_obj_shm(obj, marker);
+    if (!s || key.type != VAL_NUMBER) return 0;
+    return mp_shm_value_write(s, key.ival, rhs);
+}
+
+int mp_native_len(Value obj, int64_t *out) {
+    const char *marker = mp_obj_marker(obj);
+    if (!marker) return 0;
+    MpShm *s = mp_obj_shm(obj, marker);
+    if (!s) return 0;
+    *out = s->count;
+    return 1;
+}
+
+int mp_native_member_get(Value obj, const char *name, int len, Value *out, int *found) {
+    *found = 0;
+    const char *marker = mp_obj_marker(obj);
+    if (!marker) return 0;
+    MpShm *s = mp_obj_shm(obj, marker);
+    if (!s) return 0;
+    if (strcmp(marker, "mp_value") == 0 && len == 5 &&
+        strncmp(name, "value", 5) == 0) {
+        int ok = 0;
+        Value v = mp_shm_value_read(s, 0, &ok);
+        if (!ok) return 0;
+        *out = v;
+        *found = 1;
+        return 1;
+    }
+    if (len == 6 && strncmp(name, "length", 6) == 0) {
+        *out = value_number(s->count);
+        *found = 1;
+        return 1;
+    }
+    if (len == 4 && strncmp(name, "size", 4) == 0) {
+        *out = value_number(s->count);
+        *found = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int mp_native_member_set(Value obj, const char *name, int len, Value rhs, int *found) {
+    *found = 0;
+    const char *marker = mp_obj_marker(obj);
+    if (!marker) return 0;
+    MpShm *s = mp_obj_shm(obj, marker);
+    if (!s) return 0;
+    if (strcmp(marker, "mp_value") == 0 && len == 5 &&
+        strncmp(name, "value", 5) == 0) {
+        *found = 1;
+        return mp_shm_value_write(s, 0, rhs);
+    }
+    return 0;
+}
+
+static Value mp_lock_object_new(int64_t h) {
+    Env *e = env_new(NULL);
+    e->native = "mp_lock";
+    env_define(e, "__h", 3, value_number(h));
+    Value out = value_module(e);
+    env_release(e);
+    return out;
+}
+
+static Value mp_array_new(int line, Value *args, int argc) {
+    const char *name = "array_new";
+    mp_need_count(line, name, argc, 2, 3);
+    mp_shm_init();
+    if (args[0].type != VAL_STRING || !mp_code_is_valid(args[0].sval, args[0].slen))
+        mp_report(line, name,
+                  "requires type code from b B h H i I q Q f d");
+    if (args[1].type != VAL_NUMBER || args[1].ival < 0)
+        mp_report(line, name, "requires count to be a non-negative number");
+    if (args[1].ival > (int64_t)(INT_MAX / 8))
+        mp_report(line, name, "count is too large");
+    char code = args[0].sval[0];
+    int is_float = 0;
+    size_t elem = mp_elem_size(code, &is_float);
+    int64_t count = args[1].ival;
+    if ((uint64_t)count > (uint64_t)(INT_MAX / elem))
+        mp_report(line, name, "array is too large");
+    size_t nbytes = (size_t)count * elem;
+    MpShm *s = mp_shm_create(line, name, nbytes, MP_SHM_ARRAY, code, count);
+    s->elem_size = elem;
+    s->lock_h = mp_sync_create(line, name, MP_SYNC_LOCK, 1, 0)->id;
+    Env *e = env_new(NULL);
+    e->native = "mp_array";
+    env_define(e, "__h", 3, value_number(s->id));
+    env_define(e, "__code", 6, value_string(&code, 1));
+    env_define(e, "__count", 7, value_number(count));
+    Value out = value_module(e);
+    env_release(e);
+    return out;
+}
+
+static Value mp_value_new(int line, Value *args, int argc) {
+    const char *name = "value_new";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_shm_init();
+    if (args[0].type != VAL_STRING || !mp_code_is_valid(args[0].sval, args[0].slen))
+        mp_report(line, name,
+                  "requires type code from b B h H i I q Q f d");
+    char code = args[0].sval[0];
+    int is_float = 0;
+    size_t elem = mp_elem_size(code, &is_float);
+    MpShm *s = mp_shm_create(line, name, elem, MP_SHM_VALUE, code, 1);
+    s->elem_size = elem;
+    if (argc == 2 && !mp_shm_value_write(s, 0, args[1])) {
+        munmap(s->map, s->map_size);
+        s->map = NULL;
+        s->closed = 1;
+        mp_report(line, name, "initial value must be numeric for type code '%c'", code);
+    }
+    s->lock_h = mp_sync_create(line, name, MP_SYNC_LOCK, 1, 0)->id;
+    Env *e = env_new(NULL);
+    e->native = "mp_value";
+    env_define(e, "__h", 3, value_number(s->id));
+    env_define(e, "__code", 6, value_string(&code, 1));
+    env_define(e, "__count", 7, value_number(1));
+    Value out = value_module(e);
+    env_release(e);
+    return out;
+}
+
+static Value mp_native_array_op(int line, Value obj, const char *fn, int fnlen,
+                                Value *args, int argc) {
+    const char *marker = mp_obj_marker(obj);
+    MpShm *s = marker ? mp_obj_shm(obj, marker) : NULL;
+    if (!s) mp_report(line, "array", "handle is closed or invalid");
+    if (fn_is(fn, fnlen, "close")) {
+        mp_need_count(line, "close", argc, 0, 0);
+        if (!s->closed && s->map) munmap(s->map, s->map_size);
+        s->map = NULL;
+        s->closed = 1;
+        return value_bool(1);
+    }
+    if (fn_is(fn, fnlen, "get_lock")) {
+        mp_need_count(line, "get_lock", argc, 0, 0);
+        if (s->lock_h < 0)
+            s->lock_h = mp_sync_create(line, "get_lock", MP_SYNC_LOCK, 1, 0)->id;
+        return mp_lock_object_new(s->lock_h);
+    }
+    if (fn_is(fn, fnlen, "size") || fn_is(fn, fnlen, "length")) {
+        mp_need_count(line, "size", argc, 0, 0);
+        return value_number(s->count);
+    }
+    if (fn_is(fn, fnlen, "to_array")) {
+        mp_need_count(line, "to_array", argc, 0, 0);
+        Value out = value_collection(VAL_ARRAY);
+        for (int64_t i = 0; i < s->count; i++) {
+            int ok = 0;
+            Value v = mp_shm_value_read(s, i, &ok);
+            value_array_push(&out, ok ? v : value_nil());
+        }
+        return out;
+    }
+    if (strcmp(marker, "mp_value") == 0) {
+        if (fn_is(fn, fnlen, "get")) {
+            mp_need_count(line, "get", argc, 0, 0);
+            int ok = 0;
+            Value v = mp_shm_value_read(s, 0, &ok);
+            if (!ok) mp_report(line, "get", "value is unavailable");
+            return v;
+        }
+        if (fn_is(fn, fnlen, "set")) {
+            mp_need_count(line, "set", argc, 1, 1);
+            if (!mp_shm_value_write(s, 0, args[0]))
+                mp_report(line, "set", "value must be numeric");
+            return value_nil();
+        }
+    }
+    mp_report(line, "array", "no method '%.*s'", fnlen, fn);
+    return value_nil();
+}
+
+static Value mp_native_lock_op(int line, Value obj, const char *fn, int fnlen,
+                               Value *args, int argc) {
+    if (!obj.env) mp_report(line, "lock", "invalid lock object");
+    Value *hv = env_get_local(obj.env, "__h", 3);
+    if (!hv || hv->type != VAL_NUMBER)
+        mp_report(line, "lock", "invalid lock object");
+    Value h = value_number(hv->ival);
+    Value stack_args[8];
+    if (argc + 1 > 8)
+        mp_report(line, "lock", "too many arguments");
+    stack_args[0] = h;
+    for (int i = 0; i < argc; i++) stack_args[i + 1] = args[i];
+    if (fn_is(fn, fnlen, "acquire"))
+        return mp_mlock_acquire(line, stack_args, argc + 1);
+    if (fn_is(fn, fnlen, "release"))
+        return mp_mlock_release(line, stack_args, argc + 1);
+    if (fn_is(fn, fnlen, "locked"))
+        return mp_mlock_locked(line, stack_args, argc + 1);
+    if (fn_is(fn, fnlen, "close"))
+        return mp_mlock_close(line, stack_args, argc + 1);
+    mp_report(line, "lock", "no method '%.*s'", fnlen, fn);
+    return value_nil();
+}
+
+Value mp_native_object_call(int line, Value obj, const char *fn, int fnlen,
+                            Value *args, int argc) {
+    if (obj.type != VAL_MODULE || !obj.env || !obj.env->native)
+        mp_report(line, "native", "invalid native object");
+    if (strcmp(obj.env->native, "mp_lock") == 0)
+        return mp_native_lock_op(line, obj, fn, fnlen, args, argc);
+    if (strcmp(obj.env->native, "mp_array") == 0 ||
+        strcmp(obj.env->native, "mp_value") == 0)
+        return mp_native_array_op(line, obj, fn, fnlen, args, argc);
+    mp_report(line, "native", "unsupported native object method '%.*s'", fnlen, fn);
+    return value_nil();
+}
+
+
+/* ------------------------------------------------ Fase 7: Manager RPC */
+/* Satu proses server per Manager (fork). Proxy di parent/anak mengirim
+ * request JSON lewat pipe dengan lock semaphore proses-bersama di mmap.
+ * Server memegang dict/list/namespace; nilainya JSON-marshallable. */
+
+static int mp_read_exact_fd(int fd, void *buf, size_t len) {
+    unsigned char *p = (unsigned char *)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = read(fd, p + off, len - off);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n == 0) return 0;
+        if (errno == EINTR) continue;
+        return -1;
+    }
+    return 1;
+}
+
+/* 1 = sukses, 0 = EOF, -1 = error/protokol */
+static int mp_read_frame_block(int fd, char **out, uint32_t *out_len) {
+    unsigned char hdr[4];
+    int r = mp_read_exact_fd(fd, hdr, 4);
+    if (r <= 0) return r;
+    uint32_t len = (uint32_t)hdr[0] |
+                   ((uint32_t)hdr[1] << 8) |
+                   ((uint32_t)hdr[2] << 16) |
+                   ((uint32_t)hdr[3] << 24);
+    if (len > MP_MAX_FRAME) return -1;
+    char *buf = malloc((size_t)len + 1);
+    if (!buf) return -1;
+    if (len > 0) {
+        r = mp_read_exact_fd(fd, buf, len);
+        if (r <= 0) { free(buf); return r; }
+    }
+    buf[len] = '\0';
+    *out = buf;
+    *out_len = len;
+    return 1;
+}
+
+typedef struct {
+    sem_t lock;
+} MpMgrShared;
+
+typedef struct {
+    int id;
+    pid_t owner;
+    pid_t server_pid;
+    int req_fd;
+    int resp_fd;
+    MpMgrShared *shared;
+    size_t shared_size;
+    int closed;
+} MpManager;
+
+static MpManager **g_managers = NULL;
+static int g_manager_count = 0;
+static int g_manager_cap = 0;
+
+typedef struct {
+    int id;
+    int kind;              /* 0 = dict/namespace, 1 = list */
+    Value value;
+} MpMgrObj;
+
+static void mp_mgr_server_error(Value *resp, const char *msg) {
+    value_dict_set(resp, "ok", 2, value_bool(0));
+    value_dict_set(resp, "error", 5, value_string(msg, (int)strlen(msg)));
+}
+
+static void mp_mgr_server_ok(Value *resp, Value result) {
+    value_dict_set(resp, "ok", 2, value_bool(1));
+    value_dict_set(resp, "result", 6, result);
+}
+
+static void mp_mgr_server_run(int req_fd, int resp_fd) {
+    signal(SIGPIPE, SIG_IGN);
+    MpMgrObj *objs = NULL;
+    int nobj = 0;
+    for (;;) {
+        char *payload = NULL;
+        uint32_t plen = 0;
+        int rr = mp_read_frame_block(req_fd, &payload, &plen);
+        if (rr <= 0) { free(payload); break; }
+        Value jtext = value_string(payload, (int)plen);
+        free(payload);
+        Value jargs[1] = { jtext };
+        Value req = json_call(1, "parse", 5, jargs, 1);
+        value_free(jtext);
+
+        Value resp = value_collection(VAL_DICT);
+        Value *opv = value_dict_get(req, "op", 2);
+        const char *op = (opv && opv->type == VAL_STRING && opv->sval)
+            ? opv->sval : "";
+        int shutdown = 0;
+
+        if (strcmp(op, "shutdown") == 0) {
+            mp_mgr_server_ok(&resp, value_nil());
+            shutdown = 1;
+        } else if (strcmp(op, "create") == 0) {
+            Value *kv = value_dict_get(req, "kind", 4);
+            if (!kv || kv->type != VAL_STRING || !kv->sval) {
+                mp_mgr_server_error(&resp, "create requires kind");
+            } else if (strcmp(kv->sval, "dict") == 0 ||
+                       strcmp(kv->sval, "namespace") == 0 ||
+                       strcmp(kv->sval, "list") == 0 ||
+                       strcmp(kv->sval, "queue") == 0) {
+                int kind = strcmp(kv->sval, "list") == 0 ? 1 :
+                           (strcmp(kv->sval, "queue") == 0 ? 2 : 0);
+                objs = realloc(objs, sizeof(*objs) * (size_t)(nobj + 1));
+                MpMgrObj *o = &objs[nobj];
+                o->id = nobj;
+                o->kind = kind;
+                o->value = value_collection(kind ? VAL_ARRAY : VAL_DICT);
+                mp_mgr_server_ok(&resp, value_number(nobj));
+                nobj++;
+            } else {
+                mp_mgr_server_error(&resp, "unknown manager object kind");
+            }
+        } else {
+            Value *idv = value_dict_get(req, "id", 2);
+            int id = (idv && idv->type == VAL_NUMBER) ? (int)idv->ival : -1;
+            if (id < 0 || id >= nobj) {
+                mp_mgr_server_error(&resp, "invalid manager object id");
+            } else {
+                MpMgrObj *o = &objs[id];
+                Value *keyv = value_dict_get(req, "key", 3);
+                if (strcmp(op, "get") == 0) {
+                    Value result = value_nil();
+                    if (o->kind == 0) {
+                        if (keyv && keyv->type == VAL_STRING) {
+                            Value *slot = value_dict_get(o->value, keyv->sval, keyv->slen);
+                            if (slot) result = value_copy(*slot);
+                        } else {
+                            mp_mgr_server_error(&resp, "dict key must be a string");
+                        }
+                    } else {
+                        if (keyv && keyv->type == VAL_NUMBER &&
+                            keyv->ival >= 0 && keyv->ival <= INT_MAX) {
+                            Value *slot = value_collection_at(o->value, (int)keyv->ival);
+                            if (slot) result = value_copy(*slot);
+                        } else {
+                            mp_mgr_server_error(&resp, "list key must be a number");
+                        }
+                    }
+                    if (!value_dict_get(resp, "ok", 2))
+                        mp_mgr_server_ok(&resp, result);
+                    else
+                        value_free(result);
+                } else if (strcmp(op, "set") == 0) {
+                    Value *valv = value_dict_get(req, "value", 5);
+                    if (!valv) {
+                        mp_mgr_server_error(&resp, "set requires value");
+                    } else if (o->kind == 0) {
+                        if (keyv && keyv->type == VAL_STRING) {
+                            value_dict_set(&o->value, keyv->sval, keyv->slen,
+                                           value_copy(*valv));
+                            mp_mgr_server_ok(&resp, value_bool(1));
+                        } else {
+                            mp_mgr_server_error(&resp, "dict key must be a string");
+                        }
+                    } else {
+                        if (keyv && keyv->type == VAL_NUMBER &&
+                            keyv->ival >= 0 && keyv->ival <= INT_MAX &&
+                            value_array_set(o->value, (int)keyv->ival,
+                                            value_copy(*valv))) {
+                            mp_mgr_server_ok(&resp, value_bool(1));
+                        } else {
+                            mp_mgr_server_error(&resp, "list index out of range");
+                        }
+                    }
+                } else if (strcmp(op, "has") == 0) {
+                    int found = 0;
+                    if (o->kind == 0 && keyv && keyv->type == VAL_STRING) {
+                        found = value_dict_get(o->value, keyv->sval, keyv->slen) != NULL;
+                    } else if (o->kind == 1 && keyv && keyv->type == VAL_NUMBER) {
+                        found = keyv->ival >= 0 && keyv->ival <= INT_MAX &&
+                                value_collection_at(o->value, (int)keyv->ival) != NULL;
+                    }
+                    mp_mgr_server_ok(&resp, value_bool(found));
+                } else if (strcmp(op, "len") == 0) {
+                    mp_mgr_server_ok(&resp,
+                                     value_number(value_collection_length(o->value)));
+                } else if (strcmp(op, "keys") == 0 && o->kind == 0) {
+                    Value out = value_collection(VAL_ARRAY);
+                    int n = value_collection_length(o->value);
+                    for (int i = 0; i < n; i++) {
+                        const char *k = value_collection_key(o->value, i);
+                        int kl = value_collection_key_length(o->value, i);
+                        value_array_push(&out, value_string(k, kl));
+                    }
+                    mp_mgr_server_ok(&resp, out);
+                } else if (strcmp(op, "push") == 0 &&
+                           (o->kind == 1 || o->kind == 2)) {
+                    Value *valv = value_dict_get(req, "value", 5);
+                    if (!valv) {
+                        mp_mgr_server_error(&resp, "push requires value");
+                    } else {
+                        value_array_push(&o->value, value_copy(*valv));
+                        mp_mgr_server_ok(&resp, value_bool(1));
+                    }
+                } else if (strcmp(op, "del") == 0 && o->kind == 0) {
+                    if (!keyv || keyv->type != VAL_STRING) {
+                        mp_mgr_server_error(&resp, "dict key must be a string");
+                    } else {
+                        Value nd = value_collection(VAL_DICT);
+                        int n = value_collection_length(o->value);
+                        for (int i = 0; i < n; i++) {
+                            const char *k = value_collection_key(o->value, i);
+                            int kl = value_collection_key_length(o->value, i);
+                            if (kl == keyv->slen &&
+                                memcmp(k, keyv->sval, (size_t)kl) == 0)
+                                continue;
+                            Value *slot = value_dict_get(o->value, k, kl);
+                            if (slot)
+                                value_dict_set(&nd, k, kl, value_copy(*slot));
+                        }
+                        value_free(o->value);
+                        o->value = nd;
+                        mp_mgr_server_ok(&resp, value_bool(1));
+                    }
+                } else if (strcmp(op, "qpop") == 0 && o->kind == 2) {
+                    int n = value_collection_length(o->value);
+                    Value out = value_collection(VAL_ARRAY);
+                    if (n > 0) {
+                        Value *first = value_collection_at(o->value, 0);
+                        if (first) value_array_push(&out, value_copy(*first));
+                        Value rest = value_collection(VAL_ARRAY);
+                        for (int i = 1; i < n; i++) {
+                            Value *slot = value_collection_at(o->value, i);
+                            if (slot) value_array_push(&rest, value_copy(*slot));
+                        }
+                        value_free(o->value);
+                        o->value = rest;
+                    }
+                    mp_mgr_server_ok(&resp, out);
+                } else {
+                    mp_mgr_server_error(&resp, "unsupported manager operation");
+                }
+            }
+        }
+
+        Value sargs[1] = { resp };
+        Value text = json_call(1, "stringify", 9, sargs, 1);
+        mp_write_frame(resp_fd, text);
+        value_free(text);
+        value_free(resp);
+        value_free(req);
+        if (shutdown) break;
+    }
+    /* Server keluar dengan _exit: objek cukup dilepas oleh OS. */
+}
+
+static void mp_manager_shutdown_impl(void);
+
+static Value mp_manager_new(int line, Value *args, int argc) {
+    const char *name = "manager_new";
+    (void)args;
+    mp_need_count(line, name, argc, 0, 0);
+
+    int req[2], resp[2];
+    if (pipe(req) != 0)
+        mp_report(line, name, "pipe failed: %s", strerror(errno));
+    if (pipe(resp) != 0) {
+        int saved = errno;
+        close(req[0]); close(req[1]);
+        mp_report(line, name, "pipe failed: %s", strerror(saved));
+    }
+    int fds[4] = { req[0], req[1], resp[0], resp[1] };
+    for (int i = 0; i < 4; i++) (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    size_t shared_size = sizeof(MpMgrShared);
+    void *map = mmap(NULL, shared_size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) {
+        int saved = errno;
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        mp_report(line, name, "mmap failed: %s", strerror(saved));
+    }
+    MpMgrShared *shared = (MpMgrShared *)map;
+    memset(shared, 0, sizeof *shared);
+    if (sem_init(&shared->lock, 1, 1) != 0) {
+        int saved = errno;
+        munmap(map, shared_size);
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        mp_report(line, name, "sem_init failed: %s", strerror(saved));
+    }
+
+    pid_t pid = mp_fork_quiet();
+    if (pid < 0) {
+        int saved = errno;
+        sem_destroy(&shared->lock);
+        munmap(map, shared_size);
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        mp_report(line, name, "fork failed: %s", strerror(saved));
+    }
+    if (pid == 0) {
+        close(req[1]);
+        close(resp[0]);
+        mp_mgr_server_run(req[0], resp[1]);
+        fflush(NULL);
+        _exit(0);
+    }
+    close(req[0]);
+    close(resp[1]);
+
+    if (g_manager_count >= g_manager_cap) {
+        int cap = g_manager_cap ? g_manager_cap * 2 : 8;
+        MpManager **grown = realloc(g_managers, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            kill(pid, SIGTERM);
+            waitpid(pid, NULL, 0);
+            sem_destroy(&shared->lock);
+            munmap(map, shared_size);
+            close(req[1]); close(resp[0]);
+            mp_report(line, name, "out of memory");
+        }
+        g_managers = grown;
+        g_manager_cap = cap;
+    }
+    MpManager *m = calloc(1, sizeof *m);
+    if (!m) {
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+        sem_destroy(&shared->lock);
+        munmap(map, shared_size);
+        close(req[1]); close(resp[0]);
+        mp_report(line, name, "out of memory");
+    }
+    m->id = g_manager_count;
+    m->owner = getpid();
+    m->server_pid = pid;
+    m->req_fd = req[1];
+    m->resp_fd = resp[0];
+    m->shared = shared;
+    m->shared_size = shared_size;
+    g_managers[g_manager_count++] = m;
+    return value_number(m->id);
+}
+
+static MpManager *mp_mgr_at(int line, const char *name, Value v) {
+    if (v.type != VAL_NUMBER || v.ival < 0 || v.ival >= g_manager_count)
+        mp_report(line, name, "requires a valid manager handle");
+    MpManager *m = g_managers[(int)v.ival];
+    if (!m || m->id != (int)v.ival || m->closed || m->req_fd < 0)
+        mp_report(line, name, "requires a valid manager handle");
+    return m;
+}
+
+static Value mp_mgr_rpc(int line, const char *name, MpManager *m, Value *req) {
+    Value jargs[1] = { *req };
+    Value text = json_call(line, "stringify", 9, jargs, 1);
+    if (text.type != VAL_STRING || !text.sval) {
+        value_free(text);
+        mp_report(line, name, "cannot serialize request");
+    }
+    while (sem_wait(&m->shared->lock) != 0) {
+        if (errno == EINTR) continue;
+        int saved = errno;
+        value_free(text);
+        mp_report(line, name, "manager lock failed: %s", strerror(saved));
+    }
+    sigset_t oldmask;
+    int blocked = mp_sigpipe_block(&oldmask);
+    mp_write_frame(m->req_fd, text);
+    mp_sigpipe_unblock(&oldmask, blocked);
+    value_free(text);
+
+    char *payload = NULL;
+    uint32_t plen = 0;
+    int rr = mp_read_frame_block(m->resp_fd, &payload, &plen);
+    sem_post(&m->shared->lock);
+    if (rr <= 0) {
+        free(payload);
+        mp_report(line, name, "manager server connection closed (EOF)");
+    }
+    Value rtext = value_string(payload, (int)plen);
+    free(payload);
+    Value rargs[1] = { rtext };
+    Value resp = json_call(line, "parse", 5, rargs, 1);
+    value_free(rtext);
+    Value *ok = value_dict_get(resp, "ok", 2);
+    if (!ok || ok->type != VAL_BOOL || !ok->ival) {
+        Value *ev = value_dict_get(resp, "error", 5);
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s",
+                 (ev && ev->type == VAL_STRING && ev->sval)
+                     ? ev->sval : "manager operation failed");
+        value_free(resp);
+        mp_report(line, name, "%s", msg);
+    }
+    Value *rv = value_dict_get(resp, "result", 6);
+    Value out = rv ? value_copy(*rv) : value_nil();
+    value_free(resp);
+    return out;
+}
+
+static Value mp_manager_create(int line, Value *args, int argc) {
+    const char *name = "manager_create";
+    mp_need_count(line, name, argc, 2, 2);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_STRING || !args[1].sval)
+        mp_report(line, name, "requires kind to be a string");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("create", 6));
+    value_dict_set(&req, "kind", 4,
+                   value_string(args[1].sval, args[1].slen));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(req);
+    return result;
+}
+
+static Value mp_manager_get(int line, Value *args, int argc) {
+    const char *name = "manager_get";
+    mp_need_count(line, name, argc, 3, 3);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("get", 3));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    value_dict_set(&req, "key", 3, value_copy(args[2]));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(req);
+    return result;
+}
+
+static Value mp_manager_set(int line, Value *args, int argc) {
+    const char *name = "manager_set";
+    mp_need_count(line, name, argc, 4, 4);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("set", 3));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    value_dict_set(&req, "key", 3, value_copy(args[2]));
+    value_dict_set(&req, "value", 5, value_copy(args[3]));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(result);
+    value_free(req);
+    return value_bool(1);
+}
+
+static Value mp_manager_has(int line, Value *args, int argc) {
+    const char *name = "manager_has";
+    mp_need_count(line, name, argc, 3, 3);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("has", 3));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    value_dict_set(&req, "key", 3, value_copy(args[2]));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(req);
+    int t = result.type == VAL_BOOL ? (int)result.ival : 0;
+    value_free(result);
+    return value_bool(t);
+}
+
+static Value mp_manager_len(int line, Value *args, int argc) {
+    const char *name = "manager_len";
+    mp_need_count(line, name, argc, 2, 2);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("len", 3));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(req);
+    if (result.type != VAL_NUMBER) {
+        value_free(result);
+        return value_number(0);
+    }
+    return result;
+}
+
+static Value mp_manager_keys(int line, Value *args, int argc) {
+    const char *name = "manager_keys";
+    mp_need_count(line, name, argc, 2, 2);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("keys", 4));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(req);
+    return result;
+}
+
+static Value mp_manager_push(int line, Value *args, int argc) {
+    const char *name = "manager_push";
+    mp_need_count(line, name, argc, 3, 3);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("push", 4));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    value_dict_set(&req, "value", 5, value_copy(args[2]));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(result);
+    value_free(req);
+    return value_bool(1);
+}
+
+static Value mp_manager_del(int line, Value *args, int argc) {
+    const char *name = "manager_del";
+    mp_need_count(line, name, argc, 3, 3);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    Value req = value_collection(VAL_DICT);
+    value_dict_set(&req, "op", 2, value_string("del", 3));
+    value_dict_set(&req, "id", 2, value_number(args[1].ival));
+    value_dict_set(&req, "key", 3, value_copy(args[2]));
+    Value result = mp_mgr_rpc(line, name, m, &req);
+    value_free(result);
+    value_free(req);
+    return value_bool(1);
+}
+
+static Value mp_manager_qget(int line, Value *args, int argc) {
+    const char *name = "manager_qget";
+    mp_need_count(line, name, argc, 2, 3);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    if (args[1].type != VAL_NUMBER)
+        mp_report(line, name, "requires object id to be a number");
+    int64_t timeout = -1;
+    if (argc == 3 && args[2].type != VAL_NIL) {
+        if (args[2].type != VAL_NUMBER)
+            mp_report(line, name, "requires timeout to be a number");
+        timeout = args[2].ival;
+    }
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        Value req = value_collection(VAL_DICT);
+        value_dict_set(&req, "op", 2, value_string("qpop", 4));
+        value_dict_set(&req, "id", 2, value_number(args[1].ival));
+        Value result = mp_mgr_rpc(line, name, m, &req);
+        value_free(req);
+        if (result.type == VAL_ARRAY && value_collection_length(result) > 0) {
+            Value *slot = value_collection_at(result, 0);
+            Value out = slot ? value_copy(*slot) : value_nil();
+            value_free(result);
+            return out;
+        }
+        value_free(result);
+        if (timeout == 0) {
+            mp_report(line, name, "queue is empty");
+        }
+        if (timeout > 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t elapsed = (now.tv_sec - start.tv_sec) * 1000 +
+                              (now.tv_nsec - start.tv_nsec) / 1000000;
+            if (elapsed >= timeout)
+                mp_report(line, name, "queue get timed out");
+        }
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+    }
+}
+
+static void mp_mgr_send_shutdown_nolock(MpManager *m) {
+    if (!m || m->closed || m->req_fd < 0) return;
+    Value text = value_string("{\"op\":\"shutdown\"}", 18);
+    mp_write_frame(m->req_fd, text);
+    value_free(text);
+}
+
+static void mp_mgr_release_struct(MpManager *m, int do_wait) {
+    if (!m) return;
+    if (do_wait && m->owner == getpid() && m->server_pid > 0) {
+        int status = 0;
+        while (waitpid(m->server_pid, &status, 0) < 0 && errno == EINTR) { }
+    }
+    if (m->req_fd >= 0) { close(m->req_fd); m->req_fd = -1; }
+    if (m->resp_fd >= 0) { close(m->resp_fd); m->resp_fd = -1; }
+    if (m->shared) {
+        munmap(m->shared, m->shared_size);
+        m->shared = NULL;
+    }
+    m->closed = 1;
+}
+
+static Value mp_manager_close(int line, Value *args, int argc) {
+    const char *name = "manager_close";
+    mp_need_count(line, name, argc, 1, 1);
+    MpManager *m = mp_mgr_at(line, name, args[0]);
+    int owner = m->owner == getpid();
+    if (owner) {
+        while (sem_wait(&m->shared->lock) != 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        mp_mgr_send_shutdown_nolock(m);
+        sem_post(&m->shared->lock);
+    }
+    mp_mgr_release_struct(m, owner);
+    return value_bool(1);
+}
+
+static void mp_manager_shutdown_impl(void) {
+    if (!g_managers) return;
+    for (int i = 0; i < g_manager_count; i++) {
+        MpManager *m = g_managers[i];
+        if (!m) continue;
+        if (!m->closed && m->owner == getpid() && m->req_fd >= 0 &&
+            m->shared) {
+            while (sem_wait(&m->shared->lock) != 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            mp_mgr_send_shutdown_nolock(m);
+            sem_post(&m->shared->lock);
+        }
+        mp_mgr_release_struct(m, m->owner == getpid());
+        free(m);
+    }
+    free(g_managers);
+    g_managers = NULL;
+    g_manager_count = 0;
+    g_manager_cap = 0;
+}
+
+/* ------------------------------------- Fase 7: spawn/forkserver worker */
+
+static void mp_close_extra_fds(int keep) {
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) {
+        long max = sysconf(_SC_OPEN_MAX);
+        if (max < 1024) max = 1024;
+        for (int i = 3; i < max; i++)
+            if (i != keep) close(i);
+        return;
+    }
+    int dfd = dirfd(d);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        char *end = NULL;
+        long v = strtol(de->d_name, &end, 10);
+        if (!end || *end != '\0' || v < 3) continue;
+        if ((int)v == keep || (int)v == dfd) continue;
+        close((int)v);
+    }
+    closedir(d);
+}
+
+static void mp_process_start_spawn(int line, const char *name, MpProc *p) {
+    if (!p->target.fn || !p->target.fn->name || p->target.fn->name_len <= 0)
+        mp_report(line, name,
+                  "start method '%s' requires a top-level named function target",
+                  mp_method_name(p->method));
+    const char *file = module_main_path();
+    if (!file)
+        mp_report(line, name,
+                  "start method '%s' requires a script file (not -e/REPL)",
+                  mp_method_name(p->method));
+
+    Value checked = mp_marshal(line, name, p->args);
+    value_free(checked);
+
+    Value job = value_collection(VAL_DICT);
+    value_dict_set(&job, "file", 4, value_string(file, (int)strlen(file)));
+    value_dict_set(&job, "func", 4,
+                   value_string(p->target.fn->name, p->target.fn->name_len));
+    value_dict_set(&job, "args", 4, value_copy(p->args));
+    Value jargs[1] = { job };
+    Value text = json_call(line, "stringify", 9, jargs, 1);
+    value_free(job);
+    if (text.type != VAL_STRING || !text.sval) {
+        value_free(text);
+        mp_report(line, name, "cannot serialize spawn job");
+    }
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        int saved = errno;
+        value_free(text);
+        mp_report(line, name, "socketpair failed: %s", strerror(saved));
+    }
+    (void)fcntl(sv[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(sv[1], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (rc == 0) rc = posix_spawn_file_actions_adddup2(&actions, sv[1], 3);
+    if (rc == 0 && sv[0] != 3)
+        rc = posix_spawn_file_actions_addclose(&actions, sv[0]);
+    if (rc == 0 && sv[1] != 3)
+        rc = posix_spawn_file_actions_addclose(&actions, sv[1]);
+    char exe[PATH_MAX];
+    ssize_t k = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (k > 0) exe[k] = '\0';
+    else snprintf(exe, sizeof exe, "/proc/self/exe");
+    pid_t pid = -1;
+    if (rc == 0) {
+        char *const argv[] = { exe, (char *)"--mp-worker", (char *)"3", NULL };
+        rc = posix_spawn(&pid, exe, &actions, NULL, argv, environ);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) {
+        close(sv[0]);
+        close(sv[1]);
+        value_free(text);
+        mp_report(line, name, "spawn failed: %s", strerror(rc));
+    }
+    close(sv[1]);
+
+    sigset_t oldmask;
+    int blocked = mp_sigpipe_block(&oldmask);
+    mp_write_frame(sv[0], text);
+    mp_sigpipe_unblock(&oldmask, blocked);
+    value_free(text);
+
+    int flags = fcntl(sv[0], F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(sv[0], F_SETFL, flags | O_NONBLOCK);
+    p->pid = pid;
+    p->result_fd = sv[0];
+    p->started = 1;
+    p->state = MP_RUNNING;
+    p->line = line;
+    mp_proc_clear_payload(p);
+}
+
+int mp_worker_run(const char *argv0, int fd) {
+    signal(SIGPIPE, SIG_IGN);
+    mp_close_extra_fds(fd);
+
+    char *payload = NULL;
+    uint32_t plen = 0;
+    if (mp_read_frame_block(fd, &payload, &plen) <= 0) {
+        Value resp = value_collection(VAL_DICT);
+        mp_mgr_server_error(&resp, "worker failed to read job");
+        Value sargs[1] = { resp };
+        Value text = json_call(1, "stringify", 9, sargs, 1);
+        mp_write_frame(fd, text);
+        fflush(NULL);
+        return 1;
+    }
+
+    jmp_buf jb;
+    cp_try_push(&jb);
+    if (setjmp(jb) == 0) {
+        cp_error_source_set("<mp-worker>", NULL);
+        Value jtext = value_string(payload, (int)plen);
+        free(payload);
+        Value jargs[1] = { jtext };
+        Value job = json_call(1, "parse", 5, jargs, 1);
+        value_free(jtext);
+        Value *filev = value_dict_get(job, "file", 4);
+        Value *funcv = value_dict_get(job, "func", 4);
+        Value *argsv = value_dict_get(job, "args", 4);
+        if (!filev || filev->type != VAL_STRING || !filev->sval ||
+            !funcv || funcv->type != VAL_STRING || !funcv->sval ||
+            !argsv || argsv->type != VAL_ARRAY) {
+            cp_report("Error: invalid spawn job\n");
+            cp_abort();
+        }
+        module_init(argv0, filev->sval);
+        Env *menv = module_env_for_file(filev->sval);
+        if (!menv) {
+            cp_report("Error: spawn worker cannot load '%s'\n", filev->sval);
+            cp_abort();
+        }
+        Value *fnv = env_get_local(menv, funcv->sval, funcv->slen);
+        if (!fnv || fnv->type != VAL_FUNC || !fnv->fn) {
+            cp_report("Error: spawn target function '%s' not found in file\n",
+                      funcv->sval);
+            cp_abort();
+        }
+        int nargs = value_collection_length(*argsv);
+        Value *argv = NULL;
+        if (nargs > 0) {
+            argv = calloc((size_t)nargs, sizeof *argv);
+            if (!argv) {
+                cp_report("Error: spawn worker out of memory\n");
+                cp_abort();
+            }
+            for (int i = 0; i < nargs; i++) {
+                Value *slot = value_collection_at(*argsv, i);
+                if (slot) argv[i] = *slot;
+            }
+        }
+        Value result = eval_call_value(*fnv, argv, nargs, 1);
+        free(argv);
+        value_free(job);
+
+        Value resp = value_collection(VAL_DICT);
+        value_dict_set(&resp, "ok", 2, value_bool(1));
+        value_dict_set(&resp, "result", 6, result);
+        Value sargs[1] = { resp };
+        Value text = json_call(1, "stringify", 9, sargs, 1);
+        mp_write_frame(fd, text);
+        value_free(text);
+        value_free(resp);
+        cp_try_pop();
+        fflush(NULL);
+        close(fd);
+        _exit(0);
+    }
+
+    if (cp_exit_pending()) cp_abort();
+    char msg[1024];
+    snprintf(msg, sizeof msg, "%s", cp_last_error());
+    Value resp = value_collection(VAL_DICT);
+    mp_mgr_server_error(&resp, msg);
+    Value sargs[1] = { resp };
+    Value text = json_call(1, "stringify", 9, sargs, 1);
+    mp_write_frame(fd, text);
+    value_free(text);
+    value_free(resp);
+    fflush(NULL);
+    close(fd);
+    _exit(1);
+}
+
 /* ------------------------------------------- start_method / get_context */
 
 static const char *mp_validate_start_method(int line, const char *name, Value v) {
-    if (v.type != VAL_STRING || !v.sval)
-        mp_report(line, name, "requires name to be a string, got %s",
-                  mp_type_name(v));
-    if (strcmp(v.sval, "fork") == 0) return "fork";
-    if (strcmp(v.sval, "spawn") == 0 || strcmp(v.sval, "forkserver") == 0)
-        mp_report(line, name,
-                  "start method '%s' is not implemented; only 'fork' is supported",
-                  v.sval);
-    mp_report(line, name, "unknown start method '%s'", v.sval);
-    return "fork";
+    int method = mp_method_from_value(line, name, v);
+    return mp_method_name(method);
 }
 
 static Value mp_start_method(int line, Value *args, int argc) {
     const char *name = "start_method";
     mp_need_count(line, name, argc, 0, 1);
-    if (argc == 1) (void)mp_validate_start_method(line, name, args[0]);
-    return value_string("fork", 4);
+    const char *method = argc == 1
+        ? mp_validate_start_method(line, name, args[0])
+        : mp_method_name(g_start_method);
+    return value_string(method, (int)strlen(method));
+}
+
+static Value mp_set_start_method(int line, Value *args, int argc) {
+    const char *name = "set_start_method";
+    mp_need_count(line, name, argc, 1, 2);
+    int method = mp_method_from_value(line, name, args[0]);
+    int force = 0;
+    if (argc == 2) {
+        if (args[1].type != VAL_BOOL)
+            mp_report(line, name, "requires force to be a boolean, got %s",
+                      mp_type_name(args[1]));
+        force = args[1].ival != 0;
+    }
+    if (g_start_method_set && !force && method != g_start_method)
+        mp_report(line, name,
+                  "context has already been set to '%s' (use force=true to replace)",
+                  mp_method_name(g_start_method));
+    g_start_method = method;
+    g_start_method_set = 1;
+    return value_string(mp_method_name(method),
+                        (int)strlen(mp_method_name(method)));
 }
 
 static Value mp_get_context(int line, Value *args, int argc) {
     const char *name = "get_context";
     mp_need_count(line, name, argc, 0, 1);
-    if (argc == 1) (void)mp_validate_start_method(line, name, args[0]);
-    return value_string("fork", 4);
+    const char *method = argc == 1
+        ? mp_validate_start_method(line, name, args[0])
+        : mp_method_name(g_start_method);
+    return value_string(method, (int)strlen(method));
 }
 
 static Value mp_cpu_count(int line, Value *args, int argc) {
@@ -2582,8 +3971,46 @@ Value mp_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         return mp_mbarrier_wait(line, args, argc);
     if (fn_is(fn, fnlen, "mbarrier_close"))
         return mp_mbarrier_close(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_new"))
+        return mp_manager_new(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_create"))
+        return mp_manager_create(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_get"))
+        return mp_manager_get(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_set"))
+        return mp_manager_set(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_has"))
+        return mp_manager_has(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_len"))
+        return mp_manager_len(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_keys"))
+        return mp_manager_keys(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_push"))
+        return mp_manager_push(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_del"))
+        return mp_manager_del(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_qget"))
+        return mp_manager_qget(line, args, argc);
+    if (fn_is(fn, fnlen, "manager_close"))
+        return mp_manager_close(line, args, argc);
+    if (fn_is(fn, fnlen, "shm_new"))
+        return mp_shm_new(line, args, argc);
+    if (fn_is(fn, fnlen, "shm_size"))
+        return mp_shm_size(line, args, argc);
+    if (fn_is(fn, fnlen, "shm_read"))
+        return mp_shm_read(line, args, argc);
+    if (fn_is(fn, fnlen, "shm_write"))
+        return mp_shm_write(line, args, argc);
+    if (fn_is(fn, fnlen, "shm_close"))
+        return mp_shm_close(line, args, argc);
+    if (fn_is(fn, fnlen, "array_new"))
+        return mp_array_new(line, args, argc);
+    if (fn_is(fn, fnlen, "value_new"))
+        return mp_value_new(line, args, argc);
     if (fn_is(fn, fnlen, "start_method"))
         return mp_start_method(line, args, argc);
+    if (fn_is(fn, fnlen, "set_start_method"))
+        return mp_set_start_method(line, args, argc);
     if (fn_is(fn, fnlen, "get_context"))
         return mp_get_context(line, args, argc);
     if (fn_is(fn, fnlen, "cpu_count"))

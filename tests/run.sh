@@ -4074,9 +4074,23 @@ p.close()
 print(sm, sm_native, chosen, ctx_native)
 print(ctx.start_method(), acq, lk, got, yes, idx)
 print(joined, code)' 2>&1)"
-expect_err "start_method: spawn belum didukung" "not implemented" 1 \
+expect_eq "set_start_method/get_context: spawn + forkserver" \
+    "spawn spawn spawn
+forkserver forkserver" \
+    "$("$CPLUS" -e 'import "multiprocessing"
+multiprocessing.set_start_method("spawn", true)
+let a = multiprocessing.start_method()
+let ca = multiprocessing.get_context("spawn")
+let cg = multiprocessing.get_context().start_method()
+multiprocessing.set_start_method("forkserver", true)
+let b = multiprocessing.start_method()
+let cb = multiprocessing.get_context("forkserver")
+print(a, ca.start_method(), cg)
+print(b, cb.start_method())' 2>&1)"
+expect_err "set_start_method: konteks sudah diset" "already been set" 1 \
     "$CPLUS" -e 'import "multiprocessing"
-multiprocessing.start_method("spawn")'
+multiprocessing.set_start_method("fork", true)
+multiprocessing.set_start_method("spawn")'
 expect_err "get_context: nama tidak dikenal" "unknown start method" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.get_context("ngawur")'
@@ -4285,6 +4299,171 @@ expect_err "with: field protokol harus fungsi" \
     "$CPLUS" -e 'with {"__enter__": 1, "__exit__": fn(e) { return nil }} as x { print(x) }'
 expect_err "with: wajib punya block" "with requires a '{ ... }' block" 1 \
     "$CPLUS" -e 'with 1'
+
+
+echo "== multiprocessing Fase 7 (spawn/forkserver, Manager, Array, Value, shared_memory)"
+f7dir=$(mktemp -d)
+cat > "$f7dir/spawn.cp" <<EOF
+import "multiprocessing"
+import "fs"
+fn kerja(x, path) {
+  fs.write(path, str(x * 2))
+  return nil
+}
+if __name__ == "__main__" {
+  multiprocessing.set_start_method("spawn", true)
+  let f = "$f7dir/spawn_out.txt"
+  let p = multiprocessing.Process(kerja, [21, f])
+  p.start()
+  let ok = p.join(5000)
+  print("main", ok, p.exitcode, p.error(), fs.read(f))
+  p.close()
+}
+EOF
+expect_eq "Fase 7 spawn: guard __name__, target top-level, hasil benar" \
+    "main true 0 nil 42" "$("$CPLUS" "$f7dir/spawn.cp" 2>&1)"
+
+cat > "$f7dir/spawn_ctx.cp" <<EOF
+import "multiprocessing"
+import "fs"
+fn kerja(x, path) {
+  fs.write(path, str(x + 1))
+  return nil
+}
+if __name__ == "__main__" {
+  let ctx = multiprocessing.get_context("spawn")
+  let f = "$f7dir/spawn_ctx_out.txt"
+  let p = ctx.Process(kerja, [41, f])
+  p.start()
+  let ok = p.join(5000)
+  print("ctx", ok, p.exitcode, fs.read(f))
+  p.close()
+}
+EOF
+expect_eq "Fase 7 get_context(spawn).Process" \
+    "ctx true 0 42" "$("$CPLUS" "$f7dir/spawn_ctx.cp" 2>&1)"
+
+cat > "$f7dir/forkserver.cp" <<EOF
+import "multiprocessing"
+import "fs"
+fn cek(path) {
+  let fds = fs.list("/proc/self/fd")
+  fs.write(path, str(len(fds)))
+  return nil
+}
+if __name__ == "__main__" {
+  let q = multiprocessing.Queue()
+  let pair = multiprocessing.pipe()
+  multiprocessing.set_start_method("forkserver", true)
+  let f = "$f7dir/fds.txt"
+  let p = multiprocessing.Process(cek, [f])
+  p.start()
+  let ok = p.join(5000)
+  let child_n = int(fs.read(f))
+  let parent_n = len(fs.list("/proc/self/fd"))
+  print(ok, p.exitcode, child_n <= 6, parent_n > child_n)
+  p.close()
+  q.close()
+  pair[0].close()
+  pair[1].close()
+}
+EOF
+expect_eq "Fase 7 forkserver: child bersih dari fd/socket parent" \
+    "true 0 true true" "$("$CPLUS" "$f7dir/forkserver.cp" 2>&1)"
+
+cat > "$f7dir/manager.cp" <<'EOF'
+import "multiprocessing"
+fn writer(d, i) {
+  d["k" + str(i)] = i * 10
+}
+if __name__ == "__main__" {
+  with multiprocessing.Manager() as m {
+    let d = m.dict()
+    let ns = m.Namespace()
+    ns.a = 5
+    let l = m.list()
+    push(l, 7)
+    push(l, 8)
+    let q = m.Queue()
+    q.put("hi")
+    let p1 = multiprocessing.Process(writer, [d, 1])
+    let p2 = multiprocessing.Process(writer, [d, 2])
+    p1.start()
+    p2.start()
+    p1.join(5000)
+    p2.join(5000)
+    print("res", d["k1"], d["k2"], len(d), ns.a, len(l), l[0], q.get(1000))
+    p1.close()
+    p2.close()
+  }
+}
+EOF
+expect_eq "Fase 7 Manager: 2 proses menulis dict bersama + Namespace/list/Queue" \
+    "res 10 20 2 5 2 7 hi" "$("$CPLUS" "$f7dir/manager.cp" 2>&1)"
+
+cat > "$f7dir/array.cp" <<'EOF'
+import "multiprocessing"
+let a = multiprocessing.Array("i", 10)
+fn worker() {
+  let lk = a.get_lock()
+  let i = 0
+  while i < 200 {
+    lk.acquire()
+    a[0] = a[0] + 1
+    lk.release()
+    i = i + 1
+  }
+  lk.close()
+}
+if __name__ == "__main__" {
+  let p1 = multiprocessing.Process(worker, [])
+  let p2 = multiprocessing.Process(worker, [])
+  p1.start()
+  p2.start()
+  p1.join(10000)
+  p2.join(10000)
+  print("arr", a[0])
+  p1.close()
+  p2.close()
+  a.close()
+}
+EOF
+expect_eq "Fase 7 Array(\"i\",10): 2 proses increment, hasil akhir benar" \
+    "arr 400" "$("$CPLUS" "$f7dir/array.cp" 2>&1)"
+
+expect_eq "Fase 7 Value/Array: type code numerik, index, atribut value" \
+    "42 43 3 1.5 1.5" \
+    "$("$CPLUS" -e 'import "multiprocessing"
+let a = multiprocessing.Array("i", 3)
+a[0] = 42
+a[1] = 43
+a[2] = a[0] + 1
+let v = multiprocessing.Value("d", 1.5)
+print(a[0], a[1], len(a), v.value, v[0])
+a.close()
+v.close()' 2>&1)"
+
+expect_eq "Fase 7 shared_memory: with, size, read/write" \
+    "64 abc" \
+    "$("$CPLUS" -e 'import "multiprocessing"
+with multiprocessing.shared_memory(64) as shm {
+  shm.write(0, "abc")
+  print(shm.size, shm.read(0, 3))
+}' 2>&1)"
+
+expect_err "Fase 7 Array: type code invalid" "requires type code" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Array("x", 5)'
+expect_err "Fase 7 Value: type code invalid" "requires type code" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Value("z")'
+expect_err "Fase 7 shared_memory: ukuran negatif" "non-negative" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.shared_memory(-1)'
+expect_err "Fase 7 Manager: kind tidak dikenal" "requires kind" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.manager_create(0, "bogus")'
+rm -rf "$f7dir"
 
 echo
 echo "$pass lulus, $fail gagal"

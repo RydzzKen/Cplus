@@ -178,3 +178,32 @@ try { _mp_with_pool.map(fn(x) { return x }, [1]) } catch e { _mp_with_closed = t
 if not _mp_with_closed { error("with tidak menutup pool") }
 _mp_with_pool.close()
 _mp_with_pool.join()
+
+# Fase 7: Manager proxy, Array/Value, shared_memory harus bersih (LSAN).
+with multiprocessing.Manager() as m7 {
+  let d7 = m7.dict()
+  d7["a"] = 1
+  if d7["a"] != 1 { error("manager dict salah") }
+  let ns7 = m7.Namespace()
+  ns7.x = 2
+  if ns7.x != 2 { error("manager namespace salah") }
+  let l7 = m7.list()
+  push(l7, 3)
+  push(l7, 4)
+  if len(l7) != 2 or l7[1] != 4 { error("manager list salah") }
+  let q7 = m7.Queue()
+  q7.put("ok")
+  if q7.get(1000) != "ok" { error("manager queue salah") }
+}
+with multiprocessing.shared_memory(64) as shm7 {
+  shm7.write(0, "abc")
+  if shm7.size != 64 or shm7.read(0, 3) != "abc" { error("shm salah") }
+}
+let a7 = multiprocessing.Array("i", 3)
+a7[0] = 9
+if a7[0] != 9 or len(a7) != 3 { error("array salah") }
+a7.close()
+let v7 = multiprocessing.Value("d", 1.5)
+v7.value = 2.5
+if v7[0] != 2.5 { error("value salah") }
+v7.close()

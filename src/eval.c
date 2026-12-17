@@ -835,6 +835,19 @@ static Value builtin_type(Node *call, Env *env) {
 static Value builtin_len(Node *call, Env *env) {
     need_args(call, "len", 1);
     Value v = eval_expr(call->args[0], env);
+    int64_t native_len = 0;
+    if (mp_native_len(v, &native_len)) {
+        value_free(v);
+        return value_number(native_len);
+    }
+    if (v.type == VAL_DICT) {
+        Value *hook = value_dict_get(v, "__len__", 7);
+        if (hook && hook->type == VAL_FUNC) {
+            Value res = eval_call_value(*hook, NULL, 0, call->line);
+            value_free(v);
+            return res;
+        }
+    }
     if (v.type != VAL_STRING && v.type != VAL_ARRAY && v.type != VAL_DICT) {
         const char *got = value_type_name(v);
         value_free(v);
@@ -944,6 +957,18 @@ static Value builtin_substr(Node *call, Env *env) {
 static Value builtin_push(Node *call, Env *env) {
     need_args(call, "push", 2);
     Value arr = eval_expr(call->args[0], env);
+    if (arr.type == VAL_DICT) {
+        Value *hook = value_dict_get(arr, "__push__", 8);
+        if (hook && hook->type == VAL_FUNC) {
+            Value v = eval_expr(call->args[1], env);
+            Value args[1] = { v };
+            Value res = eval_call_value(*hook, args, 1, call->line);
+            value_free(res);
+            value_free(v);
+            value_free(arr);
+            return value_nil();
+        }
+    }
     if (arr.type != VAL_ARRAY) {
         const char *got = value_type_name(arr);
         value_free(arr);
@@ -952,7 +977,7 @@ static Value builtin_push(Node *call, Env *env) {
         cp_abort();
     }
     Value v = eval_expr(call->args[1], env);
-    value_array_push(&arr, v);   /* kepemilikan v pindah ke array */
+    value_array_push(&arr, v);   /* kepemilikan v dipindah ke array */
     value_free(arr);
     return value_nil();
 }
@@ -1035,10 +1060,27 @@ static Value builtin_spawn(Node *call, Env *env) {
 
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
 static Value member_of(Node *n, Value o) {
+    {
+        Value out = value_nil();
+        int found = 0;
+        if (mp_native_member_get(o, n->name, n->name_len, &out, &found)) {
+            if (found) return out;
+            value_free(out);
+        }
+    }
     if (o.type == VAL_DICT) {
         Value *v = value_dict_get(o, n->name, n->name_len);
-        if (!v) return value_nil();
-        return value_copy(*v);
+        if (v) return value_copy(*v);
+        /* Fase 7: proxy Manager memakai closure __getattr__ untuk ns.x. */
+        Value *hook = value_dict_get(o, "__getattr__", 11);
+        if (hook && hook->type == VAL_FUNC) {
+            Value key = value_string(n->name, n->name_len);
+            Value args[1] = { key };
+            Value res = eval_call_value(*hook, args, 1, n->line);
+            value_free(key);
+            return res;
+        }
+        return value_nil();
     }
     if (o.type != VAL_MODULE) {
         cp_report("Error line %d: '.%.*s' can only be used on a module\n",
@@ -1058,14 +1100,30 @@ static Value index_of(Node *n, Env *env) {
     Value obj = eval_expr(n->left, env);
     Value key = eval_expr(n->right, env);
     Value out = value_nil();
+    if (mp_native_index_get(obj, key, &out)) {
+        value_free(obj); value_free(key);
+        return out;
+    }
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
         int64_t i = key.ival;
         Value *v = (i >= 0 && i <= INT_MAX)
             ? value_collection_at(obj, (int)i) : NULL;
         if (i >= 0 && v) out = value_copy(*v);
-    } else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
-        Value *v = value_dict_get(obj, key.sval, key.slen);
-        if (v) out = value_copy(*v);
+    } else if (obj.type == VAL_DICT) {
+        Value *hook = value_dict_get(obj, "__getindex__", 12);
+        if (hook && hook->type == VAL_FUNC) {
+            Value args[1] = { key };
+            out = eval_call_value(*hook, args, 1, n->line);
+        } else if (key.type == VAL_STRING) {
+            Value *v = value_dict_get(obj, key.sval, key.slen);
+            if (v) out = value_copy(*v);
+        } else {
+            const char *ot = value_type_name(obj), *kt = value_type_name(key);
+            value_free(obj); value_free(key);
+            cp_report("Error line %d: index requires array[number] or dictionary[string], got %s[%s]\n",
+                      n->line, ot, kt);
+            cp_abort();
+        }
     } else {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(obj); value_free(key);
@@ -1085,11 +1143,34 @@ static int assign_index(Node *n, Env *env) {
         key = value_string(n->left->name, n->left->name_len);
     }
     Value rhs = eval_expr(n->value, env);
+    if (mp_native_index_set(obj, key, rhs)) {
+        value_free(rhs);
+        value_free(key);
+        value_free(obj);
+        return SIG_NONE;
+    }
     int ok = 0;
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER)
         ok = key.ival >= 0 && key.ival <= INT_MAX &&
              value_array_set(obj, (int)key.ival, rhs);
-    else if (obj.type == VAL_DICT && key.type == VAL_STRING) {
+    else if (obj.type == VAL_DICT) {
+        Value *hook = value_dict_get(obj, "__setindex__", 12);
+        if (hook && hook->type == VAL_FUNC) {
+            Value args[2] = { key, rhs };
+            Value res = eval_call_value(*hook, args, 2, n->line);
+            value_free(res);
+            value_free(rhs);
+            value_free(key);
+            value_free(obj);
+            return SIG_NONE;
+        }
+        if (key.type != VAL_STRING) {
+            const char *ot = value_type_name(obj), *kt = value_type_name(key);
+            value_free(rhs); value_free(key); value_free(obj);
+            cp_report("Error line %d: assignment requires array[number] or dictionary[string], "
+                      "got %s[%s]\n", n->line, ot, kt);
+            cp_abort();
+        }
         value_dict_set(&obj, key.sval, key.slen, rhs);
         ok = 1;
     } else {
@@ -1117,6 +1198,21 @@ static int assign_member(Node *n, Env *env) {
     cp_cleanup_push(cleanup_value_free, &obj);
     Value rhs = eval_expr(n->value, env);
     cp_cleanup_push(cleanup_value_free, &rhs);
+
+    {
+        int found = 0;
+        if (mp_native_member_set(obj, m->name, m->name_len, rhs, &found)) {
+            value_free(rhs);
+            cp_cleanup_pop(1);   /* rhs */
+            cp_cleanup_pop(1);   /* obj */
+            return SIG_NONE;
+        }
+        if (found) {
+            cp_report("Error line %d: cannot assign '.%.*s' on this native object\n",
+                      n->line, m->name_len, m->name);
+            cp_abort();
+        }
+    }
 
     if (obj.type == VAL_DICT) {
         Value *hook = value_dict_get(obj, "__setattr__", 11);
@@ -1188,6 +1284,47 @@ static int assign_compound(Node *n, Env *env) {
     if (n->left->type == NODE_INDEX) key = eval_expr(n->left->right, env);
     else key = value_string(n->left->name, n->left->name_len);
 
+    if (mp_native_is_indexable(obj)) {
+        Value cur = value_nil();
+        if (!mp_native_index_get(obj, key, &cur))
+            cur = value_nil();
+        Value rhs = eval_expr(n->value, env);
+        Value out = binary_values(n, cur, rhs);
+        value_free(cur);
+        value_free(rhs);
+        if (!mp_native_index_set(obj, key, out)) {
+            value_free(out);
+            value_free(key);
+            value_free(obj);
+            cp_report("Error line %d: native index is out of range\n", n->line);
+            cp_abort();
+        }
+        value_free(out);
+        value_free(key);
+        value_free(obj);
+        return SIG_NONE;
+    }
+
+    if (obj.type == VAL_DICT) {
+        Value *gethook = value_dict_get(obj, "__getindex__", 12);
+        Value *sethook = value_dict_get(obj, "__setindex__", 12);
+        if (gethook && gethook->type == VAL_FUNC &&
+            sethook && sethook->type == VAL_FUNC) {
+            Value gargs[1] = { key };
+            Value cur = eval_call_value(*gethook, gargs, 1, n->line);
+            Value rhs = eval_expr(n->value, env);
+            Value out = binary_values(n, cur, rhs);
+            value_free(cur);
+            value_free(rhs);
+            Value sargs[2] = { key, out };
+            Value res = eval_call_value(*sethook, sargs, 2, n->line);
+            value_free(res);
+            value_free(out);
+            value_free(key);
+            value_free(obj);
+            return SIG_NONE;
+        }
+    }
     int is_array = obj.type == VAL_ARRAY && key.type == VAL_NUMBER;
     int is_dict = obj.type == VAL_DICT && key.type == VAL_STRING;
     if (!is_array && !is_dict) {
@@ -1329,7 +1466,33 @@ static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
         Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
-        if (o.type == VAL_MODULE && o.env->native && strcmp(o.env->native, "response") != 0) {
+        if (o.type == VAL_MODULE && o.env->native &&
+            strcmp(o.env->native, "response") != 0) {
+            /* Fase 7: objek native ber-instance (mp_array/mp_value/mp_lock)
+             * menerima receiver; modul native biasa tetap lewat call_native. */
+            if (strncmp(o.env->native, "mp_", 3) == 0) {
+                if (call_has_kwargs(n)) {
+                    err_node_pos(n->left);
+                    cp_report("Error line %d: native object method does not accept keyword arguments\n",
+                              n->line);
+                    cp_abort();
+                }
+                int argc = n->arg_count;
+                Value *args = calloc((size_t)(argc ? argc : 1), sizeof(Value));
+                if (!args) {
+                    value_free(o);
+                    cp_report("Error line %d: out of memory preparing native call\n", n->line);
+                    cp_abort();
+                }
+                ValueArgsCleanup cleanup = { .values = args, .count = argc };
+                cp_cleanup_push(cleanup_value_args, &cleanup);
+                for (int i = 0; i < argc; i++) args[i] = eval_expr(n->args[i], env);
+                Value r = mp_native_object_call(n->line, o, n->left->name,
+                                                n->left->name_len, args, argc);
+                cp_cleanup_pop(1);
+                value_free(o);
+                return r;
+            }
             Value r = call_native(n, env, o.env->native);
             value_free(o);
             return r;
@@ -1908,6 +2071,10 @@ static void exec_top(Node *stmt, Env *env, int echo) {
  * lengkap; sumber semu seperti "<repl>" dibiarkan apa adanya. Modul punya
  * env sendiri, jadi nilai ini mengikuti file tempat kode ditulis. */
 static void bind_file_constant(Env *env) {
+    /* Fase 7: __name__ = "__main__" untuk skrip langsung/-e/REPL; modul
+     * mengisi __name__ sendiri sebelum eval_program. */
+    if (!env_get_local(env, "__name__", 8))
+        env_define(env, "__name__", 8, value_string("__main__", 8));
     if (env_get_local(env, "__FILE__", 8)) return;
     CPErrorSource source;
     cp_error_source_get(&source);

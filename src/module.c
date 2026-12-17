@@ -35,6 +35,7 @@ static int g_mod_count = 0, g_mod_cap = 0;
 
 /* ---------- jalur pencarian ---------- */
 static char g_script_dir[PATH_MAX] = ".";   /* folder proyek (script utama) */
+static char g_main_path[PATH_MAX] = "";     /* file skrip utama (realpath), kosong untuk -e/REPL */
 static char g_user_modules[PATH_MAX] = "";
 /* Library standar dicari berurutan di:
  *   1. $CPLUS_HOME/lib                (override manual)
@@ -86,8 +87,11 @@ void module_init(const char *argv0, const char *script_path) {
         char d[PATH_MAX];
         dir_of(script_path, d, sizeof(d));
         if (!realpath(d, g_script_dir)) snprintf(g_script_dir, sizeof(g_script_dir), "%s", d);
+        if (!realpath(script_path, g_main_path))
+            snprintf(g_main_path, sizeof(g_main_path), "%s", script_path);
     } else {
         snprintf(g_script_dir, sizeof(g_script_dir), ".");
+        g_main_path[0] = '\0';
     }
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_script_dir);
 }
@@ -168,6 +172,68 @@ static void module_checkpoint_resume(void *unused) {
     cp_co_checkpoint_resume();
 }
 
+/* nama modul = basename file tanpa folder & ekstensi ".cp" */
+static int module_base_name(const char *path, const char **base) {
+    const char *slash = strrchr(path, '/');
+    const char *b = slash ? slash + 1 : path;
+    int blen = (int)strlen(b);
+    if (blen > 3 && strcmp(b + blen - 3, ".cp") == 0) blen -= 3;
+    *base = b;
+    return blen;
+}
+
+/* Muat path yang sudah absolute (hasil realpath) ke cache modul. */
+static int module_load_resolved(const char *path, int line) {
+    for (int i = 0; i < g_mod_count; i++) {
+        if (strcmp(g_mods[i].path, path) == 0) {
+            if (g_mods[i].loading) {
+                cp_report("Error line %d: circular import of \"%s\"\n", line, path);
+                cp_abort();
+            }
+            return i;
+        }
+    }
+
+    char *src = read_all(path);   /* sengaja tidak di-free: AST menunjuk ke sini */
+    if (!src) {
+        cp_report("Error line %d: failed to read %s\n", line, path);
+        cp_abort();
+    }
+    if (g_mod_count >= g_mod_cap) {
+        g_mod_cap = g_mod_cap ? g_mod_cap * 2 : 8;
+        g_mods = realloc(g_mods, sizeof(Loaded) * g_mod_cap);
+    }
+    int idx = g_mod_count++;
+    snprintf(g_mods[idx].path, sizeof(g_mods[idx].path), "%s", path);
+    g_mods[idx].env = env_new(NULL);
+    g_mods[idx].loading = 1;
+
+    /* Fase 7: __name__ modul = nama file tanpa .cp; guard __main__ tidak jalan. */
+    const char *base = NULL;
+    int blen = module_base_name(path, &base);
+    env_define(g_mods[idx].env, "__name__", 8, value_string(base, blen));
+
+    CPErrorSource previous_source;
+    cp_error_source_get(&previous_source);
+    cp_error_source_set(path, src);
+    Node *prog = parse(src);
+    char saved[PATH_MAX];
+    snprintf(saved, sizeof(saved), "%s", g_cur_dir);
+    dir_of(path, g_cur_dir, sizeof(g_cur_dir));
+    /* Module cache/env are process-shared. Keep module initialization
+     * atomic with respect to coroutine checkpoints, even though ordinary
+     * script evaluation is cooperatively scheduled. */
+    cp_co_checkpoint_suspend();
+    cp_cleanup_push(module_checkpoint_resume, NULL);
+    eval_program(prog, g_mods[idx].env);
+    cp_cleanup_pop(1);
+    cp_error_source_restore(&previous_source);
+    snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
+
+    g_mods[idx].loading = 0;   /* cache modul menahan ref dari env_new */
+    return idx;
+}
+
 void module_import(Node *n, Env *into) {
     cur_dir_ensure();
     char spec[PATH_MAX];
@@ -188,56 +254,20 @@ void module_import(Node *n, Env *into) {
         cp_abort();
     }
 
-    int idx = -1;
-    for (int i = 0; i < g_mod_count; i++)
-        if (strcmp(g_mods[i].path, path) == 0) { idx = i; break; }
+    int idx = module_load_resolved(path, n->line);
 
-    if (idx >= 0) {
-        if (g_mods[idx].loading) {
-            cp_report("Error line %d: circular import of \"%s\"\n", n->line, spec);
-            cp_abort();
-        }
-    } else {
-        char *src = read_all(path);   /* sengaja tidak di-free: AST menunjuk ke sini */
-        if (!src) {
-            cp_report("Error line %d: failed to read %s\n", n->line, path);
-            cp_abort();
-        }
-        if (g_mod_count >= g_mod_cap) {
-            g_mod_cap = g_mod_cap ? g_mod_cap * 2 : 8;
-            g_mods = realloc(g_mods, sizeof(Loaded) * g_mod_cap);
-        }
-        idx = g_mod_count++;
-        snprintf(g_mods[idx].path, sizeof(g_mods[idx].path), "%s", path);
-        g_mods[idx].env = env_new(NULL);
-        g_mods[idx].loading = 1;
-
-        CPErrorSource previous_source;
-        cp_error_source_get(&previous_source);
-        cp_error_source_set(path, src);
-        Node *prog = parse(src);
-        char saved[PATH_MAX];
-        snprintf(saved, sizeof(saved), "%s", g_cur_dir);
-        dir_of(path, g_cur_dir, sizeof(g_cur_dir));
-        /* Module cache/env are process-shared. Keep module initialization
-         * atomic with respect to coroutine checkpoints, even though ordinary
-         * script evaluation is cooperatively scheduled. */
-        cp_co_checkpoint_suspend();
-        cp_cleanup_push(module_checkpoint_resume, NULL);
-        eval_program(prog, g_mods[idx].env);
-        cp_cleanup_pop(1);
-        cp_error_source_restore(&previous_source);
-        snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
-
-        g_mods[idx].loading = 0;   /* cache modul menahan ref dari env_new */
-    }
-
-    /* nama variabel = nama file tanpa folder & ".cp" */
-    const char *slash = strrchr(path, '/');
-    const char *base = slash ? slash + 1 : path;
-    int blen = (int)strlen(base);
-    if (blen > 3 && strcmp(base + blen - 3, ".cp") == 0) blen -= 3;
+    const char *base = NULL;
+    int blen = module_base_name(path, &base);
     env_define(into, base, blen, value_module(g_mods[idx].env));
+}
+
+Env *module_env_for_file(const char *path) {
+    cur_dir_ensure();
+    if (!path || !*path) return NULL;
+    char resolved[PATH_MAX];
+    if (!realpath(path, resolved)) return NULL;
+    int idx = module_load_resolved(resolved, 1);
+    return g_mods[idx].env;
 }
 
 void module_mark(ModMark *m) {
@@ -255,6 +285,11 @@ void module_reset(void) {
     /* buang modul yang gagal dimuat (loading masih 1) */
     while (g_mod_count > 0 && g_mods[g_mod_count - 1].loading) g_mod_count--;
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_script_dir);
+}
+
+/* Fase 7 (spawn): path absolut skrip utama; NULL bila tidak ada (-e/REPL). */
+const char *module_main_path(void) {
+    return g_main_path[0] ? g_main_path : NULL;
 }
 
 /* Fase 0: fork bisa terjadi saat import sedang berjalan; flag loading
