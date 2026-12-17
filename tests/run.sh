@@ -4166,6 +4166,126 @@ expect_err "member assignment: lvalue biner invalid" "invalid assignment target"
     "$CPLUS" -e 'let a = 1
 a + 1 = 2'
 
+echo "== multiprocessing Fase 5 (statement with)"
+expect_eq "with: urutan enter/exit, multi manager, alias, nested 3 level" \
+    "[enter a, enter b, body 30, exit b nil, exit a nil, enter c, enter d, enter e, nested 5, exit e nil, exit d nil, exit c nil]" \
+    "$("$CPLUS" -e 'let log = []
+fn cm(name, val) {
+  return {
+    "__enter__": fn() {
+      push(log, "enter " + name)
+      return val
+    },
+    "__exit__": fn(err) {
+      if err == nil { push(log, "exit " + name + " nil") }
+      else { push(log, "exit " + name + " err") }
+      return nil
+    }
+  }
+}
+with cm("a", 10) as x, cm("b", 20) as y {
+  push(log, "body " + str(x + y))
+}
+with cm("c", 1) {
+  with cm("d", 2) as z {
+    with cm("e", 3) as w {
+      push(log, "nested " + str(z + w))
+    }
+  }
+}
+print(log)' 2>&1)"
+expect_eq "with: error body memanggil __exit__(pesan) terbalik lalu diteruskan" \
+    "[enter a, enter b, body, exit b err, exit a err] true true" \
+    "$("$CPLUS" -e 'import "text"
+let log = []
+fn cm(name) {
+  return {
+    "__enter__": fn() { push(log, "enter " + name); return name },
+    "__exit__": fn(err) {
+      if err == nil { push(log, "exit " + name + " nil") }
+      else { push(log, "exit " + name + " err") }
+      return nil
+    }
+  }
+}
+let caught = false
+let msg_ok = false
+try {
+  with cm("a") as a, cm("b") as b {
+    push(log, "body")
+    error("with boom")
+  }
+} catch e {
+  caught = true
+  msg_ok = text.contains(e, "with boom")
+}
+print(log, caught, msg_ok)' 2>&1)"
+expect_eq "with: Pool menutup normal maupun saat error" \
+    "[2, 4, 6] true true true" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let pool = multiprocessing.Pool(2)
+let vals = nil
+with pool as p {
+  vals = p.map(fn(x) { return x * 2 }, [1, 2, 3])
+}
+let closed_after = false
+try { pool.map(fn(x) { return x }, [1]) } catch e { closed_after = text.contains(e, "closed") }
+let pool2 = multiprocessing.Pool(2)
+let caught = false
+let closed_err = false
+try {
+  with pool2 as p {
+    let _ = p.map(fn(x) { return x + 1 }, [1, 2])
+    error("pool with boom")
+  }
+} catch e { caught = text.contains(e, "pool with boom") }
+try { pool2.map(fn(x) { return x }, [1]) } catch e { closed_err = text.contains(e, "closed") }
+print(vals, closed_after, caught, closed_err)' 2>&1)"
+expect_eq "with: return/break/continue tetap menjalankan __exit__" \
+    "77 2 [r1, r2, r3, xr3:true, xr2:true, xr1:true, l0, xl0:true, l1, xl1:true]" \
+    "$("$CPLUS" -e 'let log = []
+fn cm(name) {
+  return {
+    "__enter__": fn() { push(log, name); return nil },
+    "__exit__": fn(e) { push(log, "x" + name + ":" + str(e == nil)); return 5 }
+  }
+}
+fn f() {
+  with cm("r1") as a, cm("r2") as b {
+    with cm("r3") as c { return 77 }
+  }
+  return 0
+}
+let r = f()
+let i = 0
+while i < 2 {
+  with cm("l" + str(i)) as a {
+    i = i + 1
+    if i == 1 { continue }
+    break
+  }
+}
+print(r, i, log)' 2>&1)"
+expect_eq "with: variabel/fungsi bernama with tetap kompatibel" "12 2 6" \
+    "$("$CPLUS" -e 'let out = {"v": 0}
+let with = fn(x) { out["v"] = x * 3; return x }
+with(4)
+with = {"x": 1}
+with.x = 2
+let with2 = 5
+with2 = with2 + 1
+print(out["v"], with.x, with2)' 2>&1)"
+expect_err "with: nilai non-protokol" "with protocol requires a dictionary" 1 \
+    "$CPLUS" -e 'with 42 as x { print(x) }'
+expect_err "with: field __exit__ wajib ada" "requires '__exit__'" 1 \
+    "$CPLUS" -e 'with {"__enter__": fn() { return 1 }} as x { print(x) }'
+expect_err "with: field protokol harus fungsi" \
+    "with protocol field '__enter__' must be a function" 1 \
+    "$CPLUS" -e 'with {"__enter__": 1, "__exit__": fn(e) { return nil }} as x { print(x) }'
+expect_err "with: wajib punya block" "with requires a '{ ... }' block" 1 \
+    "$CPLUS" -e 'with 1'
+
 echo
 echo "$pass lulus, $fail gagal"
 [ "$fail" -eq 0 ]

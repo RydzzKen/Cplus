@@ -97,6 +97,7 @@ static void shift_node_cols(Node *n, int delta) {
     shift_node_cols(n->else_branch, delta);
     shift_node_cols(n->finally_branch, delta);
     for (int i = 0; i < n->arg_count; i++) shift_node_cols(n->args[i], delta);
+    for (int i = 0; i < n->manager_count; i++) shift_node_cols(n->managers[i], delta);
     for (int i = 0; i < n->stmt_count; i++) shift_node_cols(n->stmts[i], delta);
 }
 
@@ -691,6 +692,30 @@ static Node *parse_block(Parser *p) {
 
 /* ---------- statement ---------- */
 
+/* `with` adalah contextual keyword (ADR-8): hanya statement dengan yang
+ * dimulai dengan ekspresi manager yang dikenali, sehingga variabel/fungsi
+ * lama bernama `with` (with = ..., with.foo, with(), with[...]) tetap sah. */
+static int is_with_statement(Parser *p) {
+    Token *t = peek(p);
+    if (t->type != TOK_IDENT || t->length != 4 ||
+        memcmp(t->start, "with", 4) != 0) return 0;
+    if (p->pos + 1 >= p->count) return 0;
+    Token *next = &p->tokens[p->pos + 1];
+    switch (next->type) {
+        case TOK_IDENT:
+        case TOK_STRING:
+        case TOK_NUMBER:
+        case TOK_FLOAT:
+        case TOK_TRUE:
+        case TOK_FALSE:
+        case TOK_NIL:
+        case TOK_LBRACE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 /* operator assignment majemuk (+=, -=, ...) -> operator biner dasarnya */
 static int compound_base_op(TokenType t, TokenType *op) {
     switch (t) {
@@ -888,6 +913,54 @@ static Node *parse_statement(Parser *p) {
     if (t->type == TOK_BREAK || t->type == TOK_CONTINUE) {
         advance(p);
         return new_node(t->type == TOK_BREAK ? NODE_BREAK : NODE_CONTINUE, t);
+    }
+
+    if (is_with_statement(p)) {
+        advance(p); /* contextual 'with' */
+        Node *n = new_node(NODE_WITH, t);
+        int cap = 4;
+        n->managers = malloc(sizeof(Node*) * (size_t)cap);
+        n->manager_aliases = calloc((size_t)cap, sizeof(const char*));
+        n->manager_alias_lens = calloc((size_t)cap, sizeof(int));
+        n->manager_count = 0;
+        while (1) {
+            if (n->manager_count >= cap) {
+                cap *= 2;
+                n->managers = realloc(n->managers, sizeof(Node*) * (size_t)cap);
+                n->manager_aliases = realloc(n->manager_aliases,
+                                             sizeof(const char*) * (size_t)cap);
+                n->manager_alias_lens = realloc(n->manager_alias_lens,
+                                                sizeof(int) * (size_t)cap);
+            }
+            int idx = n->manager_count;
+            n->managers[idx] = parse_expr(p);
+            n->manager_aliases[idx] = NULL;
+            n->manager_alias_lens[idx] = 0;
+            Token *alias = peek(p);
+            if (alias->type == TOK_IDENT && alias->length == 2 &&
+                memcmp(alias->start, "as", 2) == 0) {
+                advance(p); /* contextual 'as' */
+                Token *name = peek(p);
+                if (name->type != TOK_IDENT) {
+                    cp_report("Parse error line %d: with alias after 'as' requires a name, found %s\n",
+                              name->line, token_desc(name));
+                    cp_abort();
+                }
+                advance(p);
+                n->manager_aliases[idx] = name->start;
+                n->manager_alias_lens[idx] = name->length;
+            }
+            n->manager_count++;
+            if (!match(p, TOK_COMMA)) break;
+        }
+        skip_newlines(p);
+        if (!check(p, TOK_LBRACE)) {
+            cp_report("Parse error line %d: with requires a '{ ... }' block\n",
+                      t->line);
+            cp_abort();
+        }
+        n->then_branch = parse_block(p);
+        return n;
     }
 
     /* assignment: nama = ekspresi (variabel harus sudah di-let) */

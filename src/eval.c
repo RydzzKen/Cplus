@@ -1586,6 +1586,114 @@ static CP_NOINLINE int eval_try(Node *n, Env *env) {
     return SIG_NONE;                 /* unreachable */
 }
 
+/* Ambil field protokol with; harus ada dan berupa fungsi user. */
+static Value *with_protocol_field(Node *n, Value obj, const char *name, int len) {
+    Value *v = value_dict_get(obj, name, len);
+    if (!v) {
+        cp_report("Error line %d: with protocol requires '%s' in context manager\n",
+                  n->line, name);
+        cp_abort();
+    }
+    if (v->type != VAL_FUNC) {
+        cp_report("Error line %d: with protocol field '%s' must be a function, got %s\n",
+                  n->line, name, value_type_name(*v));
+        cp_abort();
+    }
+    return v;
+}
+
+/* Panggil __exit__(nil|pesan); hasilnya diabaikan (tidak suppress error). */
+static void with_call_exit(Value exit_fn, const char *msg, int line) {
+    Value arg = msg ? value_string(msg, (int)strlen(msg)) : value_nil();
+    cp_cleanup_push(cleanup_value_free, &arg);
+    Value args[1] = { arg };
+    Value res = eval_call_value(exit_fn, args, 1, line);
+    value_free(res);
+    cp_cleanup_pop(1);
+}
+
+/* Satu level with: enter → (manager berikutnya / body) → exit.
+ * Beberapa manager diproses rekursif sehingga urutan enter kiri→kanan dan
+ * exit kanan→kiri. Saat error, __exit__ menerima pesan lalu error diteruskan.
+ * cp_cleanup_* menjaga obj/exit_fn/scope tetap hidup melewati longjmp. */
+static CP_NOINLINE int eval_with_item(Node *n, int idx, Env *env) {
+    if (idx >= n->manager_count) return eval_block(n->then_branch, env);
+
+    use_node_source(n);
+    Value obj = eval_expr(n->managers[idx], env);
+    cp_cleanup_push(cleanup_value_free, &obj);
+    err_node_pos(n);
+    if (obj.type != VAL_DICT) {
+        cp_report("Error line %d: with protocol requires a dictionary with '__enter__' and '__exit__', got %s\n",
+                  n->line, value_type_name(obj));
+        cp_abort();
+    }
+    Value *enter = with_protocol_field(n, obj, "__enter__", 9);
+    Value *exitp = with_protocol_field(n, obj, "__exit__", 8);
+
+    /* Simpan salinan __exit__ agar tetap valid walau __enter__ mengubah dict. */
+    Value exit_fn = value_copy(*exitp);
+    cp_cleanup_push(cleanup_value_free, &exit_fn);
+    Env *scope = eval_scope_new(env);
+    Value entered = eval_call_value(*enter, NULL, 0, n->line);
+    if (n->manager_aliases[idx]) {
+        env_define(scope, n->manager_aliases[idx],
+                   n->manager_alias_lens[idx], entered);
+    } else {
+        value_free(entered);
+    }
+
+    jmp_buf jb;
+    ModMark mark;
+    int saved_depth = g_depth;
+    module_mark(&mark);
+    cp_try_push(&jb);
+    if (setjmp(jb) == 0) {
+        int sig = eval_with_item(n, idx + 1, scope);
+        cp_try_pop();
+        /* return di body menitipkan nilainya di g_ret; jangan sampai
+         * tertimpa nilai return milik __exit__. */
+        Value saved_ret = value_nil();
+        if (sig == SIG_RETURN) {
+            saved_ret = g_ret;
+            g_ret = value_nil();
+            cp_cleanup_push(cleanup_value_free, &saved_ret);
+        }
+        with_call_exit(exit_fn, NULL, n->line);
+        if (sig == SIG_RETURN) {
+            cp_cleanup_pop(0);
+            g_ret = saved_ret;
+        }
+        eval_scope_release(scope);
+        cp_cleanup_pop(1);   /* exit_fn */
+        cp_cleanup_pop(1);   /* obj */
+        return sig;
+    }
+
+    g_depth = saved_depth;
+    module_rollback(&mark);
+    char pending[1024];
+    int exiting = cp_exit_pending();
+    if (exiting) {
+        snprintf(pending, sizeof pending, "%s", "exit");
+    } else {
+        snprintf(pending, sizeof pending, "%s", cp_last_error());
+    }
+    with_call_exit(exit_fn, pending, n->line);
+    eval_scope_release(scope);
+    cp_cleanup_pop(1);       /* exit_fn */
+    cp_cleanup_pop(1);       /* obj */
+    if (exiting) cp_abort();
+    if (strcmp(pending, "KeyboardInterrupt") == 0) cp_sigint_mark_exit();
+    cp_report("%s", pending);
+    cp_abort();
+    return SIG_NONE;         /* unreachable */
+}
+
+static CP_NOINLINE int eval_with(Node *n, Env *env) {
+    return eval_with_item(n, 0, env);
+}
+
 static int eval_stmt(Node *n, Env *env) {
     use_node_source(n);
     switch (n->type) {
@@ -1753,6 +1861,7 @@ static int eval_stmt(Node *n, Env *env) {
             return SIG_NONE;
         }
         case NODE_TRY:      return eval_try(n, env);
+        case NODE_WITH:     return eval_with(n, env);
         case NODE_BREAK:    return SIG_BREAK;
         case NODE_CONTINUE: return SIG_CONTINUE;
         default: {
@@ -1768,7 +1877,7 @@ static void exec_top(Node *stmt, Env *env, int echo) {
         switch (stmt->type) {
             case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_MEMBER_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_RETURN:
             case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
-            case NODE_BREAK: case NODE_CONTINUE:
+            case NODE_WITH: case NODE_BREAK: case NODE_CONTINUE:
                 break;
             default: {
                 /* REPL: ekspresi polos -> tampilkan hasilnya (kecuali nil) */

@@ -1,4 +1,4 @@
-# multiprocessing: Process + Queue + Pipe + Pool + sync (Fase 1, 2, 3a, 3b)
+# multiprocessing: Process + Queue + Pipe + Pool + sync + with (Fase 1–5)
 #
 #   import "multiprocessing"
 #   fn kerja(nama) { ... }
@@ -24,6 +24,7 @@
 #   pool.starmap(fn(a, b) { return a + b }, [[1, 2], [3, 4]])
 #   pool.apply(fn(a, b) { return a + b }, [10, 5])
 #   pool.close(); pool.join()
+#   with multiprocessing.Pool(4) as p { p.map(...) }   # __exit__ menutup pool
 #
 #   let lock = multiprocessing.Lock()
 #   lock.acquire(); lock.locked(); lock.release(); lock.close()
@@ -592,14 +593,10 @@ fn _pool_run(state, func, items, mode) {
   return results
 }
 
-fn Pool(processes = cpu_count()) {
-  if type(processes) != "number" or processes < 1 {
-    error("multiprocessing.Pool() requires a positive number of processes")
-  }
-  let state = {
-    "processes": processes,
-    "closed": false
-  }
+# Facade Pool dibuat tanpa variabel self di closure supaya tidak membentuk
+# siklus env -> closure -> dict (ADR-5). __enter__ mengembalikan facade baru
+# yang berbagi state (tetap tanpa siklus), __exit__ menutup pool.
+fn _pool_object(processes, state) {
   return {
     "_mp": "pool",
     "processes": processes,
@@ -625,8 +622,26 @@ fn Pool(processes = cpu_count()) {
     "terminate": fn() {
       state["closed"] = true
       return nil
+    },
+    "__enter__": fn() {
+      return _pool_object(processes, state)
+    },
+    "__exit__": fn(err) {
+      state["closed"] = true
+      return nil
     }
   }
+}
+
+fn Pool(processes = cpu_count()) {
+  if type(processes) != "number" or processes < 1 {
+    error("multiprocessing.Pool() requires a positive number of processes")
+  }
+  let state = {
+    "processes": processes,
+    "closed": false
+  }
+  return _pool_object(processes, state)
 }
 
 fn start_method(name = nil) {

@@ -31,6 +31,7 @@ typedef enum {
     NODE_WHILE,
     NODE_FOR,
     NODE_TRY,
+    NODE_WITH,
     NODE_BREAK,
     NODE_CONTINUE,
     NODE_BLOCK,
@@ -82,6 +83,12 @@ struct Node {
     const char **arg_names;
     int *arg_name_lens;
     int arg_count;
+
+    /* with: managers[i] dengan alias opsional (manager_aliases[i] NULL) */
+    Node **managers;
+    const char **manager_aliases;
+    int *manager_alias_lens;
+    int manager_count;
 };
 
 const char *node_type_name(NodeType type);

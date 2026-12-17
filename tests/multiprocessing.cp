@@ -147,3 +147,34 @@ let ns_kw = {"x": 1}
 ns_kw.x = 2
 ns_kw.y = 3
 if ns_kw.x != 2 or ns_kw.y != 3 { error("member assignment dict salah") }
+
+# Fase 5: statement with + Pool context protocol harus bersih.
+let _mp_with_log = []
+fn _mp_with_cm(name) {
+  return {
+    "__enter__": fn() { push(_mp_with_log, name); return name },
+    "__exit__": fn(err) {
+      if err == nil { push(_mp_with_log, "exit " + name) }
+      else { push(_mp_with_log, "err " + name) }
+      return nil
+    }
+  }
+}
+with _mp_with_cm("a") as _a, _mp_with_cm("b") as _b {
+  if _a != "a" or _b != "b" { error("with alias salah") }
+}
+if len(_mp_with_log) != 4 or _mp_with_log[2] != "exit b" { error("with normal salah") }
+let _mp_with_pool = multiprocessing.Pool(2)
+let _mp_with_caught = false
+try {
+  with _mp_with_pool as _p5 {
+    if _p5.map(fn(x) { return x + 1 }, [1, 2])[1] != 3 { error("with pool map salah") }
+    error("with body boom")
+  }
+} catch e { _mp_with_caught = text.contains(e, "with body boom") }
+if not _mp_with_caught { error("with tidak meneruskan error") }
+let _mp_with_closed = false
+try { _mp_with_pool.map(fn(x) { return x }, [1]) } catch e { _mp_with_closed = text.contains(e, "closed") }
+if not _mp_with_closed { error("with tidak menutup pool") }
+_mp_with_pool.close()
+_mp_with_pool.join()
