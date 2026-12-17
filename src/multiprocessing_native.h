@@ -12,6 +12,8 @@
  * pid, penangkapan error child, dan pembersihan atexit).
  * Fase 2 menambahkan Queue (frame JSON, header mmap, semaphore lintas proses).
  * Fase 3a menambahkan Pipe/Connection, current_process_id, dan active_children.
+ * Fase 3b menambahkan sync lintas proses (Lock/Event/Semaphore/Barrier via
+ * sem_open + mmap) serta start_method/get_context.
  * API publik multiprocessing dibungkus oleh lib/multiprocessing.cp. */
 void  mp_atfork_init(void);
 pid_t mp_fork_quiet(void);

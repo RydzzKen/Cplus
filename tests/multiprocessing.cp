@@ -93,3 +93,40 @@ pool.join()
 let cur = multiprocessing.current_process()
 if cur.pid < 1 { error("current_process pid salah") }
 if len(multiprocessing.active_children()) != 0 { error("active_children harus kosong") }
+cur.close()
+
+# Fase 3b: sync lintas proses + start_method/get_context harus bersih.
+let lock = multiprocessing.Lock()
+if lock.acquire(1000) == false or lock.locked() == false { error("lock acquire salah") }
+lock.release()
+if lock.locked() != false { error("lock release salah") }
+lock.close()
+
+let ev = multiprocessing.Event()
+if ev.is_set() != false { error("event awal harus false") }
+ev.set()
+if ev.wait(1000) != true or ev.is_set() != true { error("event set salah") }
+ev.clear()
+if ev.is_set() != false { error("event clear salah") }
+ev.close()
+
+let sem = multiprocessing.Semaphore(2)
+if sem.acquire(0) == false or sem.acquire(0) == false { error("sem acquire salah") }
+if sem.acquire(0) != false { error("sem harus habis") }
+sem.release()
+sem.release()
+sem.close()
+
+let bar = multiprocessing.Barrier(1)
+if bar.wait(1000) != 0 { error("barrier parties 1 salah") }
+bar.close()
+
+let sm = multiprocessing.start_method()
+let ctx = multiprocessing.get_context("fork")
+if sm != "fork" or ctx["method"] != "fork" { error("start method salah") }
+let cl = ctx.Lock()
+if cl.acquire(0) == false { error("context lock salah") }
+cl.release()
+cl.close()
+
+if multiprocessing_native.get_context() != "fork" { error("native get_context salah") }

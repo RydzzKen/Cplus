@@ -1,4 +1,4 @@
-# multiprocessing: Process + Queue + Pipe + Pool (Fase 1, 2, 3a)
+# multiprocessing: Process + Queue + Pipe + Pool + sync (Fase 1, 2, 3a, 3b)
 #
 #   import "multiprocessing"
 #   fn kerja(nama) { ... }
@@ -22,6 +22,21 @@
 #   pool.starmap(fn(a, b) { return a + b }, [[1, 2], [3, 4]])
 #   pool.apply(fn(a, b) { return a + b }, [10, 5])
 #   pool.close(); pool.join()
+#
+#   let lock = multiprocessing.Lock()
+#   lock.acquire(); lock.locked(); lock.release(); lock.close()
+#   let ev = multiprocessing.Event()
+#   ev.set(); ev.clear(); ev.wait(1000); ev.is_set(); ev.close()
+#   let sem = multiprocessing.Semaphore(2)   # default 1
+#   sem.acquire(); sem.release(); sem.close()
+#   let bar = multiprocessing.Barrier(3)
+#   bar.wait(); bar.close()
+#
+# Sync lintas proses memakai sem_open + mmap (bukan threading intra-proses),
+# sehingga handle yang dibuat sebelum fork dapat dipakai parent dan child.
+# Nama semaphore unik per objek dan di-unlink saat close/shutdown.
+#   multiprocessing.start_method()            # "fork"
+#   multiprocessing.get_context(["fork"])     # objek konteks dengan API sama
 #
 # Pola deadlock: bila child menulis payload besar ke queue (melebihi buffer
 # pipe) sementara parent memanggil p.join() lebih dulu, child menunggu pipe
@@ -187,6 +202,87 @@ fn Connection(handle) {
 fn pipe() {
   let pair = multiprocessing_native.pipe_new()
   return [Connection(pair[0]), Connection(pair[1])]
+}
+
+# Primitif sync lintas proses (Fase 3b). Objek tidak menangkap dirinya
+# sendiri, jadi tidak membentuk siklus refcount seperti Process/Queue.
+fn Lock() {
+  let h = multiprocessing_native.mlock_new()
+  return {
+    "_mp": "lock",
+    "acquire": fn(timeout = -1) {
+      return multiprocessing_native.mlock_acquire(h, timeout)
+    },
+    "release": fn() {
+      multiprocessing_native.mlock_release(h)
+      return nil
+    },
+    "locked": fn() {
+      return multiprocessing_native.mlock_locked(h)
+    },
+    "close": fn() {
+      multiprocessing_native.mlock_close(h)
+      return nil
+    }
+  }
+}
+
+fn Event() {
+  let h = multiprocessing_native.mevent_new()
+  return {
+    "_mp": "event",
+    "set": fn() {
+      multiprocessing_native.mevent_set(h)
+      return nil
+    },
+    "clear": fn() {
+      multiprocessing_native.mevent_clear(h)
+      return nil
+    },
+    "wait": fn(timeout = -1) {
+      return multiprocessing_native.mevent_wait(h, timeout)
+    },
+    "is_set": fn() {
+      return multiprocessing_native.mevent_is_set(h)
+    },
+    "close": fn() {
+      multiprocessing_native.mevent_close(h)
+      return nil
+    }
+  }
+}
+
+fn Semaphore(n = 1) {
+  let h = multiprocessing_native.msem_new(n)
+  return {
+    "_mp": "semaphore",
+    "acquire": fn(timeout = -1) {
+      return multiprocessing_native.msem_acquire(h, timeout)
+    },
+    "release": fn() {
+      multiprocessing_native.msem_release(h)
+      return nil
+    },
+    "close": fn() {
+      multiprocessing_native.msem_close(h)
+      return nil
+    }
+  }
+}
+
+fn Barrier(parties) {
+  let h = multiprocessing_native.mbarrier_new(parties)
+  return {
+    "_mp": "barrier",
+    "parties": parties,
+    "wait": fn(timeout = -1) {
+      return multiprocessing_native.mbarrier_wait(h, timeout)
+    },
+    "close": fn() {
+      multiprocessing_native.mbarrier_close(h)
+      return nil
+    }
+  }
 }
 
 fn current_process() {
@@ -519,4 +615,77 @@ fn Pool(processes = cpu_count()) {
       return nil
     }
   }
+}
+
+fn start_method(name = nil) {
+  if name == nil {
+    return multiprocessing_native.start_method()
+  }
+  return multiprocessing_native.start_method(name)
+}
+
+# Objek konteks: API sama dengan modul multiprocessing. Saat ini hanya
+# start method "fork" yang tersedia; nama "spawn"/"forkserver" ditolak jelas.
+# Dikembalikan sebagai dict literal tanpa variabel lokal pemegang dict supaya
+# closure tidak membentuk siklus env -> closure -> dict (ADR-5).
+fn _context_object(method) {
+  return {
+    "_mp": "context",
+    "method": method,
+    "Process": fn(target, args = [], name = nil) {
+      return Process(target, args, name)
+    },
+    "Queue": fn(maxsize = 0) {
+      return Queue(maxsize)
+    },
+    "pipe": fn() {
+      return pipe()
+    },
+    "Pipe": fn() {
+      return pipe()
+    },
+    "Pool": fn(processes = cpu_count()) {
+      return Pool(processes)
+    },
+    "Lock": fn() {
+      return Lock()
+    },
+    "Event": fn() {
+      return Event()
+    },
+    "Semaphore": fn(n = 1) {
+      return Semaphore(n)
+    },
+    "Barrier": fn(parties) {
+      return Barrier(parties)
+    },
+    "cpu_count": fn() {
+      return cpu_count()
+    },
+    "current_process": fn() {
+      return current_process()
+    },
+    "active_children": fn() {
+      return active_children()
+    },
+    "start_method": fn(name = nil) {
+      if name == nil {
+        return method
+      }
+      return start_method(name)
+    },
+    "get_context": fn(name = nil) {
+      return get_context(name)
+    }
+  }
+}
+
+fn get_context(method = nil) {
+  let chosen = nil
+  if method == nil {
+    chosen = multiprocessing_native.get_context()
+  } else {
+    chosen = multiprocessing_native.get_context(method)
+  }
+  return _context_object(chosen)
 }

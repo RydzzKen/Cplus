@@ -19,6 +19,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -38,6 +39,8 @@ static void mp_queue_shutdown_impl(void);
 static void mp_process_after_fork_child(void);
 static void mp_pipe_after_fork_child(void);
 static void mp_pipe_shutdown_impl(void);
+static void mp_sync_after_fork_child(void);
+static void mp_sync_shutdown_impl(void);
 
 /* Urutan lock tetap: coroutine -> worker_pool -> supervisor. */
 static void mp_atfork_prepare(void) {
@@ -97,6 +100,7 @@ pid_t mp_fork_quiet(void) {
     mp_process_after_fork_child();
     mp_queue_after_fork_child();
     mp_pipe_after_fork_child();
+    mp_sync_after_fork_child();
     return 0;
 }
 
@@ -451,6 +455,7 @@ static void mp_process_child_run(MpProc *p, int out_fd) {
         }
         Value result = eval_call_value(p->target, argv, nargs, p->line);
         free(argv);
+        mp_sync_shutdown_impl();   /* _exit() melewati atexit: unlink sem milik child */
 
         Value payload = value_collection(VAL_DICT);
         value_dict_set(&payload, "ok", 2, value_bool(1));
@@ -481,6 +486,7 @@ static void mp_process_child_run(MpProc *p, int out_fd) {
     value_free(text);
     value_free(payload);
     fflush(NULL);
+    mp_sync_shutdown_impl();       /* _exit() melewati atexit: unlink sem milik child */
     _exit(1);
 }
 
@@ -572,6 +578,7 @@ void mp_process_shutdown(void) {
     mp_process_shutdown_impl();
     mp_queue_shutdown_impl();
     mp_pipe_shutdown_impl();
+    mp_sync_shutdown_impl();
 }
 
 static void mp_process_init_once(void) {
@@ -1865,6 +1872,577 @@ static Value mp_conn_close(int line, Value *args, int argc) {
     return value_bool(1);
 }
 
+/* ------------------------------------------------- Sync lintas proses (3b) */
+
+/* Setiap objek sync memiliki state kecil di mmap MAP_SHARED (terwarisi lewat
+ * fork) dan satu semaphore bernama unik dari sem_open. Lock/semaphore memakai
+ * nilai semaphore sebagai token; event memakai flag atomik + semaphore sebagai
+ * notifikasi; barrier memakai state atomik + semaphore sebagai mutex singkat.
+ * Nama semaphore di-unlink saat close/shutdown oleh proses pembuatnya. */
+#define MP_SYNC_MAGIC   0x53594e43U   /* "SYNC" */
+#define MP_SYNC_VERSION 1U
+
+enum {
+    MP_SYNC_LOCK = 1,
+    MP_SYNC_EVENT,
+    MP_SYNC_SEM,
+    MP_SYNC_BARRIER
+};
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    _Atomic int value;       /* lock: locked; event: is_set */
+    _Atomic int parties;     /* barrier */
+    _Atomic int waiting;     /* barrier */
+    _Atomic int generation;  /* barrier */
+    _Atomic int broken;      /* barrier */
+    _Atomic int broken_generation;
+} MpSyncShm;
+
+typedef struct {
+    int id;
+    int kind;
+    int line;
+    int closed;
+    pid_t creator;
+    sem_t *sem;
+    char sem_name[128];
+    MpSyncShm *shm;
+    size_t map_size;
+    CpCoWaitQueue *wait;
+} MpSync;
+
+static MpSync **g_syncs = NULL;
+static int g_sync_count = 0;
+static int g_sync_cap = 0;
+static pthread_once_t g_sync_once = PTHREAD_ONCE_INIT;
+static _Atomic unsigned long g_sync_seq = 0;
+
+static const char *mp_sync_kind_name(int kind) {
+    switch (kind) {
+        case MP_SYNC_LOCK:    return "lock";
+        case MP_SYNC_EVENT:   return "event";
+        case MP_SYNC_SEM:     return "semaphore";
+        case MP_SYNC_BARRIER: return "barrier";
+        default:              return "sync";
+    }
+}
+
+static void mp_sync_init_once(void) {
+    atexit(mp_process_shutdown);
+}
+
+static void mp_sync_init(void) {
+    (void)pthread_once(&g_sync_once, mp_sync_init_once);
+}
+
+static void mp_sync_after_fork_child(void) {
+    for (int i = 0; i < g_sync_count; i++) {
+        if (g_syncs[i] && g_syncs[i]->wait)
+            cp_co_wait_queue_reset(g_syncs[i]->wait);
+    }
+}
+
+static void mp_sync_release_resources(MpSync *s, int do_unlink) {
+    if (!s) return;
+    if (s->sem) {
+        (void)sem_close(s->sem);
+        if (do_unlink && s->creator == getpid() && s->sem_name[0] != '\0')
+            (void)sem_unlink(s->sem_name);
+        s->sem = NULL;
+    }
+    if (s->shm) {
+        munmap(s->shm, s->map_size);
+        s->shm = NULL;
+    }
+}
+
+static void mp_sync_shutdown_impl(void) {
+    if (!g_syncs) return;
+    for (int i = 0; i < g_sync_count; i++) {
+        MpSync *s = g_syncs[i];
+        if (!s) continue;
+        if (!s->closed) {
+            s->closed = 1;
+            mp_sync_release_resources(s, 1);
+        }
+        if (s->wait) {
+            cp_co_wait_queue_free(s->wait);
+            s->wait = NULL;
+        }
+        free(s);
+    }
+    free(g_syncs);
+    g_syncs = NULL;
+    g_sync_count = 0;
+    g_sync_cap = 0;
+}
+
+static MpSync *mp_sync_create(int line, const char *name, int kind,
+                              unsigned int sem_initial, int parties) {
+    mp_sync_init();
+    size_t map_size = sizeof(MpSyncShm);
+    void *map = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED)
+        mp_report(line, name, "mmap failed: %s", strerror(errno));
+    MpSyncShm *shm = (MpSyncShm *)map;
+    memset(shm, 0, sizeof *shm);
+    shm->magic = MP_SYNC_MAGIC;
+    shm->version = MP_SYNC_VERSION;
+    atomic_init(&shm->value, 0);
+    atomic_init(&shm->parties, parties);
+    atomic_init(&shm->waiting, 0);
+    atomic_init(&shm->generation, 0);
+    atomic_init(&shm->broken, 0);
+    atomic_init(&shm->broken_generation, -1);
+
+    sem_t *sem = SEM_FAILED;
+    char sem_name[128];
+    sem_name[0] = '\0';
+    for (int tries = 0; tries < 32; tries++) {
+        unsigned long seq = atomic_fetch_add_explicit(&g_sync_seq, 1,
+                                                       memory_order_relaxed) + 1;
+        int n = snprintf(sem_name, sizeof sem_name, "/cplus_mp_%ld_%lu",
+                         (long)getpid(), seq);
+        if (n < 0 || (size_t)n >= sizeof sem_name) break;
+        sem = sem_open(sem_name, O_CREAT | O_EXCL, 0600, sem_initial);
+        if (sem != SEM_FAILED) break;
+        if (errno != EEXIST) break;
+    }
+    if (sem == SEM_FAILED) {
+        int saved = errno;
+        munmap(map, map_size);
+        mp_report(line, name, "sem_open failed: %s", strerror(saved));
+    }
+
+    if (g_sync_count >= g_sync_cap) {
+        int cap = g_sync_cap ? g_sync_cap * 2 : 16;
+        MpSync **grown = realloc(g_syncs, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            (void)sem_close(sem);
+            (void)sem_unlink(sem_name);
+            munmap(map, map_size);
+            mp_report(line, name, "out of memory");
+        }
+        g_syncs = grown;
+        g_sync_cap = cap;
+    }
+    MpSync *s = calloc(1, sizeof *s);
+    CpCoWaitQueue *wait = cp_co_wait_queue_new();
+    if (!s || !wait) {
+        free(s);
+        free(wait);
+        (void)sem_close(sem);
+        (void)sem_unlink(sem_name);
+        munmap(map, map_size);
+        mp_report(line, name, "out of memory");
+    }
+    s->id = g_sync_count;
+    s->kind = kind;
+    s->line = line;
+    s->creator = getpid();
+    s->sem = sem;
+    memcpy(s->sem_name, sem_name, sizeof s->sem_name);
+    s->shm = shm;
+    s->map_size = map_size;
+    s->wait = wait;
+    g_syncs[g_sync_count++] = s;
+    return s;
+}
+
+static MpSync *mp_sync_at(int line, const char *name, Value v, int kind,
+                          int allow_closed) {
+    if (v.type != VAL_NUMBER || v.ival < 0 || v.ival >= g_sync_count) {
+        mp_report(line, name, "requires a valid %s handle",
+                  mp_sync_kind_name(kind));
+    }
+    MpSync *s = g_syncs[(int)v.ival];
+    if (!s || s->id != (int)v.ival || s->kind != kind ||
+        (!allow_closed && s->closed)) {
+        mp_report(line, name, "requires a valid %s handle",
+                  mp_sync_kind_name(kind));
+    }
+    return s;
+}
+
+/* Park sebentar sambil melepas token; tunggu lintas proses memakai polling
+ * irisan 1ms supaya event/barrier yang dibangunkan proses lain segera terlihat. */
+static int mp_sync_pause(MpSync *s, const MpDeadline *dl) {
+    int rem = mp_deadline_remaining(dl);
+    if (rem == 0) return MP_IO_TIMEOUT;
+    int slice = 1;
+    if (rem > 0 && rem < slice) slice = rem;
+    if (slice <= 0) return MP_IO_TIMEOUT;
+    int r = cp_co_park(s->wait, slice);
+    if (r == CP_CO_PARK_CANCELLED) return MP_IO_CANCEL;
+    if (cp_sigint_pending()) return MP_IO_SIGINT;
+    if (r == CP_CO_PARK_INVALID) mp_sleep_ms(slice);
+    return MP_IO_OK;
+}
+
+static void mp_sync_close_common(int line, const char *name, Value *args,
+                                 int argc, int kind) {
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], kind, 1);
+    if (s->closed) return;
+    if (s->wait) cp_co_wake_all(s->wait);
+    mp_sync_release_resources(s, 1);
+    s->closed = 1;
+}
+
+/* -------- Lock lintas proses -------- */
+
+static Value mp_mlock_new(int line, Value *args, int argc) {
+    const char *name = "mlock_new";
+    (void)args;
+    mp_need_count(line, name, argc, 0, 0);
+    MpSync *s = mp_sync_create(line, name, MP_SYNC_LOCK, 1, 0);
+    return value_number(s->id);
+}
+
+static Value mp_mlock_acquire(int line, Value *args, int argc) {
+    const char *name = "mlock_acquire";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_LOCK, 0);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    for (;;) {
+        if (s->closed) mp_report(line, name, "handle is closed");
+        if (sem_trywait(s->sem) == 0) {
+            atomic_store_explicit(&s->shm->value, 1, memory_order_release);
+            return value_bool(1);
+        }
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e != EAGAIN && e != EWOULDBLOCK)
+            mp_report(line, name, "acquire failed: %s", strerror(e));
+        int r = mp_sync_pause(s, &dl);
+        if (r == MP_IO_TIMEOUT) return value_bool(0);
+        if (r == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+        if (r == MP_IO_SIGINT) cp_co_sigint_check();
+    }
+}
+
+static Value mp_mlock_release(int line, Value *args, int argc) {
+    const char *name = "mlock_release";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_LOCK, 0);
+    if (atomic_exchange_explicit(&s->shm->value, 0,
+                                 memory_order_acq_rel) != 1)
+        mp_report(line, name, "release of an unlocked lock");
+    if (sem_post(s->sem) != 0)
+        mp_report(line, name, "release failed: %s", strerror(errno));
+    cp_co_wake_all(s->wait);
+    return value_nil();
+}
+
+static Value mp_mlock_locked(int line, Value *args, int argc) {
+    const char *name = "mlock_locked";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_LOCK, 0);
+    return value_bool(atomic_load_explicit(&s->shm->value,
+                                           memory_order_acquire) != 0);
+}
+
+static Value mp_mlock_close(int line, Value *args, int argc) {
+    mp_sync_close_common(line, "mlock_close", args, argc, MP_SYNC_LOCK);
+    return value_bool(1);
+}
+
+/* -------- Semaphore lintas proses -------- */
+
+static Value mp_msem_new(int line, Value *args, int argc) {
+    const char *name = "msem_new";
+    mp_need_count(line, name, argc, 1, 1);
+    if (args[0].type != VAL_NUMBER)
+        mp_report(line, name, "requires initial value to be a number, got %s",
+                  mp_type_name(args[0]));
+    if (args[0].ival < 0)
+        mp_report(line, name,
+                  "requires initial value to be a non-negative number");
+    if (args[0].ival > (int64_t)INT_MAX)
+        mp_report(line, name, "initial value is too large");
+    MpSync *s = mp_sync_create(line, name, MP_SYNC_SEM,
+                               (unsigned int)args[0].ival, 0);
+    return value_number(s->id);
+}
+
+static Value mp_msem_acquire(int line, Value *args, int argc) {
+    const char *name = "msem_acquire";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_SEM, 0);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    for (;;) {
+        if (s->closed) mp_report(line, name, "handle is closed");
+        if (sem_trywait(s->sem) == 0) return value_bool(1);
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e != EAGAIN && e != EWOULDBLOCK)
+            mp_report(line, name, "acquire failed: %s", strerror(e));
+        int r = mp_sync_pause(s, &dl);
+        if (r == MP_IO_TIMEOUT) return value_bool(0);
+        if (r == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+        if (r == MP_IO_SIGINT) cp_co_sigint_check();
+    }
+}
+
+static Value mp_msem_release(int line, Value *args, int argc) {
+    const char *name = "msem_release";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_SEM, 0);
+    if (sem_post(s->sem) != 0) {
+        int e = errno;
+        if (e == EOVERFLOW)
+            mp_report(line, name,
+                      "released beyond its maximum value");
+        mp_report(line, name, "release failed: %s", strerror(e));
+    }
+    cp_co_wake_all(s->wait);
+    return value_nil();
+}
+
+static Value mp_msem_close(int line, Value *args, int argc) {
+    mp_sync_close_common(line, "msem_close", args, argc, MP_SYNC_SEM);
+    return value_bool(1);
+}
+
+/* -------- Event lintas proses -------- */
+
+static Value mp_mevent_new(int line, Value *args, int argc) {
+    const char *name = "mevent_new";
+    (void)args;
+    mp_need_count(line, name, argc, 0, 0);
+    MpSync *s = mp_sync_create(line, name, MP_SYNC_EVENT, 0, 0);
+    return value_number(s->id);
+}
+
+static Value mp_mevent_set(int line, Value *args, int argc) {
+    const char *name = "mevent_set";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_EVENT, 0);
+    atomic_store_explicit(&s->shm->value, 1, memory_order_release);
+    (void)sem_post(s->sem);
+    cp_co_wake_all(s->wait);
+    return value_nil();
+}
+
+static Value mp_mevent_clear(int line, Value *args, int argc) {
+    const char *name = "mevent_clear";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_EVENT, 0);
+    atomic_store_explicit(&s->shm->value, 0, memory_order_release);
+    cp_co_wake_all(s->wait);
+    return value_nil();
+}
+
+static Value mp_mevent_is_set(int line, Value *args, int argc) {
+    const char *name = "mevent_is_set";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_EVENT, 0);
+    return value_bool(atomic_load_explicit(&s->shm->value,
+                                           memory_order_acquire) != 0);
+}
+
+static Value mp_mevent_wait(int line, Value *args, int argc) {
+    const char *name = "mevent_wait";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_EVENT, 0);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    for (;;) {
+        if (s->closed) mp_report(line, name, "handle is closed");
+        if (atomic_load_explicit(&s->shm->value,
+                                 memory_order_acquire) != 0)
+            return value_bool(1);
+        if (sem_trywait(s->sem) == 0) continue;
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e != EAGAIN && e != EWOULDBLOCK)
+            mp_report(line, name, "wait failed: %s", strerror(e));
+        int r = mp_sync_pause(s, &dl);
+        if (r == MP_IO_TIMEOUT) return value_bool(0);
+        if (r == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+        if (r == MP_IO_SIGINT) cp_co_sigint_check();
+    }
+}
+
+static Value mp_mevent_close(int line, Value *args, int argc) {
+    mp_sync_close_common(line, "mevent_close", args, argc, MP_SYNC_EVENT);
+    return value_bool(1);
+}
+
+/* -------- Barrier lintas proses -------- */
+
+/* Mutex state barrier hanya dipegang untuk beberapa operasi atomik dan tidak
+ * pernah park; putaran pendek dengan sched_yield aman karena runtime tetap
+ * memegang run token (tidak ada coroutine lokal yang bisa menutup handle). */
+static int mp_sync_barrier_lock(MpSync *s) {
+    int spins = 0;
+    for (;;) {
+        if (sem_trywait(s->sem) == 0) return 1;
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e != EAGAIN && e != EWOULDBLOCK) return 0;
+        if (++spins > 100) {
+            sched_yield();
+            spins = 0;
+        }
+    }
+}
+
+static void mp_sync_barrier_lock_or_die(int line, const char *name, MpSync *s) {
+    if (!mp_sync_barrier_lock(s))
+        mp_report(line, name, "barrier state lock failed: %s", strerror(errno));
+}
+
+static void mp_sync_barrier_unlock(MpSync *s) {
+    (void)sem_post(s->sem);
+}
+
+static Value mp_mbarrier_new(int line, Value *args, int argc) {
+    const char *name = "mbarrier_new";
+    mp_need_count(line, name, argc, 1, 1);
+    if (args[0].type != VAL_NUMBER)
+        mp_report(line, name, "requires parties to be a number, got %s",
+                  mp_type_name(args[0]));
+    if (args[0].ival < 1)
+        mp_report(line, name,
+                  "requires parties to be a positive number");
+    if (args[0].ival > (int64_t)INT_MAX)
+        mp_report(line, name, "parties is too large");
+    MpSync *s = mp_sync_create(line, name, MP_SYNC_BARRIER, 1,
+                               (int)args[0].ival);
+    return value_number(s->id);
+}
+
+static Value mp_mbarrier_wait(int line, Value *args, int argc) {
+    const char *name = "mbarrier_wait";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_sync_init();
+    MpSync *s = mp_sync_at(line, name, args[0], MP_SYNC_BARRIER, 0);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+
+    mp_sync_barrier_lock_or_die(line, name, s);
+    if (atomic_load_explicit(&s->shm->broken, memory_order_acquire)) {
+        mp_sync_barrier_unlock(s);
+        mp_report(line, name, "barrier is broken (broken barrier)");
+    }
+    int parties = atomic_load_explicit(&s->shm->parties,
+                                       memory_order_acquire);
+    if (parties <= 1) {
+        mp_sync_barrier_unlock(s);
+        return value_number(0);
+    }
+    int my_gen = atomic_load_explicit(&s->shm->generation,
+                                      memory_order_acquire);
+    int my_idx = atomic_fetch_add_explicit(&s->shm->waiting, 1,
+                                           memory_order_acq_rel);
+    if (my_idx + 1 == parties) {
+        atomic_store_explicit(&s->shm->waiting, 0, memory_order_release);
+        atomic_store_explicit(&s->shm->generation, my_gen + 1,
+                              memory_order_release);
+        mp_sync_barrier_unlock(s);
+        cp_co_wake_all(s->wait);
+        return value_number(my_idx);
+    }
+    mp_sync_barrier_unlock(s);
+
+    for (;;) {
+        if (s->closed) mp_report(line, name, "handle is closed");
+        mp_sync_barrier_lock_or_die(line, name, s);
+        int broken = atomic_load_explicit(&s->shm->broken,
+                                          memory_order_acquire);
+        int broken_gen = atomic_load_explicit(&s->shm->broken_generation,
+                                              memory_order_acquire);
+        int gen = atomic_load_explicit(&s->shm->generation,
+                                       memory_order_acquire);
+        mp_sync_barrier_unlock(s);
+        if (gen != my_gen) {
+            if (broken && broken_gen == my_gen)
+                mp_report(line, name,
+                          "timed out waiting for barrier (broken barrier)");
+            return value_number(my_idx);
+        }
+        int rem = mp_deadline_remaining(&dl);
+        if (rem == 0) {
+            mp_sync_barrier_lock_or_die(line, name, s);
+            int did_break = 0;
+            if (atomic_load_explicit(&s->shm->generation,
+                                     memory_order_acquire) == my_gen &&
+                !atomic_load_explicit(&s->shm->broken,
+                                      memory_order_acquire)) {
+                atomic_store_explicit(&s->shm->broken, 1,
+                                      memory_order_release);
+                atomic_store_explicit(&s->shm->broken_generation, my_gen,
+                                      memory_order_release);
+                atomic_store_explicit(&s->shm->waiting, 0,
+                                      memory_order_release);
+                atomic_store_explicit(&s->shm->generation, my_gen + 1,
+                                      memory_order_release);
+                did_break = 1;
+            }
+            mp_sync_barrier_unlock(s);
+            if (did_break) cp_co_wake_all(s->wait);
+            mp_report(line, name,
+                      "timed out waiting for barrier (broken barrier)");
+        }
+        int r = mp_sync_pause(s, &dl);
+        if (r == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+        if (r == MP_IO_SIGINT) cp_co_sigint_check();
+    }
+}
+
+static Value mp_mbarrier_close(int line, Value *args, int argc) {
+    mp_sync_close_common(line, "mbarrier_close", args, argc, MP_SYNC_BARRIER);
+    return value_bool(1);
+}
+
+/* ------------------------------------------- start_method / get_context */
+
+static const char *mp_validate_start_method(int line, const char *name, Value v) {
+    if (v.type != VAL_STRING || !v.sval)
+        mp_report(line, name, "requires name to be a string, got %s",
+                  mp_type_name(v));
+    if (strcmp(v.sval, "fork") == 0) return "fork";
+    if (strcmp(v.sval, "spawn") == 0 || strcmp(v.sval, "forkserver") == 0)
+        mp_report(line, name,
+                  "start method '%s' is not implemented; only 'fork' is supported",
+                  v.sval);
+    mp_report(line, name, "unknown start method '%s'", v.sval);
+    return "fork";
+}
+
+static Value mp_start_method(int line, Value *args, int argc) {
+    const char *name = "start_method";
+    mp_need_count(line, name, argc, 0, 1);
+    if (argc == 1) (void)mp_validate_start_method(line, name, args[0]);
+    return value_string("fork", 4);
+}
+
+static Value mp_get_context(int line, Value *args, int argc) {
+    const char *name = "get_context";
+    mp_need_count(line, name, argc, 0, 1);
+    if (argc == 1) (void)mp_validate_start_method(line, name, args[0]);
+    return value_string("fork", 4);
+}
 
 static Value mp_cpu_count(int line, Value *args, int argc) {
     (void)args;
@@ -1899,6 +2477,7 @@ static Value mp_fork_test(int line, Value *args, int argc) {
         Value result = eval_call_value(args[0], NULL, 0, line);
         value_free(result);
         fflush(NULL);
+        mp_sync_shutdown_impl();
         _exit(0);
     }
 
@@ -1967,6 +2546,46 @@ Value mp_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         return mp_conn_poll(line, args, argc);
     if (fn_is(fn, fnlen, "conn_close"))
         return mp_conn_close(line, args, argc);
+    if (fn_is(fn, fnlen, "mlock_new"))
+        return mp_mlock_new(line, args, argc);
+    if (fn_is(fn, fnlen, "mlock_acquire"))
+        return mp_mlock_acquire(line, args, argc);
+    if (fn_is(fn, fnlen, "mlock_release"))
+        return mp_mlock_release(line, args, argc);
+    if (fn_is(fn, fnlen, "mlock_locked"))
+        return mp_mlock_locked(line, args, argc);
+    if (fn_is(fn, fnlen, "mlock_close"))
+        return mp_mlock_close(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_new"))
+        return mp_mevent_new(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_set"))
+        return mp_mevent_set(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_clear"))
+        return mp_mevent_clear(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_wait"))
+        return mp_mevent_wait(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_is_set"))
+        return mp_mevent_is_set(line, args, argc);
+    if (fn_is(fn, fnlen, "mevent_close"))
+        return mp_mevent_close(line, args, argc);
+    if (fn_is(fn, fnlen, "msem_new"))
+        return mp_msem_new(line, args, argc);
+    if (fn_is(fn, fnlen, "msem_acquire"))
+        return mp_msem_acquire(line, args, argc);
+    if (fn_is(fn, fnlen, "msem_release"))
+        return mp_msem_release(line, args, argc);
+    if (fn_is(fn, fnlen, "msem_close"))
+        return mp_msem_close(line, args, argc);
+    if (fn_is(fn, fnlen, "mbarrier_new"))
+        return mp_mbarrier_new(line, args, argc);
+    if (fn_is(fn, fnlen, "mbarrier_wait"))
+        return mp_mbarrier_wait(line, args, argc);
+    if (fn_is(fn, fnlen, "mbarrier_close"))
+        return mp_mbarrier_close(line, args, argc);
+    if (fn_is(fn, fnlen, "start_method"))
+        return mp_start_method(line, args, argc);
+    if (fn_is(fn, fnlen, "get_context"))
+        return mp_get_context(line, args, argc);
     if (fn_is(fn, fnlen, "cpu_count"))
         return mp_cpu_count(line, args, argc);
     cp_report("Error line %d: module 'multiprocessing_native' has no function '%.*s'\n",

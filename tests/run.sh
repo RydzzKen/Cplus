@@ -3853,6 +3853,246 @@ let stopped = supervisor_native.stop(h, 3000)
 let after = len(multiprocessing.active_children()) == 0
 print(caught, stopped, after)' 2>&1)"
 
+echo "== multiprocessing Fase 3b (Sync lintas proses + context)"
+expect_eq "Sync: Lock/Event/Semaphore/Barrier dasar" "false true false false true true false
+false false true true false
+true true false true 0" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+let l = multiprocessing.Lock()
+let a0 = l.locked()
+let a1 = l.acquire(0)
+let a2 = l.acquire(0)
+let a3 = l.acquire(10)
+let lk = l.locked()
+l.release()
+let a4 = l.acquire(0)
+l.release()
+let lk2 = l.locked()
+l.close()
+let e = multiprocessing.Event()
+let e0 = e.is_set()
+let w0 = e.wait(5)
+e.set()
+let e1 = e.is_set()
+let w1 = e.wait(0)
+e.clear()
+let e2 = e.is_set()
+e.close()
+let s = multiprocessing.Semaphore(2)
+let s1 = s.acquire(0)
+let s2 = s.acquire(0)
+let s3 = s.acquire(0)
+s.release()
+let s4 = s.acquire(0)
+s.release()
+s.release()
+s.close()
+let b = multiprocessing.Barrier(1)
+let bi = b.wait(0)
+b.close()
+print(a0, a1, a2, a3, lk, a4, lk2)
+print(e0, w0, e1, w1, e2)
+print(s1, s2, s3, s4, bi)' 2>&1)"
+mp_sync_dir=$(mktemp -d)
+printf '0' > "$mp_sync_dir/counter"
+expect_eq "Lock lintas proses: 2 proses x 100 increment file = 200" \
+    "true true 0 0 200" \
+    "$(timeout 40 "$CPLUS" -e "import \"multiprocessing\"
+import \"fs\"
+fn bump(lock, path) {
+  let i = 0
+  while i < 100 {
+    lock.acquire()
+    let n = int(fs.read(path))
+    fs.write(path, str(n + 1))
+    lock.release()
+    i = i + 1
+  }
+}
+let lock = multiprocessing.Lock()
+let p1 = multiprocessing.Process(bump, [lock, \"$mp_sync_dir/counter\"])
+let p2 = multiprocessing.Process(bump, [lock, \"$mp_sync_dir/counter\"])
+p1.start()
+p2.start()
+let j1 = p1.join(15000)
+let j2 = p2.join(15000)
+let n = fs.read(\"$mp_sync_dir/counter\")
+print(j1, j2, p1.exitcode, p2.exitcode, n)
+p1.close()
+p2.close()
+lock.close()" 2>&1)"
+printf '0' > "$mp_sync_dir/nolock"
+expect_eq "Lock lintas proses: tanpa lock kehilangan update (< 200)" \
+    "true true 0 0 true" \
+    "$(timeout 40 "$CPLUS" -e "import \"multiprocessing\"
+import \"fs\"
+fn bump_unlocked(bar, path) {
+  let i = 0
+  while i < 100 {
+    let n = int(fs.read(path))
+    bar.wait(5000)
+    fs.write(path, str(n + 1))
+    bar.wait(5000)
+    i = i + 1
+  }
+}
+let bar = multiprocessing.Barrier(2)
+let p1 = multiprocessing.Process(bump_unlocked, [bar, \"$mp_sync_dir/nolock\"])
+let p2 = multiprocessing.Process(bump_unlocked, [bar, \"$mp_sync_dir/nolock\"])
+p1.start()
+p2.start()
+let j1 = p1.join(15000)
+let j2 = p2.join(15000)
+let n = int(fs.read(\"$mp_sync_dir/nolock\"))
+print(j1, j2, p1.exitcode, p2.exitcode, n < 200)
+p1.close()
+p2.close()
+bar.close()" 2>&1)"
+rm -rf "$mp_sync_dir"
+expect_eq "Event lintas proses: parent set, child lihat dan set balik" \
+    "false true true true 0 true true" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+fn child(go, done, q) {
+  let got = go.wait(2000)
+  done.set()
+  q.put(got)
+}
+let go = multiprocessing.Event()
+let done = multiprocessing.Event()
+let q = multiprocessing.Queue()
+let p = multiprocessing.Process(child, [go, done, q])
+p.start()
+let early = go.wait(10)
+go.set()
+let finished = done.wait(2000)
+let got = q.get(2000)
+let j = p.join(3000)
+print(early, finished, got, j, p.exitcode, go.is_set(), done.is_set())
+p.close()
+q.close()
+go.close()
+done.close()' 2>&1)"
+expect_eq "Semaphore lintas proses: parent pegang, child menunggu" \
+    "true false true true 0" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+fn child(sem, q) {
+  let a = sem.acquire(0)
+  q.put(a)
+  let b = sem.acquire(2000)
+  q.put(b)
+}
+let sem = multiprocessing.Semaphore(1)
+let first = sem.acquire(0)
+let q = multiprocessing.Queue()
+let p = multiprocessing.Process(child, [sem, q])
+p.start()
+let a = q.get(2000)
+sem.release()
+let b = q.get(3000)
+let j = p.join(3000)
+print(first, a, b, j, p.exitcode)
+p.close()
+q.close()
+sem.close()' 2>&1)"
+expect_eq "Barrier 3 proses lintas proses dua siklus tidak menggantung" \
+    "6 true true true 0 0 0" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+fn party(bar, q) {
+  let a = bar.wait(5000)
+  let b = bar.wait(5000)
+  q.put(a + b)
+}
+let bar = multiprocessing.Barrier(3)
+let q = multiprocessing.Queue()
+let p1 = multiprocessing.Process(party, [bar, q])
+let p2 = multiprocessing.Process(party, [bar, q])
+let p3 = multiprocessing.Process(party, [bar, q])
+p1.start()
+p2.start()
+p3.start()
+let x = q.get(5000)
+let y = q.get(5000)
+let z = q.get(5000)
+let j1 = p1.join(5000)
+let j2 = p2.join(5000)
+let j3 = p3.join(5000)
+print(x + y + z, j1, j2, j3, p1.exitcode, p2.exitcode, p3.exitcode)
+p1.close()
+p2.close()
+p3.close()
+q.close()
+bar.close()' 2>&1)"
+expect_eq "Barrier timeout mematahkan barrier dan error catchable" \
+    "true true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let b = multiprocessing.Barrier(2)
+let first = false
+try { b.wait(20) } catch e { first = text.contains(e, "broken barrier") }
+let second = false
+try { b.wait(10) } catch e { second = text.contains(e, "broken barrier") }
+print(first, second)
+b.close()' 2>&1)"
+expect_eq "start_method/get_context: fork dan API konteks" \
+    "fork fork fork fork
+fork true true x true 0
+true 0" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "multiprocessing_native"
+fn kerja() { return nil }
+let sm = multiprocessing.start_method()
+let sm_native = multiprocessing_native.start_method()
+let ctx = multiprocessing.get_context()
+let chosen = ctx["method"]
+let ctx_native = multiprocessing_native.get_context()
+let l = ctx.Lock()
+let acq = l.acquire(0)
+let lk = l.locked()
+l.release()
+l.close()
+let q = ctx.Queue()
+q.put("x")
+let got = q.get(1000)
+q.close()
+let sem = ctx.Semaphore(2)
+sem.acquire(0)
+sem.release()
+sem.close()
+let ev = ctx.Event()
+ev.set()
+let yes = ev.is_set()
+ev.clear()
+ev.close()
+let bar = ctx.Barrier(1)
+let idx = bar.wait()
+bar.close()
+let p = ctx.Process(kerja, [])
+p.start()
+let joined = p.join(5000)
+let code = p.exitcode
+p.close()
+print(sm, sm_native, chosen, ctx_native)
+print(ctx.start_method(), acq, lk, got, yes, idx)
+print(joined, code)' 2>&1)"
+expect_err "start_method: spawn belum didukung" "not implemented" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.start_method("spawn")'
+expect_err "get_context: nama tidak dikenal" "unknown start method" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.get_context("ngawur")'
+expect_err "Lock: release tanpa acquire" "unlocked lock" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Lock().release()'
+expect_err "Semaphore: nilai negatif" "non-negative" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Semaphore(-1)'
+expect_err "Barrier: parties harus positif" "positive" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Barrier(0)'
+expect_err "Sync native: handle tidak valid" "valid lock handle" 1 \
+    "$CPLUS" -e 'import "multiprocessing_native"
+multiprocessing_native.mlock_acquire(99, 0)'
+
 echo
 echo "$pass lulus, $fail gagal"
 [ "$fail" -eq 0 ]
