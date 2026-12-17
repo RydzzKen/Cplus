@@ -148,6 +148,7 @@ LSAN_ENV = ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 leaks: cplus-asan cplus-asan-coroutine-test
 	$(LSAN_ENV) ./cplus-asan tests/stress.cp
 	$(LSAN_ENV) ./cplus-asan tests/leaks.cp
+	$(LSAN_ENV) ./cplus-asan tests/multiprocessing.cp
 	$(LSAN_ENV) ./cplus-asan-coroutine-test tests/coroutines.cp
 	@echo "leaks: bersih"
 

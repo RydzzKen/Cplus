@@ -1,0 +1,95 @@
+# Skrip kebocoran untuk `make leaks` (Fase 2: Process + Queue).
+# Semua handle native Process/Queue dan siklus refcount facade ditutup
+# eksplisit di akhir supaya LeakSanitizer memeriksa parent tanpa sisa.
+import "multiprocessing"
+import "multiprocessing_native"
+import "text"
+
+let q = multiprocessing.Queue()
+if q.empty() == false { error("queue awal harus kosong") }
+q.put({"a": 1, "b": [true, nil, "x"]})
+let v = q.get(1000)
+if v["a"] != 1 or v["b"][2] != "x" { error("roundtrip queue salah") }
+if q.qsize() != 0 { error("qsize harus nol setelah get") }
+q.close()
+
+let qe = multiprocessing.Queue()
+let empty_caught = false
+try { qe.get(1) } catch e { empty_caught = text.contains(e, "Empty") }
+if not empty_caught { error("Empty tidak tertangkap") }
+qe.close()
+
+let qf = multiprocessing.Queue(1)
+qf.put("a")
+let full_caught = false
+try { qf.put("b", 1) } catch e { full_caught = text.contains(e, "Full") }
+if not full_caught { error("Full tidak tertangkap") }
+if qf.get(1000) != "a" { error("isi queue penuh salah") }
+qf.close()
+
+let qm = multiprocessing.Queue()
+let marshal_caught = false
+try { qm.put(fn() {}) } catch e { marshal_caught = text.contains(e, "cannot marshal") }
+if not marshal_caught { error("nilai tak termarshal tidak ditolak") }
+qm.close()
+
+let h = multiprocessing_native.queue_new()
+multiprocessing_native.queue_put(h, "akhir", 1000)
+if multiprocessing_native.queue_get(h, 1000) != "akhir" { error("native queue salah") }
+multiprocessing_native.queue_close(h)
+let eof_caught = false
+try { multiprocessing_native.queue_get(h, 100) } catch e { eof_caught = text.contains(e, "EOF") }
+if not eof_caught { error("EOF tidak tertangkap") }
+
+fn echo(qin, qout) {
+  let i = 0
+  while i < 100 {
+    let n = qin.get()
+    qout.put(n + 1)
+    i = i + 1
+  }
+  qin.close()
+  qout.close()
+}
+
+let qin = multiprocessing.Queue()
+let qout = multiprocessing.Queue()
+let p = multiprocessing.Process(echo, [qin, qout])
+p.start()
+let ok = true
+let i = 0
+while i < 100 {
+  qin.put(i)
+  if qout.get(5000) != i + 1 { ok = false }
+  i = i + 1
+}
+if p.join(5000) == false or p.exitcode != 0 { ok = false }
+if multiprocessing.cpu_count() < 1 { ok = false }
+if not ok { error("proses queue gagal") }
+p.close()
+qin.close()
+qout.close()
+
+# Fase 3a: Pipe + Pool + current_process/active_children harus bersih.
+let pair = multiprocessing.pipe()
+let ca = pair[0]
+let cb = pair[1]
+ca.send({"x": 7})
+if cb.poll(1000) == false or cb.recv(1000)["x"] != 7 { error("pipe roundtrip salah") }
+cb.send([1, 2])
+if ca.recv(1000)[1] != 2 { error("pipe arah balik salah") }
+ca.close()
+cb.close()
+
+let pool = multiprocessing.Pool(2)
+let mapped = pool.map(fn(x) { return x * 3 }, [1, 2, 3, 4])
+if mapped[0] != 3 or mapped[3] != 12 { error("pool map salah") }
+let starred = pool.starmap(fn(a, b) { return a + b }, [[1, 2], [3, 4]])
+if starred[1] != 7 { error("pool starmap salah") }
+if pool.apply(fn(a, b) { return a - b }, [9, 4]) != 5 { error("pool apply salah") }
+pool.close()
+pool.join()
+
+let cur = multiprocessing.current_process()
+if cur.pid < 1 { error("current_process pid salah") }
+if len(multiprocessing.active_children()) != 0 { error("active_children harus kosong") }

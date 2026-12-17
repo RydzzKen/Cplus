@@ -53,6 +53,7 @@ const char *cp_co_status(int id);       /* "new"/"ready"/"running"/"waiting"/"pa
 CpCoWaitQueue *cp_co_wait_queue_new(void);   /* antrian tunggu baru, kosong */
 void cp_co_wait_queue_free(CpCoWaitQueue *queue); /* bangunkan semua penunggu lalu bebaskan */
 int  cp_co_park(CpCoWaitQueue *queue, int timeout_ms); /* park coroutine aktif; timeout_ms < 0 = tanpa batas */
+int  cp_co_poll_fd(int fd, short events, int timeout_ms); /* tunggu fd sambil melepas run token (park saat menunggu) */
 int  cp_co_wake_one(CpCoWaitQueue *queue);  /* bangunkan penunggu paling depan (FIFO) */
 int  cp_co_wake_all(CpCoWaitQueue *queue);  /* bangunkan semua penunggu, urut FIFO */
 void cp_co_wait_queue_reset(CpCoWaitQueue *queue); /* Fase 0: kosongkan queue di child */

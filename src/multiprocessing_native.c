@@ -15,19 +15,29 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
+static void mp_queue_after_fork_child(void);
+static void mp_queue_shutdown_impl(void);
+static void mp_process_after_fork_child(void);
+static void mp_pipe_after_fork_child(void);
+static void mp_pipe_shutdown_impl(void);
 
 /* Urutan lock tetap: coroutine -> worker_pool -> supervisor. */
 static void mp_atfork_prepare(void) {
@@ -84,6 +94,9 @@ pid_t mp_fork_quiet(void) {
     http_after_fork_child();
     module_after_fork_child();
     parser_after_fork_child();
+    mp_process_after_fork_child();
+    mp_queue_after_fork_child();
+    mp_pipe_after_fork_child();
     return 0;
 }
 
@@ -158,6 +171,7 @@ typedef struct {
     int id;
     int line;
     pid_t pid;
+    pid_t owner;                /* proses yang membuat handle ini */
     int result_fd;
     int state;
     int started;
@@ -168,6 +182,7 @@ typedef struct {
     int daemon;
     int has_error;
     char error[1024];
+    char name[128];
     Value target;
     Value args;
     unsigned char *read_buf;
@@ -475,6 +490,11 @@ static void mp_pipe_cleanup(void *arg) {
     if (fds[1] >= 0) { close(fds[1]); fds[1] = -1; }
 }
 
+static int mp_proc_active_owned(MpProc *p) {
+    return p && p->owner == getpid() && p->state != MP_CLOSED &&
+           p->started && !p->reaped;
+}
+
 static void mp_process_shutdown_impl(void) {
     if (!g_procs) return;
     if (g_proc_owner != getpid()) return;   /* jangan sentuh milik parent */
@@ -482,17 +502,15 @@ static void mp_process_shutdown_impl(void) {
     /* 1. Join semua child non-daemon yang masih berjalan. */
     for (int i = 0; i < g_proc_count; i++) {
         MpProc *p = g_procs[i];
-        if (!p || p->state == MP_CLOSED || !p->started || p->reaped)
-            continue;
-        if (!p->daemon) mp_proc_wait(p, -1);
+        if (!mp_proc_active_owned(p) || p->daemon) continue;
+        mp_proc_wait(p, -1);
     }
 
     /* 2. Sinyal SIGTERM ke semua daemon yang masih hidup. */
     int dcount = 0;
     for (int i = 0; i < g_proc_count; i++) {
         MpProc *p = g_procs[i];
-        if (!p || p->state == MP_CLOSED || !p->started || p->reaped)
-            continue;
+        if (!mp_proc_active_owned(p)) continue;
         if (p->daemon) {
             if (p->pid > 0) (void)kill(p->pid, SIGTERM);
             dcount++;
@@ -506,29 +524,24 @@ static void mp_process_shutdown_impl(void) {
             int alive = 0;
             for (int i = 0; i < g_proc_count; i++) {
                 MpProc *p = g_procs[i];
-                if (!p || p->state == MP_CLOSED || !p->started || p->reaped)
-                    continue;
-                if (p->daemon) {
-                    (void)mp_proc_poll_reap(p);
-                    if (!p->reaped) alive = 1;
-                }
+                if (!mp_proc_active_owned(p) || !p->daemon) continue;
+                (void)mp_proc_poll_reap(p);
+                if (!p->reaped) alive = 1;
             }
             if (!alive || mp_now_ms() >= deadline) break;
             mp_sleep_ms(10);
         }
         for (int i = 0; i < g_proc_count; i++) {
             MpProc *p = g_procs[i];
-            if (!p || p->state == MP_CLOSED || !p->started || p->reaped)
-                continue;
-            if (p->daemon && p->pid > 0) (void)kill(p->pid, SIGKILL);
+            if (!mp_proc_active_owned(p) || !p->daemon) continue;
+            if (p->pid > 0) (void)kill(p->pid, SIGKILL);
         }
     }
 
     /* 3. Reap per pid (jangan pernah waitpid(-1)). */
     for (int i = 0; i < g_proc_count; i++) {
         MpProc *p = g_procs[i];
-        if (!p || p->state == MP_CLOSED || !p->started || p->reaped)
-            continue;
+        if (!mp_proc_active_owned(p)) continue;
         int status = 0;
         pid_t r;
         do {
@@ -557,6 +570,8 @@ static void mp_process_shutdown_impl(void) {
 
 void mp_process_shutdown(void) {
     mp_process_shutdown_impl();
+    mp_queue_shutdown_impl();
+    mp_pipe_shutdown_impl();
 }
 
 static void mp_process_init_once(void) {
@@ -566,6 +581,13 @@ static void mp_process_init_once(void) {
 
 static void mp_process_init(void) {
     (void)pthread_once(&g_proc_once, mp_process_init_once);
+}
+
+/* Fase 3a: di child, tabel warisan berisi child milik parent. Tandai
+ * kepemilikan lewat pid global; entri lama tetap punya owner pid parent
+ * sehingga tidak pernah di-join/reap oleh child. */
+static void mp_process_after_fork_child(void) {
+    g_proc_owner = getpid();
 }
 
 static MpProc *mp_proc_at(int line, const char *name, Value v) {
@@ -610,6 +632,7 @@ static Value mp_process_new(int line, Value *args, int argc) {
     if (!p) mp_report(line, name, "out of memory");
     p->id = g_proc_count;
     p->line = line;
+    p->owner = getpid();
     p->result_fd = -1;
     p->state = MP_NEW;
     p->target = value_copy(args[0]);
@@ -766,6 +789,1092 @@ static Value mp_process_close(int line, Value *args, int argc) {
     return value_bool(1);
 }
 
+static Value mp_process_set_name(int line, Value *args, int argc) {
+    const char *name = "process_set_name";
+    mp_need_count(line, name, argc, 2, 2);
+    MpProc *p = mp_proc_at(line, name, args[0]);
+    if (args[1].type != VAL_STRING)
+        mp_report(line, name, "requires name to be a string, got %s",
+                  mp_type_name(args[1]));
+    int n = args[1].slen;
+    if (n >= (int)sizeof p->name) n = (int)sizeof p->name - 1;
+    if (n > 0 && args[1].sval) memcpy(p->name, args[1].sval, (size_t)n);
+    p->name[n < 0 ? 0 : n] = '\0';
+    return value_bool(1);
+}
+
+static Value mp_process_name(int line, Value *args, int argc) {
+    const char *name = "process_name";
+    mp_need_count(line, name, argc, 1, 1);
+    MpProc *p = mp_proc_at(line, name, args[0]);
+    if (p->name[0] == '\0') return value_nil();
+    return value_string(p->name, (int)strlen(p->name));
+}
+
+static Value mp_current_process_id(int line, Value *args, int argc) {
+    (void)args;
+    if (argc != 0)
+        mp_report(line, "current_process_id", "requires 0 argument(s)");
+    return value_number((int64_t)getpid());
+}
+
+/* Array handle Process yang masih hidup dan dimiliki proses ini. Entri child
+ * warisan parent (owner berbeda) tidak pernah dilaporkan. */
+static Value mp_active_children(int line, Value *args, int argc) {
+    (void)args;
+    if (argc != 0)
+        mp_report(line, "active_children", "requires 0 argument(s)");
+    Value out = value_collection(VAL_ARRAY);
+    for (int i = 0; i < g_proc_count; i++) {
+        MpProc *p = g_procs[i];
+        if (!mp_proc_active_owned(p)) continue;
+        (void)mp_proc_poll_reap(p);
+        if (p->state != MP_CLOSED && p->started && !p->reaped)
+            value_array_push(&out, value_number(p->id));
+    }
+    return out;
+}
+
+/* ---------------------------------------------------------- Queue (Fase 2) */
+
+/* Frame: [u32 LE panjang][payload JSON UTF-8]. Panjang 0 sah (bukan EOF);
+ * EOF hanya saat read() mengembalikan 0. Header Queue diletakkan di mmap
+ * MAP_SHARED agar qsize/maxsize dan penghitung head/tail benar lintas proses.
+ * Dua semaphore proses-bersama (sem_init pshared=1) menserialkan penulis dan
+ * pembaca frame sehingga frame > PIPE_BUF tidak saling menyela. */
+#define MP_QUEUE_MAGIC   0x514d5043U   /* "CMPQ" */
+#define MP_QUEUE_VERSION 1U
+
+typedef struct {
+    _Atomic uint64_t head;      /* total frame berhasil ditulis */
+    _Atomic uint64_t tail;      /* total frame berhasil dibaca */
+    _Atomic uint64_t count;     /* frame yang belum dibaca */
+    _Atomic uint64_t maxsize;   /* 0 = tanpa batas */
+    uint32_t magic;
+    uint32_t version;
+    sem_t wlock;                /* serialisasi penulis frame */
+    sem_t rlock;                /* serialisasi pembaca frame */
+} MpQueueHeader;
+
+typedef struct {
+    int id;
+    int read_fd;
+    int write_fd;
+    int write_closed;
+    int eof;
+    int line;
+    MpQueueHeader *hdr;
+    size_t map_size;
+    CpCoWaitQueue *wait;
+} MpQueue;
+
+static MpQueue **g_queues = NULL;
+static int g_queue_count = 0;
+static int g_queue_cap = 0;
+static pthread_once_t g_queue_once = PTHREAD_ONCE_INIT;
+static pid_t g_queue_owner = 0;
+
+enum {
+    MP_IO_OK = 1,
+    MP_IO_TIMEOUT = 0,
+    MP_IO_ERROR = -1,
+    MP_IO_EOF = -2,
+    MP_IO_CANCEL = -3,
+    MP_IO_PROTO = -4,
+    MP_IO_SIGINT = -5
+};
+
+typedef struct {
+    int has_deadline;
+    int64_t deadline_ms;
+} MpDeadline;
+
+static void mp_deadline_init(MpDeadline *dl, int64_t timeout_ms) {
+    if (timeout_ms < 0) {
+        dl->has_deadline = 0;
+        dl->deadline_ms = 0;
+        return;
+    }
+    int64_t now = mp_now_ms();
+    dl->has_deadline = 1;
+    dl->deadline_ms = timeout_ms > INT64_MAX - now ? INT64_MAX : now + timeout_ms;
+}
+
+static int mp_deadline_remaining(const MpDeadline *dl) {
+    if (!dl->has_deadline) return -1;
+    int64_t now = mp_now_ms();
+    if (now >= dl->deadline_ms) return 0;
+    int64_t rem = dl->deadline_ms - now;
+    return rem > INT_MAX ? INT_MAX : (int)rem;
+}
+
+/* Tunggu fd siap. Melepas run token lewat cp_co_poll_fd supaya coroutine lain
+ * jalan. Hasil: 1 siap, 0 timeout, MP_IO_CANCEL, atau MP_IO_ERROR (errno). */
+static int mp_fd_wait(int fd, short events, const MpDeadline *dl) {
+    int rem = mp_deadline_remaining(dl);
+    if (rem == 0) {
+        struct pollfd pfd = { fd, events, 0 };
+        int pr = poll(&pfd, 1, 0);
+        if (pr > 0) return 1;
+        if (pr < 0 && errno != EINTR) return MP_IO_ERROR;
+        return MP_IO_TIMEOUT;
+    }
+    /* Teruskan sisa tenggat utuh (atau -1 tanpa batas) supaya state park
+     * coroutine mencerminkan tenggat logisnya; cp_co_poll_fd sendiri tetap
+     * memeriksa shutdown/SIGINT dalam irisan 25ms. */
+    int r = cp_co_poll_fd(fd, events, rem);
+    if (r == CP_CO_PARK_WOKEN) return 1;
+    if (r == CP_CO_PARK_TIMEOUT) {
+        if (cp_sigint_pending()) return MP_IO_SIGINT;
+        return MP_IO_TIMEOUT;
+    }
+    if (r == CP_CO_PARK_CANCELLED) return MP_IO_CANCEL;
+    errno = EINVAL;
+    return MP_IO_ERROR;
+}
+
+/* Peroleh semaphore bersama tanpa memblokir OS thread; park singkat saat
+ * sedang diperebutkan proses lain. Hasil: 1 didapat, 0 timeout, MP_IO_CANCEL,
+ * MP_IO_ERROR (errno di *out_err). */
+static int mp_sem_lock(const MpDeadline *dl, sem_t *sem, CpCoWaitQueue *wait,
+                       int *out_err) {
+    for (;;) {
+        if (sem_trywait(sem) == 0) return 1;
+        if (errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) {
+            *out_err = errno;
+            return MP_IO_ERROR;
+        }
+        int rem = mp_deadline_remaining(dl);
+        if (rem == 0) return MP_IO_TIMEOUT;
+        int slice = 2;
+        if (rem > 0 && rem < slice) slice = rem;
+        if (slice <= 0) return MP_IO_TIMEOUT;
+        int r = cp_co_park(wait, slice);
+        if (r == CP_CO_PARK_CANCELLED) return MP_IO_CANCEL;
+        if (cp_sigint_pending()) return MP_IO_SIGINT;
+        if (r == CP_CO_PARK_INVALID) mp_sleep_ms(slice);
+    }
+}
+
+static int mp_sigpipe_block(sigset_t *old) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    return pthread_sigmask(SIG_BLOCK, &set, old) == 0;
+}
+
+static void mp_sigpipe_unblock(const sigset_t *old, int blocked) {
+    if (!blocked) return;
+    int was_blocked = sigismember(old, SIGPIPE);
+    if (!was_blocked) {
+        sigset_t pending;
+        if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGPIPE);
+            struct timespec zero = { 0, 0 };
+            while (sigtimedwait(&set, NULL, &zero) < 0 && errno == EINTR) { }
+        }
+    }
+    (void)pthread_sigmask(SIG_SETMASK, old, NULL);
+}
+
+static int mp_q_write_raw(int fd, const unsigned char *buf, size_t len,
+                          const MpDeadline *dl, int *started, int *out_errno) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+            *started = 1;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int r;
+            if (*started) {
+                /* Frame sudah sebagian di pipe: wajib dituntaskan tanpa
+                 * tenggat agar stream tidak korup. */
+                MpDeadline inf = { 0, 0 };
+                r = mp_fd_wait(fd, POLLOUT, &inf);
+            } else {
+                r = mp_fd_wait(fd, POLLOUT, dl);
+                if (r == MP_IO_TIMEOUT) return MP_IO_TIMEOUT;
+            }
+            if (r == MP_IO_CANCEL || r == MP_IO_SIGINT) return r;
+            if (r < 0) {
+                *out_errno = errno;
+                return MP_IO_ERROR;
+            }
+            continue;
+        }
+        if (n < 0 && errno == EPIPE) {
+            *out_errno = EPIPE;
+            return MP_IO_EOF;
+        }
+        *out_errno = n < 0 ? errno : EIO;
+        return MP_IO_ERROR;
+    }
+    return MP_IO_OK;
+}
+
+static int mp_q_read_raw(int fd, void *buf, size_t len, const MpDeadline *dl,
+                         int *started, int *out_errno) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = read(fd, (unsigned char *)buf + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+            *started = 1;
+            continue;
+        }
+        if (n == 0) return MP_IO_EOF;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            int r;
+            if (*started) {
+                MpDeadline inf = { 0, 0 };
+                r = mp_fd_wait(fd, POLLIN, &inf);
+            } else {
+                r = mp_fd_wait(fd, POLLIN, dl);
+                if (r == MP_IO_TIMEOUT) return MP_IO_TIMEOUT;
+            }
+            if (r == MP_IO_CANCEL || r == MP_IO_SIGINT) return r;
+            if (r < 0) {
+                *out_errno = errno;
+                return MP_IO_ERROR;
+            }
+            continue;
+        }
+        *out_errno = errno;
+        return MP_IO_ERROR;
+    }
+    return MP_IO_OK;
+}
+
+static int mp_q_read_frame(int fd, const MpDeadline *dl,
+                           unsigned char **payload, uint32_t *plen,
+                           int *out_errno) {
+    *payload = NULL;
+    *plen = 0;
+    unsigned char hdr[4];
+    int started = 0;
+    int r = mp_q_read_raw(fd, hdr, 4, dl, &started, out_errno);
+    if (r != MP_IO_OK) return r;
+    uint32_t len = (uint32_t)hdr[0] |
+                   ((uint32_t)hdr[1] << 8) |
+                   ((uint32_t)hdr[2] << 16) |
+                   ((uint32_t)hdr[3] << 24);
+    if ((uint64_t)len > (uint64_t)MP_MAX_FRAME) {
+        *out_errno = EPROTO;
+        return MP_IO_PROTO;
+    }
+    if (len == 0) return MP_IO_OK;
+    unsigned char *buf = malloc(len);
+    if (!buf) {
+        *out_errno = ENOMEM;
+        return MP_IO_ERROR;
+    }
+    MpDeadline inf = { 0, 0 };
+    int s2 = 0;
+    r = mp_q_read_raw(fd, buf, len, &inf, &s2, out_errno);
+    if (r != MP_IO_OK) {
+        free(buf);
+        return r;
+    }
+    *payload = buf;
+    *plen = len;
+    return MP_IO_OK;
+}
+
+static void mp_value_cleanup(void *arg) {
+    Value *v = (Value *)arg;
+    value_free(*v);
+    *v = value_nil();
+}
+
+static Value mp_queue_parse(int line, unsigned char *payload, uint32_t len) {
+    if (len == 0) {
+        free(payload);
+        return value_nil();
+    }
+    Value text = value_string((const char *)payload, (int)len);
+    free(payload);
+    cp_cleanup_push(mp_value_cleanup, &text);
+    Value jargs[1] = { text };
+    Value out = json_call(line, "parse", 5, jargs, 1);
+    cp_cleanup_pop(1);
+    return out;
+}
+
+static int mp_marshal_check(Value v, int depth, const char **bad) {
+    if (depth > 64) {
+        *bad = "nesting is too deep";
+        return 0;
+    }
+    switch (v.type) {
+        case VAL_NIL:
+        case VAL_BOOL:
+        case VAL_NUMBER:
+        case VAL_STRING:
+            return 1;
+        case VAL_FLOAT:
+            if (!isfinite(v.fval)) {
+                *bad = "non-finite float";
+                return 0;
+            }
+            return 1;
+        case VAL_ARRAY:
+        case VAL_DICT: {
+            int n = value_collection_length(v);
+            for (int i = 0; i < n; i++) {
+                Value *child = value_collection_at(v, i);
+                if (!child) continue;
+                if (!mp_marshal_check(*child, depth + 1, bad)) return 0;
+            }
+            return 1;
+        }
+        default:
+            *bad = mp_type_name(v);
+            return 0;
+    }
+}
+
+static Value mp_marshal(int line, const char *name, Value v) {
+    const char *bad = NULL;
+    if (!mp_marshal_check(v, 0, &bad)) {
+        if (bad && (strcmp(bad, "nesting is too deep") == 0 ||
+                    strcmp(bad, "non-finite float") == 0))
+            mp_report(line, name, "cannot marshal value: %s", bad);
+        mp_report(line, name, "cannot marshal value of type %s; only nil, "
+                  "boolean, number, float, string, array, and dict are supported",
+                  bad ? bad : mp_type_name(v));
+    }
+    Value jargs[1] = { v };
+    Value text = json_call(line, "stringify", 9, jargs, 1);
+    if (text.type != VAL_STRING || !text.sval) {
+        value_free(text);
+        mp_report(line, name, "cannot marshal value");
+    }
+    if (text.slen < 0 || (size_t)text.slen > (size_t)MP_MAX_FRAME) {
+        value_free(text);
+        mp_report(line, name, "marshaled value exceeds %u bytes", MP_MAX_FRAME);
+    }
+    return text;
+}
+
+static void mp_queue_init_once(void) {
+    g_queue_owner = getpid();
+    atexit(mp_process_shutdown);
+}
+
+static void mp_queue_init(void) {
+    (void)pthread_once(&g_queue_once, mp_queue_init_once);
+}
+
+static void mp_queue_after_fork_child(void) {
+    g_queue_owner = getpid();
+    for (int i = 0; i < g_queue_count; i++) {
+        if (g_queues[i] && g_queues[i]->wait)
+            cp_co_wait_queue_reset(g_queues[i]->wait);
+    }
+}
+
+static void mp_queue_shutdown_impl(void) {
+    if (!g_queues) return;
+    if (g_queue_owner != getpid()) return;
+    for (int i = 0; i < g_queue_count; i++) {
+        MpQueue *q = g_queues[i];
+        if (!q) continue;
+        if (q->read_fd >= 0) { close(q->read_fd); q->read_fd = -1; }
+        if (q->write_fd >= 0) { close(q->write_fd); q->write_fd = -1; }
+        if (q->hdr) { munmap(q->hdr, q->map_size); q->hdr = NULL; }
+        if (q->wait) cp_co_wait_queue_free(q->wait);
+        free(q);
+    }
+    free(g_queues);
+    g_queues = NULL;
+    g_queue_count = 0;
+    g_queue_cap = 0;
+}
+
+static MpQueue *mp_queue_at(int line, const char *name, Value v) {
+    if (v.type != VAL_NUMBER || v.ival < 0 || v.ival >= g_queue_count) {
+        mp_report(line, name, "requires a valid queue handle");
+    }
+    MpQueue *q = g_queues[(int)v.ival];
+    if (!q || q->id != (int)v.ival)
+        mp_report(line, name, "requires a valid queue handle");
+    return q;
+}
+
+static int64_t mp_timeout_arg(int line, const char *name, Value *args, int argc,
+                              int min_args) {
+    if (argc <= min_args) return -1;
+    Value v = args[min_args];
+    if (v.type == VAL_NIL) return -1;
+    if (v.type != VAL_NUMBER)
+        mp_report(line, name, "requires timeout_ms to be a number, got %s",
+                  mp_type_name(v));
+    return v.ival;
+}
+
+static Value mp_queue_new(int line, Value *args, int argc) {
+    const char *name = "queue_new";
+    mp_need_count(line, name, argc, 0, 1);
+    mp_queue_init();
+    uint64_t maxsize = 0;
+    if (argc == 1 && args[0].type != VAL_NIL) {
+        if (args[0].type != VAL_NUMBER)
+            mp_report(line, name, "requires maxsize to be a number, got %s",
+                      mp_type_name(args[0]));
+        if (args[0].ival < 0)
+            mp_report(line, name, "requires maxsize >= 0");
+        maxsize = (uint64_t)args[0].ival;
+    }
+
+    int fds[2];
+    if (pipe(fds) != 0)
+        mp_report(line, name, "pipe failed: %s", strerror(errno));
+    for (int i = 0; i < 2; i++) {
+        int fl = fcntl(fds[i], F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+        (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+    size_t map_size = sizeof(MpQueueHeader);
+    void *map = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) {
+        int saved = errno;
+        close(fds[0]);
+        close(fds[1]);
+        mp_report(line, name, "mmap failed: %s", strerror(saved));
+    }
+    MpQueueHeader *hdr = (MpQueueHeader *)map;
+    memset(hdr, 0, sizeof *hdr);
+    if (sem_init(&hdr->wlock, 1, 1) != 0) {
+        int saved = errno;
+        munmap(map, map_size);
+        close(fds[0]);
+        close(fds[1]);
+        mp_report(line, name, "sem_init failed: %s", strerror(saved));
+    }
+    if (sem_init(&hdr->rlock, 1, 1) != 0) {
+        int saved = errno;
+        sem_destroy(&hdr->wlock);
+        munmap(map, map_size);
+        close(fds[0]);
+        close(fds[1]);
+        mp_report(line, name, "sem_init failed: %s", strerror(saved));
+    }
+    atomic_init(&hdr->head, 0);
+    atomic_init(&hdr->tail, 0);
+    atomic_init(&hdr->count, 0);
+    atomic_init(&hdr->maxsize, maxsize);
+    hdr->magic = MP_QUEUE_MAGIC;
+    hdr->version = MP_QUEUE_VERSION;
+
+    if (g_queue_count >= g_queue_cap) {
+        int cap = g_queue_cap ? g_queue_cap * 2 : 16;
+        MpQueue **grown = realloc(g_queues, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            sem_destroy(&hdr->rlock);
+            sem_destroy(&hdr->wlock);
+            munmap(map, map_size);
+            close(fds[0]);
+            close(fds[1]);
+            mp_report(line, name, "out of memory");
+        }
+        g_queues = grown;
+        g_queue_cap = cap;
+    }
+    MpQueue *q = calloc(1, sizeof *q);
+    CpCoWaitQueue *wait = cp_co_wait_queue_new();
+    if (!q || !wait) {
+        free(q);
+        free(wait);
+        sem_destroy(&hdr->rlock);
+        sem_destroy(&hdr->wlock);
+        munmap(map, map_size);
+        close(fds[0]);
+        close(fds[1]);
+        mp_report(line, name, "out of memory");
+    }
+    q->id = g_queue_count;
+    q->read_fd = fds[0];
+    q->write_fd = fds[1];
+    q->line = line;
+    q->hdr = hdr;
+    q->map_size = map_size;
+    q->wait = wait;
+    g_queues[g_queue_count++] = q;
+    return value_number(q->id);
+}
+
+static Value mp_queue_put(int line, Value *args, int argc) {
+    const char *name = "queue_put";
+    mp_need_count(line, name, argc, 2, 3);
+    mp_queue_init();
+    MpQueue *q = mp_queue_at(line, name, args[0]);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 2);
+    Value text = mp_marshal(line, name, args[1]);
+    uint32_t plen = (uint32_t)text.slen;
+    unsigned char hdr[4];
+    hdr[0] = (unsigned char)(plen & 0xff);
+    hdr[1] = (unsigned char)((plen >> 8) & 0xff);
+    hdr[2] = (unsigned char)((plen >> 16) & 0xff);
+    hdr[3] = (unsigned char)((plen >> 24) & 0xff);
+
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    int result = MP_IO_OK;
+    int err = 0;
+    for (;;) {
+        if (q->write_closed || q->eof) { result = MP_IO_EOF; break; }
+        int lr = mp_sem_lock(&dl, &q->hdr->wlock, q->wait, &err);
+        if (lr != 1) { result = lr; break; }
+        if (q->write_closed || q->eof) {
+            sem_post(&q->hdr->wlock);
+            result = MP_IO_EOF;
+            break;
+        }
+        uint64_t maxsize = atomic_load_explicit(&q->hdr->maxsize,
+                                                memory_order_acquire);
+        uint64_t count = atomic_load_explicit(&q->hdr->count,
+                                              memory_order_acquire);
+        if (maxsize > 0 && count >= maxsize) {
+            sem_post(&q->hdr->wlock);
+            int rem = mp_deadline_remaining(&dl);
+            if (rem == 0) { result = MP_IO_TIMEOUT; break; }
+            int slice = 1;
+            if (rem > 0 && rem < slice) slice = rem;
+            if (slice <= 0) { result = MP_IO_TIMEOUT; break; }
+            int pr = cp_co_park(q->wait, slice);
+            if (pr == CP_CO_PARK_CANCELLED) { result = MP_IO_CANCEL; break; }
+            if (cp_sigint_pending()) { result = MP_IO_SIGINT; break; }
+            if (pr == CP_CO_PARK_INVALID) mp_sleep_ms(slice);
+            continue;
+        }
+
+        sigset_t oldmask;
+        int blocked = mp_sigpipe_block(&oldmask);
+        int started = 0;
+        int wr = mp_q_write_raw(q->write_fd, hdr, 4, &dl, &started, &err);
+        if (wr == MP_IO_OK && plen > 0) {
+            MpDeadline inf = { 0, 0 };
+            wr = mp_q_write_raw(q->write_fd, (const unsigned char *)text.sval,
+                                plen, &inf, &started, &err);
+        }
+        mp_sigpipe_unblock(&oldmask, blocked);
+        if (wr == MP_IO_OK) {
+            atomic_fetch_add_explicit(&q->hdr->count, 1, memory_order_release);
+            atomic_fetch_add_explicit(&q->hdr->head, 1, memory_order_relaxed);
+            sem_post(&q->hdr->wlock);
+            result = MP_IO_OK;
+            cp_co_wake_all(q->wait);
+            break;
+        }
+        sem_post(&q->hdr->wlock);
+        result = wr;
+        break;
+    }
+    value_free(text);
+    if (result == MP_IO_SIGINT) cp_co_sigint_check();
+    if (result == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+    if (result == MP_IO_TIMEOUT)
+        mp_report(line, name, "timed out waiting for space (Full)");
+    if (result == MP_IO_EOF)
+        mp_report(line, name, "pipe closed (EOF)");
+    if (result == MP_IO_ERROR)
+        mp_report(line, name, "write failed: %s", strerror(err ? err : EIO));
+    return value_bool(1);
+}
+
+static Value mp_queue_get(int line, Value *args, int argc) {
+    const char *name = "queue_get";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_queue_init();
+    MpQueue *q = mp_queue_at(line, name, args[0]);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    unsigned char *payload = NULL;
+    uint32_t plen = 0;
+    int result = MP_IO_OK;
+    int err = 0;
+    for (;;) {
+        if (q->eof || q->read_fd < 0) { result = MP_IO_EOF; break; }
+        int r = mp_fd_wait(q->read_fd, POLLIN, &dl);
+        if (r == MP_IO_TIMEOUT) { result = MP_IO_TIMEOUT; break; }
+        if (r == MP_IO_CANCEL) { result = MP_IO_CANCEL; break; }
+        if (r == MP_IO_SIGINT) { result = MP_IO_SIGINT; break; }
+        if (r < 0) { err = errno; result = MP_IO_ERROR; break; }
+        int lr = mp_sem_lock(&dl, &q->hdr->rlock, q->wait, &err);
+        if (lr != 1) { result = lr; break; }
+        MpDeadline immediate;
+        immediate.has_deadline = 1;
+        immediate.deadline_ms = mp_now_ms();
+        int got = mp_q_read_frame(q->read_fd, &immediate, &payload, &plen, &err);
+        if (got == MP_IO_OK) {
+            uint64_t count = atomic_load_explicit(&q->hdr->count,
+                                                  memory_order_acquire);
+            if (count > 0)
+                atomic_fetch_sub_explicit(&q->hdr->count, 1, memory_order_release);
+            atomic_fetch_add_explicit(&q->hdr->tail, 1, memory_order_relaxed);
+            sem_post(&q->hdr->rlock);
+            result = MP_IO_OK;
+            cp_co_wake_all(q->wait);
+            break;
+        }
+        sem_post(&q->hdr->rlock);
+        if (got == MP_IO_TIMEOUT) {
+            if (mp_deadline_remaining(&dl) == 0) {
+                result = MP_IO_TIMEOUT;
+                break;
+            }
+            continue;
+        }
+        if (got == MP_IO_EOF) {
+            q->eof = 1;
+            if (q->read_fd >= 0) {
+                close(q->read_fd);
+                q->read_fd = -1;
+            }
+            result = MP_IO_EOF;
+            break;
+        }
+        if (got == MP_IO_PROTO) {
+            mp_report(line, name, "invalid frame: length exceeds %u bytes",
+                      MP_MAX_FRAME);
+        }
+        result = got;
+        break;
+    }
+    if (result == MP_IO_SIGINT) cp_co_sigint_check();
+    if (result == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+    if (result == MP_IO_TIMEOUT)
+        mp_report(line, name, "timed out waiting for data (Empty)");
+    if (result == MP_IO_EOF)
+        mp_report(line, name, "pipe closed (EOF)");
+    if (result == MP_IO_ERROR)
+        mp_report(line, name, "read failed: %s", strerror(err ? err : EIO));
+    return mp_queue_parse(line, payload, plen);
+}
+
+static Value mp_queue_empty(int line, Value *args, int argc) {
+    const char *name = "queue_empty";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_queue_init();
+    MpQueue *q = mp_queue_at(line, name, args[0]);
+    uint64_t count = atomic_load_explicit(&q->hdr->count, memory_order_acquire);
+    return value_bool(count == 0);
+}
+
+static Value mp_queue_qsize(int line, Value *args, int argc) {
+    const char *name = "queue_qsize";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_queue_init();
+    MpQueue *q = mp_queue_at(line, name, args[0]);
+    uint64_t count = atomic_load_explicit(&q->hdr->count, memory_order_acquire);
+    return value_number(count > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)count);
+}
+
+static Value mp_queue_close(int line, Value *args, int argc) {
+    const char *name = "queue_close";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_queue_init();
+    MpQueue *q = mp_queue_at(line, name, args[0]);
+    if (!q->write_closed) {
+        q->write_closed = 1;
+        if (q->write_fd >= 0) {
+            close(q->write_fd);
+            q->write_fd = -1;
+        }
+        cp_co_wake_all(q->wait);
+    }
+    return value_bool(1);
+}
+
+/* ------------------------------------------------------- Pipe (Fase 3a) */
+
+/* Dua pipe satu arah: endpoint 0 menulis ke endpoint 1, endpoint 1 menulis
+ * ke endpoint 0. Header mmap bersama menyediakan wlock/rlock per arah supaya
+ * frame > PIPE_BUF tidak saling menyela lintas proses. */
+#define MP_PIPE_MAGIC   0x50495043U   /* "CPIP" */
+#define MP_PIPE_VERSION 1U
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    sem_t wlock[2];             /* penulis arah 0/1 */
+    sem_t rlock[2];             /* pembaca arah 0/1 */
+} MpPipeHeader;
+
+typedef struct {
+    int id;
+    int read_fd;
+    int write_fd;
+    int dir;                    /* 0 atau 1; arah tulis endpoint ini */
+    int read_closed;
+    int write_closed;
+    int eof;
+    int line;
+    MpPipeHeader *hdr;
+    size_t map_size;
+    CpCoWaitQueue *wait;
+} MpConn;
+
+static MpConn **g_conns = NULL;
+static int g_conn_count = 0;
+static int g_conn_cap = 0;
+static pthread_once_t g_conn_once = PTHREAD_ONCE_INIT;
+static pid_t g_conn_owner = 0;
+
+static void mp_pipe_init_once(void) {
+    g_conn_owner = getpid();
+    atexit(mp_process_shutdown);
+}
+
+static void mp_pipe_init(void) {
+    (void)pthread_once(&g_conn_once, mp_pipe_init_once);
+}
+
+static void mp_pipe_after_fork_child(void) {
+    g_conn_owner = getpid();
+    for (int i = 0; i < g_conn_count; i++) {
+        if (g_conns[i] && g_conns[i]->wait)
+            cp_co_wait_queue_reset(g_conns[i]->wait);
+    }
+}
+
+static void mp_pipe_shutdown_impl(void) {
+    if (!g_conns) return;
+    if (g_conn_owner != getpid()) return;
+    for (int i = 0; i < g_conn_count; i++) {
+        MpConn *c = g_conns[i];
+        if (!c) continue;
+        if (c->read_fd >= 0) { close(c->read_fd); c->read_fd = -1; }
+        if (c->write_fd >= 0) { close(c->write_fd); c->write_fd = -1; }
+        /* Dua handle berbagi satu header; hanya endpoint dir 0 yang
+         * melakukan munmap supaya tidak double-unmap. */
+        if (c->hdr && c->dir == 0) {
+            munmap(c->hdr, c->map_size);
+            c->hdr = NULL;
+        }
+        if (c->wait) cp_co_wait_queue_free(c->wait);
+        free(c);
+    }
+    free(g_conns);
+    g_conns = NULL;
+    g_conn_count = 0;
+    g_conn_cap = 0;
+}
+
+static MpConn *mp_conn_at(int line, const char *name, Value v) {
+    if (v.type != VAL_NUMBER || v.ival < 0 || v.ival >= g_conn_count) {
+        mp_report(line, name, "requires a valid connection handle");
+    }
+    MpConn *c = g_conns[(int)v.ival];
+    if (!c || c->id != (int)v.ival)
+        mp_report(line, name, "requires a valid connection handle");
+    return c;
+}
+
+static Value mp_pipe_new(int line, Value *args, int argc) {
+    const char *name = "pipe_new";
+    (void)args;
+    mp_need_count(line, name, argc, 0, 0);
+    mp_pipe_init();
+
+    int ab[2], ba[2];
+    if (pipe(ab) != 0)
+        mp_report(line, name, "pipe failed: %s", strerror(errno));
+    if (pipe(ba) != 0) {
+        int saved = errno;
+        close(ab[0]);
+        close(ab[1]);
+        mp_report(line, name, "pipe failed: %s", strerror(saved));
+    }
+    int fds[4] = { ab[0], ab[1], ba[0], ba[1] };
+    for (int i = 0; i < 4; i++) {
+        int fl = fcntl(fds[i], F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+        (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+
+    size_t map_size = sizeof(MpPipeHeader);
+    void *map = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) {
+        int saved = errno;
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        mp_report(line, name, "mmap failed: %s", strerror(saved));
+    }
+    MpPipeHeader *hdr = (MpPipeHeader *)map;
+    memset(hdr, 0, sizeof *hdr);
+    hdr->magic = MP_PIPE_MAGIC;
+    hdr->version = MP_PIPE_VERSION;
+
+    int inits = 0;
+    for (int i = 0; i < 2; i++) {
+        if (sem_init(&hdr->wlock[i], 1, 1) != 0) goto sem_fail;
+        inits++;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (sem_init(&hdr->rlock[i], 1, 1) != 0) goto sem_fail;
+        inits++;
+    }
+
+    if (g_conn_count + 2 > g_conn_cap) {
+        int cap = g_conn_cap ? g_conn_cap * 2 : 16;
+        while (cap < g_conn_count + 2) cap *= 2;
+        MpConn **grown = realloc(g_conns, sizeof(*grown) * (size_t)cap);
+        if (!grown) goto oom;
+        g_conns = grown;
+        g_conn_cap = cap;
+    }
+
+    MpConn *a = calloc(1, sizeof *a);
+    MpConn *b = calloc(1, sizeof *b);
+    CpCoWaitQueue *wait_a = cp_co_wait_queue_new();
+    CpCoWaitQueue *wait_b = cp_co_wait_queue_new();
+    if (!a || !b || !wait_a || !wait_b) {
+        free(a);
+        free(b);
+        free(wait_a);
+        free(wait_b);
+        goto oom;
+    }
+
+    a->id = g_conn_count;
+    a->read_fd = ba[0];
+    a->write_fd = ab[1];
+    a->dir = 0;
+    a->line = line;
+    a->hdr = hdr;
+    a->map_size = map_size;
+    a->wait = wait_a;
+
+    b->id = g_conn_count + 1;
+    b->read_fd = ab[0];
+    b->write_fd = ba[1];
+    b->dir = 1;
+    b->line = line;
+    b->hdr = hdr;
+    b->map_size = map_size;
+    b->wait = wait_b;
+
+    g_conns[g_conn_count++] = a;
+    g_conns[g_conn_count++] = b;
+
+    Value out = value_collection(VAL_ARRAY);
+    value_array_push(&out, value_number(a->id));
+    value_array_push(&out, value_number(b->id));
+    return out;
+
+oom:
+    for (int i = 0; i < 4; i++) close(fds[i]);
+    for (int i = 0; i < inits; i++) {
+        if (i < 2) sem_destroy(&hdr->wlock[i]);
+        else sem_destroy(&hdr->rlock[i - 2]);
+    }
+    munmap(map, map_size);
+    mp_report(line, name, "out of memory");
+    return value_nil();                 /* unreachable */
+
+sem_fail: {
+    int saved = errno;
+    for (int i = 0; i < 4; i++) close(fds[i]);
+    for (int i = 0; i < inits; i++) {
+        if (i < 2) sem_destroy(&hdr->wlock[i]);
+        else sem_destroy(&hdr->rlock[i - 2]);
+    }
+    munmap(map, map_size);
+    mp_report(line, name, "sem_init failed: %s", strerror(saved));
+}
+    return value_nil();                 /* unreachable */
+}
+
+static Value mp_conn_send(int line, Value *args, int argc) {
+    const char *name = "conn_send";
+    mp_need_count(line, name, argc, 2, 3);
+    mp_pipe_init();
+    MpConn *c = mp_conn_at(line, name, args[0]);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 2);
+    Value text = mp_marshal(line, name, args[1]);
+    uint32_t plen = (uint32_t)text.slen;
+    unsigned char hdr[4];
+    hdr[0] = (unsigned char)(plen & 0xff);
+    hdr[1] = (unsigned char)((plen >> 8) & 0xff);
+    hdr[2] = (unsigned char)((plen >> 16) & 0xff);
+    hdr[3] = (unsigned char)((plen >> 24) & 0xff);
+
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    int result = MP_IO_OK;
+    int err = 0;
+    for (;;) {
+        if (c->write_closed || c->write_fd < 0) { result = MP_IO_EOF; break; }
+        int lr = mp_sem_lock(&dl, &c->hdr->wlock[c->dir], c->wait, &err);
+        if (lr != 1) { result = lr; break; }
+        if (c->write_closed || c->write_fd < 0) {
+            sem_post(&c->hdr->wlock[c->dir]);
+            result = MP_IO_EOF;
+            break;
+        }
+        sigset_t oldmask;
+        int blocked = mp_sigpipe_block(&oldmask);
+        int started = 0;
+        int wr = mp_q_write_raw(c->write_fd, hdr, 4, &dl, &started, &err);
+        if (wr == MP_IO_OK && plen > 0) {
+            MpDeadline inf = { 0, 0 };
+            wr = mp_q_write_raw(c->write_fd, (const unsigned char *)text.sval,
+                                plen, &inf, &started, &err);
+        }
+        mp_sigpipe_unblock(&oldmask, blocked);
+        sem_post(&c->hdr->wlock[c->dir]);
+        if (wr == MP_IO_OK) {
+            result = MP_IO_OK;
+            cp_co_wake_all(c->wait);
+            break;
+        }
+        result = wr;
+        break;
+    }
+    value_free(text);
+    if (result == MP_IO_SIGINT) cp_co_sigint_check();
+    if (result == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+    if (result == MP_IO_TIMEOUT)
+        mp_report(line, name, "timed out waiting for space (Full)");
+    if (result == MP_IO_EOF)
+        mp_report(line, name, "pipe closed (EOF)");
+    if (result == MP_IO_ERROR)
+        mp_report(line, name, "write failed: %s", strerror(err ? err : EIO));
+    return value_bool(1);
+}
+
+static Value mp_conn_recv(int line, Value *args, int argc) {
+    const char *name = "conn_recv";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_pipe_init();
+    MpConn *c = mp_conn_at(line, name, args[0]);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    unsigned char *payload = NULL;
+    uint32_t plen = 0;
+    int result = MP_IO_OK;
+    int err = 0;
+    for (;;) {
+        if (c->eof || c->read_closed || c->read_fd < 0) {
+            result = MP_IO_EOF;
+            break;
+        }
+        int r = mp_fd_wait(c->read_fd, POLLIN, &dl);
+        if (r == MP_IO_TIMEOUT) { result = MP_IO_TIMEOUT; break; }
+        if (r == MP_IO_CANCEL) { result = MP_IO_CANCEL; break; }
+        if (r == MP_IO_SIGINT) { result = MP_IO_SIGINT; break; }
+        if (r < 0) { err = errno; result = MP_IO_ERROR; break; }
+        int lr = mp_sem_lock(&dl, &c->hdr->rlock[1 - c->dir], c->wait, &err);
+        if (lr != 1) { result = lr; break; }
+        MpDeadline immediate;
+        immediate.has_deadline = 1;
+        immediate.deadline_ms = mp_now_ms();
+        int got = mp_q_read_frame(c->read_fd, &immediate, &payload, &plen, &err);
+        sem_post(&c->hdr->rlock[1 - c->dir]);
+        if (got == MP_IO_OK) {
+            result = MP_IO_OK;
+            cp_co_wake_all(c->wait);
+            break;
+        }
+        if (got == MP_IO_TIMEOUT) {
+            if (mp_deadline_remaining(&dl) == 0) {
+                result = MP_IO_TIMEOUT;
+                break;
+            }
+            continue;
+        }
+        if (got == MP_IO_EOF) {
+            c->eof = 1;
+            c->read_closed = 1;
+            if (c->read_fd >= 0) {
+                close(c->read_fd);
+                c->read_fd = -1;
+            }
+            result = MP_IO_EOF;
+            break;
+        }
+        if (got == MP_IO_PROTO) {
+            mp_report(line, name, "invalid frame: length exceeds %u bytes",
+                      MP_MAX_FRAME);
+        }
+        result = got;
+        break;
+    }
+    if (result == MP_IO_SIGINT) cp_co_sigint_check();
+    if (result == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+    if (result == MP_IO_TIMEOUT)
+        mp_report(line, name, "timed out waiting for data (Empty)");
+    if (result == MP_IO_EOF)
+        mp_report(line, name, "pipe closed (EOF)");
+    if (result == MP_IO_ERROR)
+        mp_report(line, name, "read failed: %s", strerror(err ? err : EIO));
+    return mp_queue_parse(line, payload, plen);
+}
+
+static Value mp_conn_poll(int line, Value *args, int argc) {
+    const char *name = "conn_poll";
+    mp_need_count(line, name, argc, 1, 2);
+    mp_pipe_init();
+    MpConn *c = mp_conn_at(line, name, args[0]);
+    int64_t timeout = mp_timeout_arg(line, name, args, argc, 1);
+    if (c->eof) return value_bool(1);
+    if (c->read_closed || c->read_fd < 0) return value_bool(0);
+    MpDeadline dl;
+    mp_deadline_init(&dl, timeout);
+    int r = mp_fd_wait(c->read_fd, POLLIN, &dl);
+    if (r == 1) return value_bool(1);
+    if (r == MP_IO_TIMEOUT) return value_bool(0);
+    if (r == MP_IO_CANCEL) mp_report(line, name, "cancelled");
+    if (r == MP_IO_SIGINT) cp_co_sigint_check();
+    mp_report(line, name, "poll failed: %s", strerror(errno ? errno : EIO));
+    return value_bool(0);               /* unreachable */
+}
+
+static Value mp_conn_close(int line, Value *args, int argc) {
+    const char *name = "conn_close";
+    mp_need_count(line, name, argc, 1, 1);
+    mp_pipe_init();
+    MpConn *c = mp_conn_at(line, name, args[0]);
+    if (!c->read_closed) {
+        c->read_closed = 1;
+        if (c->read_fd >= 0) {
+            close(c->read_fd);
+            c->read_fd = -1;
+        }
+    }
+    if (!c->write_closed) {
+        c->write_closed = 1;
+        if (c->write_fd >= 0) {
+            close(c->write_fd);
+            c->write_fd = -1;
+        }
+    }
+    c->eof = 1;
+    cp_co_wake_all(c->wait);
+    return value_bool(1);
+}
+
+
+static Value mp_cpu_count(int line, Value *args, int argc) {
+    (void)args;
+    if (argc != 0)
+        mp_report(line, "cpu_count", "requires 0 argument(s)");
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    return value_number((int64_t)n);
+}
+
 /* Hook tes Fase 0: fork diam lalu jalankan closure target di child; parent
  * menunggu child dan mengembalikan true bila child keluar dengan kode 0. */
 static Value mp_fork_test(int line, Value *args, int argc) {
@@ -828,6 +1937,38 @@ Value mp_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         return mp_process_set_daemon(line, args, argc);
     if (fn_is(fn, fnlen, "process_close"))
         return mp_process_close(line, args, argc);
+    if (fn_is(fn, fnlen, "process_set_name"))
+        return mp_process_set_name(line, args, argc);
+    if (fn_is(fn, fnlen, "process_name"))
+        return mp_process_name(line, args, argc);
+    if (fn_is(fn, fnlen, "current_process_id"))
+        return mp_current_process_id(line, args, argc);
+    if (fn_is(fn, fnlen, "active_children"))
+        return mp_active_children(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_new"))
+        return mp_queue_new(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_put"))
+        return mp_queue_put(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_get"))
+        return mp_queue_get(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_empty"))
+        return mp_queue_empty(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_qsize"))
+        return mp_queue_qsize(line, args, argc);
+    if (fn_is(fn, fnlen, "queue_close"))
+        return mp_queue_close(line, args, argc);
+    if (fn_is(fn, fnlen, "pipe_new"))
+        return mp_pipe_new(line, args, argc);
+    if (fn_is(fn, fnlen, "conn_send"))
+        return mp_conn_send(line, args, argc);
+    if (fn_is(fn, fnlen, "conn_recv"))
+        return mp_conn_recv(line, args, argc);
+    if (fn_is(fn, fnlen, "conn_poll"))
+        return mp_conn_poll(line, args, argc);
+    if (fn_is(fn, fnlen, "conn_close"))
+        return mp_conn_close(line, args, argc);
+    if (fn_is(fn, fnlen, "cpu_count"))
+        return mp_cpu_count(line, args, argc);
     cp_report("Error line %d: module 'multiprocessing_native' has no function '%.*s'\n",
               line, fnlen, fn);
     cp_abort();

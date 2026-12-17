@@ -3398,6 +3398,461 @@ let after = len(fs.list("/proc/self/fd"))
 print(all and before == after)' 2>&1)"
 rm -rf "$mp_dir"
 
+echo "== multiprocessing Fase 2 (Marshal + Queue)"
+expect_eq "Queue: roundtrip tipe JSON, empty, qsize" "42 true nil 1.5 x true 0 false 1" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+let q = multiprocessing.Queue()
+let v1 = {"n": 42, "b": true, "z": nil, "f": 1.5, "arr": [1, "x", false]}
+let e0 = q.empty()
+let s0 = q.qsize()
+q.put(v1)
+let e1 = q.empty()
+let s1 = q.qsize()
+let out = q.get(1000)
+print(out["n"], out["b"], out["z"], out["f"], out["arr"][1], e0, s0, e1, s1)
+q.close()' 2>&1)"
+expect_eq "Queue: get(1) kosong -> Empty tertangkap" "true true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let q = multiprocessing.Queue()
+let caught = false
+try { q.get(1) } catch e { caught = text.contains(e, "Empty") }
+print(caught, q.empty())
+q.close()' 2>&1)"
+expect_eq "Queue: maxsize penuh -> Full tertangkap" "true a true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let q = multiprocessing.Queue(1)
+q.put("a")
+let caught = false
+try { q.put("b", 1) } catch e { caught = text.contains(e, "Full") }
+let out = q.get(1000)
+print(caught, out, q.empty())
+q.close()' 2>&1)"
+expect_eq "Queue: coroutine producer/consumer park bergantian" "prod 4950" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+async fn prod(q) {
+  let i = 0
+  while i < 100 {
+    q.put(i, 2000)
+    i = i + 1
+  }
+  return "prod"
+}
+async fn cons(q) {
+  let sum = 0
+  let i = 0
+  while i < 100 {
+    sum = sum + q.get(2000)
+    i = i + 1
+  }
+  return sum
+}
+let q = multiprocessing.Queue(4)
+let c = cons(q)
+let p = prod(q)
+print(await p, await c)
+q.close()' 2>&1)"
+expect_eq "Queue: EOF setelah pipe ditutup" "akhir true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing_native"
+import "text"
+let h = multiprocessing_native.queue_new()
+multiprocessing_native.queue_put(h, "akhir", 1000)
+multiprocessing_native.queue_close(h)
+let v = multiprocessing_native.queue_get(h, 1000)
+let caught = false
+try { multiprocessing_native.queue_get(h, 100) } catch e { caught = text.contains(e, "EOF") }
+print(v, caught)' 2>&1)"
+expect_err "Queue: tolak nilai tak termarshal" \
+    "cannot marshal value of type function" 1 \
+    "$CPLUS" -e 'import "multiprocessing"; let q = multiprocessing.Queue(); q.put(fn() {})'
+expect_eq "Queue: tolak float non-finite" "true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let q = multiprocessing.Queue()
+let caught = false
+try { q.put(1e400) } catch e { caught = text.contains(e, "non-finite float") }
+print(caught)
+q.close()' 2>&1)"
+expect_eq "Queue: tolak array terlalu dalam" "true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let q = multiprocessing.Queue()
+let a = []
+let i = 0
+while i < 70 { a = [a]; i = i + 1 }
+let caught = false
+try { q.put(a) } catch e { caught = text.contains(e, "nesting is too deep") }
+print(caught)
+q.close()' 2>&1)"
+expect_eq "cpu_count positif" "true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"; print(multiprocessing.cpu_count() > 0)' 2>&1)"
+expect_eq "Queue: qsize/maxsize lintas proses" "satu 1 false 0 true dua true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+fn child(q, sig, ack) {
+  q.put("satu")
+  sig.put(1)
+  ack.get(5000)
+  q.put("dua")
+}
+let q = multiprocessing.Queue(1)
+let sig = multiprocessing.Queue()
+let ack = multiprocessing.Queue()
+let p = multiprocessing.Process(child, [q, sig, ack])
+p.start()
+sig.get(5000)
+let s1 = q.qsize()
+let e1 = q.empty()
+let full = false
+try { q.put("penuh", 1) } catch e { full = text.contains(e, "Full") }
+let v1 = q.get(1000)
+let s2 = q.qsize()
+ack.put(1)
+let v2 = q.get(5000)
+let joined = p.join(5000)
+print(v1, s1, e1, s2, full, v2, joined)
+p.close()
+q.close()
+sig.close()
+ack.close()' 2>&1)"
+expect_eq "Queue: 2 penulis besar bersamaan tidak interleave" "true 20 20 true true 0 0" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "crypto"
+fn build() {
+  let unit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let chunk = ""
+  let i = 0
+  while i < 32 { chunk = chunk + unit; i = i + 1 }
+  let big = ""
+  i = 0
+  while i < 8 { big = big + chunk; i = i + 1 }
+  return big
+}
+fn writer(q, id) {
+  let s = build()
+  let i = 0
+  while i < 20 {
+    q.put({"w": id, "i": i, "s": s})
+    i = i + 1
+  }
+}
+let s = build()
+let h = crypto.sha256(s)
+let q = multiprocessing.Queue()
+let p1 = multiprocessing.Process(writer, [q, 1])
+let p2 = multiprocessing.Process(writer, [q, 2])
+p1.start()
+p2.start()
+let c1 = 0
+let c2 = 0
+let ok = true
+let n = 0
+while n < 40 {
+  let v = q.get(5000)
+  let w = v["w"]
+  let i = v["i"]
+  if len(v["s"]) != len(s) or crypto.sha256(v["s"]) != h { ok = false }
+  if w == 1 {
+    if i != c1 { ok = false }
+    c1 = c1 + 1
+  } else {
+    if w == 2 {
+      if i != c2 { ok = false }
+      c2 = c2 + 1
+    } else { ok = false }
+  }
+  n = n + 1
+}
+let j1 = p1.join(5000)
+let j2 = p2.join(5000)
+print(ok, c1, c2, j1, j2, p1.exitcode, p2.exitcode)
+p1.close()
+p2.close()
+q.close()' 2>&1)"
+expect_eq "Queue: 10.000 pesan bolak-balik < 2 detik" "true true true 0" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "time"
+fn echo(qin, qout) {
+  let i = 0
+  while i < 5000 {
+    let v = qin.get()
+    qout.put(v + 1)
+    i = i + 1
+  }
+  qin.close()
+  qout.close()
+}
+let a = multiprocessing.Queue()
+let b = multiprocessing.Queue()
+let p = multiprocessing.Process(echo, [a, b])
+let t0 = time.clock()
+p.start()
+let ok = true
+let i = 0
+while i < 5000 {
+  a.put(i)
+  if b.get(5000) != i + 1 { ok = false }
+  i = i + 1
+}
+let elapsed = time.clock() - t0
+let joined = p.join(5000)
+print(ok, elapsed < 2000, joined, p.exitcode)
+p.close()
+a.close()
+b.close()' 2>&1)"
+expect_eq "Queue: payload 1 MB utuh (sha256)" "1048576 true true true 0" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "crypto"
+fn worker(qin, qout) {
+  let s = qin.get(5000)
+  qout.put([len(s), crypto.sha256(s)])
+}
+fn build_big() {
+  let unit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let chunk = ""
+  let i = 0
+  while i < 64 { chunk = chunk + unit; i = i + 1 }
+  let big = ""
+  i = 0
+  while i < 256 { big = big + chunk; i = i + 1 }
+  return big
+}
+let s = build_big()
+let h = crypto.sha256(s)
+let qin = multiprocessing.Queue()
+let qout = multiprocessing.Queue()
+let p = multiprocessing.Process(worker, [qin, qout])
+p.start()
+qin.put(s)
+let r = qout.get(10000)
+let joined = p.join(5000)
+print(len(s), r[0] == len(s), r[1] == h, joined, p.exitcode)
+p.close()
+qin.close()
+qout.close()' 2>&1)"
+# Pola benar: baca queue selagi child hidup, baru join. Pola salah (join dulu
+# sebelum menguras queue saat payload melebihi buffer pipe) akan menggantung;
+# peringatannya ada di komentar lib/multiprocessing.cp.
+expect_eq "Queue: parent get sebelum join (pola bebas deadlock)" "1048576 true true 0" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+fn child(q) {
+  let unit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let chunk = ""
+  let i = 0
+  while i < 64 { chunk = chunk + unit; i = i + 1 }
+  let big = ""
+  i = 0
+  while i < 256 { big = big + chunk; i = i + 1 }
+  q.put(big)
+}
+let q = multiprocessing.Queue()
+let p = multiprocessing.Process(child, [q])
+p.start()
+let v = q.get(5000)
+let joined = p.join(5000)
+print(len(v), len(v) == 1048576, joined, p.exitcode)
+p.close()
+q.close()' 2>&1)"
+
+echo "== multiprocessing Fase 3a (Pipe + Pool + current_process)"
+expect_eq "Pipe: roundtrip dua arah, poll, EOF" "false true 7 3 true" \
+    "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+let pair = multiprocessing.pipe()
+let a = pair[0]
+let b = pair[1]
+a.send({"x": 7})
+let ready = b.poll(1000)
+let got = b.recv(1000)
+let empty = a.poll(1)
+b.send([1, 2, 3])
+let back = a.recv(1000)
+a.close()
+let eof = false
+try { b.recv(100) } catch e { eof = text.contains(e, "EOF") }
+print(empty, ready, got["x"], back[2], eof)
+b.close()' 2>&1)"
+expect_eq "Pipe: payload 1 MB lintas proses + active_children" \
+    "true true true true true true true true 0 0" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+fn worker(conn) {
+  let big = conn.recv(5000)
+  let me = multiprocessing.current_process()
+  conn.send({
+    "len": len(big),
+    "pid_ok": me.pid > 0,
+    "kids": len(multiprocessing.active_children())
+  })
+  conn.close()
+}
+let pair = multiprocessing.pipe()
+let a = pair[0]
+let b = pair[1]
+let p = multiprocessing.Process(worker, [b], "anak")
+p.start()
+b.close()
+let kids = multiprocessing.active_children()
+let kid_ok = len(kids) == 1 and kids[0].pid == p.pid and kids[0].name == "anak"
+let cur = multiprocessing.current_process()
+let unit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+let chunk = ""
+let i = 0
+while i < 64 { chunk = chunk + unit; i = i + 1 }
+let big = ""
+i = 0
+while i < 256 { big = big + chunk; i = i + 1 }
+a.send(big)
+let reply = a.recv(10000)
+let eof = false
+try { a.recv(100) } catch e { eof = text.contains(e, "EOF") }
+let joined = p.join(5000)
+let after = len(multiprocessing.active_children())
+print(kid_ok, cur.pid > 0, cur.name == "MainProcess", reply["len"] == 1048576, reply["pid_ok"], reply["kids"] == 0, eof, joined, p.exitcode, after)
+a.close()
+p.close()' 2>&1)"
+expect_eq "Pool: map 8 task < 0.6x serial" "true true true" \
+    "$(timeout 60 "$CPLUS" -e 'import "time"
+import "multiprocessing"
+fn work(n) {
+  let x = 1
+  let i = 0
+  while i < n {
+    x = (x * 1103515245 + 12345) % 2147483647
+    i = i + 1
+  }
+  return x
+}
+let ns = 150000
+let t0 = time.clock()
+let serial = []
+let i = 0
+while i < 8 { push(serial, work(ns)); i = i + 1 }
+let serial_ms = time.clock() - t0
+let pool = multiprocessing.Pool(4)
+let t1 = time.clock()
+let parallel = pool.map(fn(x) { return work(ns) }, [0, 1, 2, 3, 4, 5, 6, 7])
+let parallel_ms = time.clock() - t1
+let ok = len(parallel) == 8
+i = 0
+while i < 8 {
+  if parallel[i] != serial[i] { ok = false }
+  i = i + 1
+}
+pool.close()
+pool.join()
+print(ok, parallel_ms * 10 < serial_ms * 6, serial_ms > 0)' 2>&1)"
+expect_eq "Pool: closure map, starmap, apply, array kosong" \
+    "4 7 10 13 6 20 5 0" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+fn make_scale(k) {
+  return fn(x) { return x * k + 1 }
+}
+let pool = multiprocessing.Pool(2)
+let a = pool.map(make_scale(3), [1, 2, 3, 4])
+let b = pool.starmap(fn(x, y) { return x * y }, [[2, 3], [4, 5]])
+let c = pool.apply(fn(x, y) { return x - y }, [9, 4])
+let empty = pool.map(fn(x) { return x }, [])
+print(a[0], a[1], a[2], a[3], b[0], b[1], c, len(empty))
+pool.close()
+pool.join()' 2>&1)"
+expect_eq "Pool: error worker diteruskan dan pool tertutup ditolak" \
+    "true true true" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+fn bad(x) {
+  if x == 2 { error("pool boom") }
+  return x
+}
+let pool = multiprocessing.Pool(2)
+let caught = false
+let msg = ""
+try { pool.map(bad, [1, 2, 3, 4]) } catch e { caught = true; msg = e }
+pool.close()
+let closed = false
+try { pool.map(fn(x) { return x }, [1]) } catch e { closed = text.contains(e, "closed") }
+print(caught, text.contains(msg, "pool boom"), closed)' 2>&1)"
+expect_eq "Pool: worker exit tanpa hasil -> error jelas" "true true" \
+    "$(timeout 20 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+fn exiter(x) {
+  if x == 2 { exit(7) }
+  return x
+}
+let pool = multiprocessing.Pool(2)
+let caught = false
+let msg = ""
+try { pool.map(exiter, [1, 2, 3, 4]) } catch e { caught = true; msg = e }
+pool.close()
+print(caught, text.contains(msg, "worker"))' 2>&1)"
+expect_err "Pool: jumlah proses harus positif" "positive" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+multiprocessing.Pool(0)'
+expect_err "Pool: target map harus fungsi" "function target" 1 \
+    "$CPLUS" -e 'import "multiprocessing"
+let pool = multiprocessing.Pool(2)
+pool.map(42, [1])
+pool.close()'
+expect_eq "fork quiet: Pool.map menolak saat thread/coroutine aktif" "true true" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "threading"
+import "text"
+let e = threading.event_new()
+let t = threading.thread_new(fn() { threading.event_wait(e) })
+threading.thread_start(t)
+let pool = multiprocessing.Pool(2)
+let caught = false
+try {
+  pool.map(fn(x) { return x + 1 }, [1, 2])
+} catch err {
+  caught = text.contains(err, "quiet runtime")
+}
+pool.close()
+threading.event_set(e)
+let joined = threading.thread_join(t, 2000)
+print(caught, joined)' 2>&1)"
+expect_eq "fork quiet: Pool.map menolak saat job worker async aktif" "true true" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "threading"
+import "shell"
+import "text"
+let t = threading.thread_new(fn() {
+  let r = shell.run("sleep 0.4")
+  return r["ok"]
+})
+threading.thread_start(t)
+threading.sleep(50)
+let pool = multiprocessing.Pool(2)
+let caught = false
+try {
+  pool.map(fn(x) { return x + 1 }, [1, 2])
+} catch err {
+  caught = text.contains(err, "quiet runtime")
+}
+pool.close()
+let joined = threading.thread_join(t, 2000)
+print(caught, joined)' 2>&1)"
+expect_eq "fork quiet: Pool.map menolak saat supervisor aktif" \
+    "true true true" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "supervisor_native"
+import "threading"
+import "text"
+fn worker() { while true { threading.sleep(20) } }
+let h = supervisor_native.start([
+  {"id": "w", "start": worker}
+], {"tick_ms": 2})
+let caught = false
+try {
+  multiprocessing.Pool(2).map(fn(x) { return x + 1 }, [1, 2])
+} catch err {
+  caught = text.contains(err, "quiet runtime")
+}
+let stopped = supervisor_native.stop(h, 3000)
+let after = len(multiprocessing.active_children()) == 0
+print(caught, stopped, after)' 2>&1)"
+
 echo
 echo "$pass lulus, $fail gagal"
 [ "$fail" -eq 0 ]

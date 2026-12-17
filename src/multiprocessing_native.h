@@ -10,6 +10,8 @@
  * helper mp_fork_quiet() yang memeriksa kontrak fork diam (ADR-3).
  * Fase 1 menambahkan lifecycle Process native (fork, pipe hasil, waitpid per
  * pid, penangkapan error child, dan pembersihan atexit).
+ * Fase 2 menambahkan Queue (frame JSON, header mmap, semaphore lintas proses).
+ * Fase 3a menambahkan Pipe/Connection, current_process_id, dan active_children.
  * API publik multiprocessing dibungkus oleh lib/multiprocessing.cp. */
 void  mp_atfork_init(void);
 pid_t mp_fork_quiet(void);

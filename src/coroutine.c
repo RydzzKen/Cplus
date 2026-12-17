@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -868,6 +869,178 @@ int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
     self->cancel = 1;
     pthread_mutex_unlock(&g_mu);
     return CP_CO_PARK_CANCELLED;
+}
+
+/* Fase 2: hapus coroutine yang sudah di-ready-kan dari ready queue (dipakai
+ * ketika shutdown membatalkan penunggu fd sebelum ia sempat dapat token). */
+static void ready_remove_locked(CpCo *co) {
+    CpCo *prev = NULL;
+    for (CpCo *it = g_ready_head; it; prev = it, it = it->ready_next) {
+        if (it != co) continue;
+        if (prev) prev->ready_next = co->ready_next;
+        else g_ready_head = co->ready_next;
+        if (g_ready_tail == co) g_ready_tail = prev;
+        co->ready_next = NULL;
+        break;
+    }
+}
+
+/* Fase 2: varian park untuk menunggu fd. Coroutine melepas run token,
+ * memblokir thread-nya di poll() (bukan tidur irisan tetap seperti park),
+ * lalu mengambil kembali token. Saat fd siap, poll langsung bangun tanpa
+ * perlu dibangunkan coroutine lain; saat shutdown, irisan 25ms memeriksa
+ * g_shutdown/cancel. waktu habis -> TIMEOUT, event -> WOKEN. */
+int cp_co_poll_fd(int fd, short events, int timeout_ms) {
+    if (!g_inited) cp_co_init();
+    CpCo *self = tls_co;
+    if (!self || fd < 0) return CP_CO_PARK_INVALID;
+    if (timeout_ms == 0) return CP_CO_PARK_TIMEOUT;
+    if (cp_sigint_pending()) return CP_CO_PARK_TIMEOUT;
+
+    struct timespec deadline;
+    int has_deadline = timeout_ms > 0;
+    if (has_deadline) {
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+    }
+
+    pthread_mutex_lock(&g_mu);
+    if (g_shutdown) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
+    if (self->cancel) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
+    if (g_current != self || self->state != CO_RUNNING) {
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_INVALID;
+    }
+    /* Sama seperti park: CO_PARKED tanpa park_queue; drain memakai
+     * park_has_deadline untuk membedakan tunggu bertenggat dan selamanya. */
+    self->state = CO_PARKED;
+    self->park_has_deadline = has_deadline;
+    if (has_deadline) self->park_deadline = deadline;
+    g_current = NULL;
+    pick_next_locked();
+    pthread_mutex_unlock(&g_mu);
+
+    int result = CP_CO_PARK_TIMEOUT;
+    for (;;) {
+        int slice_ms = 25;
+        if (has_deadline) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t diff_ns = (int64_t)(deadline.tv_sec - now.tv_sec) * 1000000000LL +
+                              (deadline.tv_nsec - now.tv_nsec);
+            if (diff_ns <= 0) {
+                result = CP_CO_PARK_TIMEOUT;
+                break;
+            }
+            int64_t rem_ms = (diff_ns + 999999LL) / 1000000LL;
+            if (rem_ms < slice_ms) slice_ms = (int)rem_ms;
+        }
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = events;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, slice_ms);
+        if (rc > 0) {
+            result = CP_CO_PARK_WOKEN;
+            break;
+        }
+        if (rc < 0 && errno == EINTR) {
+            if (cp_sigint_pending()) {
+                result = CP_CO_PARK_TIMEOUT;
+                break;
+            }
+            continue;
+        }
+        if (rc < 0) {
+            /* Biarkan pemanggil melihat errno lewat read()/write(). */
+            result = CP_CO_PARK_WOKEN;
+            break;
+        }
+        pthread_mutex_lock(&g_mu);
+        int stopping = (g_shutdown && self != g_main) || self->cancel;
+        pthread_mutex_unlock(&g_mu);
+        if (stopping) {
+            result = CP_CO_PARK_CANCELLED;
+            break;
+        }
+        if (has_deadline) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec > deadline.tv_sec ||
+                (now.tv_sec == deadline.tv_sec &&
+                 now.tv_nsec >= deadline.tv_nsec)) {
+                result = CP_CO_PARK_TIMEOUT;
+                break;
+            }
+        }
+    }
+
+    pthread_mutex_lock(&g_mu);
+    self->park_has_deadline = 0;
+    self->park_deadline.tv_sec = 0;
+    self->park_deadline.tv_nsec = 0;
+    int shutting_down = (g_shutdown && self != g_main);
+    if (shutting_down) self->cancel = 1;
+    if (self->cancel) result = CP_CO_PARK_CANCELLED;
+    if (shutting_down) {
+        if (self->state == CO_READY) ready_remove_locked(self);
+        self->cancel = 1;
+        self->state = CO_CANCELLED;
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
+
+    /* Ambil kembali run token. cp_co_cancel bisa sudah memindahkan state ke
+     * CO_READY (masuk ready queue) atau pick_next sudah menjadikannya
+     * pemegang token; jangan menunggu di token tanpa state yang benar. */
+    if (self->state == CO_PARKED) {
+        if (g_current == NULL) {
+            g_current = self;
+            self->state = CO_RUNNING;
+            co_slice_reset();
+            int cancelled = self->cancel;
+            pthread_mutex_unlock(&g_mu);
+            return cancelled ? CP_CO_PARK_CANCELLED : result;
+        }
+        self->state = CO_READY;
+        ready_push(self);
+    } else if (self->state == CO_READY) {
+        /* Sudah di ready queue karena cancel. */
+    } else if (!(self->state == CO_RUNNING && g_current == self)) {
+        self->state = CO_READY;
+        ready_push(self);
+    }
+    if (g_current != self) {
+        while (!g_shutdown && g_current != self)
+            pthread_cond_wait(&self->cv, &g_mu);
+        if (g_current == self) {
+            self->state = CO_RUNNING;
+            co_slice_reset();
+            int cancelled = self->cancel;
+            pthread_mutex_unlock(&g_mu);
+            return cancelled ? CP_CO_PARK_CANCELLED : result;
+        }
+        if (self->state == CO_READY) ready_remove_locked(self);
+        self->cancel = 1;
+        self->state = CO_CANCELLED;
+        pthread_mutex_unlock(&g_mu);
+        return CP_CO_PARK_CANCELLED;
+    }
+    co_slice_reset();
+    int cancelled = self->cancel;
+    pthread_mutex_unlock(&g_mu);
+    return cancelled ? CP_CO_PARK_CANCELLED : result;
 }
 
 int cp_co_await_checked(int id, Value *result,
