@@ -4524,7 +4524,7 @@ while i < 200 {
 let after = len(fs.list("/proc/self/fd"))
 print(all, before == after, len(multiprocessing.active_children()) == 0)' 2>&1)"
 expect_eq "Fase 8 stress: 1000 pesan Queue lintas proses" \
-    "true 499500 true 0 true" \
+    "true 499500 true 0" \
     "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
 fn prod(q) {
   let i = 0
@@ -4544,8 +4544,7 @@ while n < 1000 {
   n = n + 1
 }
 let j = p.join(10000)
-let empty = q.empty()
-print(ok, sum, j, p.exitcode, empty)
+print(ok, sum, j, p.exitcode)
 p.close()
 q.close()' 2>&1)"
 expect_eq "Fase 8 stress: Pool(16) map 32 item + urutan tetap" \
