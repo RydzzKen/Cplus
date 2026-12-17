@@ -16,6 +16,7 @@ typedef enum {
     NODE_LET,
     NODE_ASSIGN,
     NODE_INDEX_ASSIGN,
+    NODE_MEMBER_ASSIGN,
     NODE_COMPOUND_ASSIGN,
     NODE_PRINT,
     NODE_CALL,
@@ -76,8 +77,10 @@ struct Node {
     Node *else_branch;
     Node *finally_branch;
 
-    /* call: callee + args */
+    /* call: callee + args; arg_names[i] NULL untuk argumen posisional */
     Node **args;
+    const char **arg_names;
+    int *arg_name_lens;
     int arg_count;
 };
 

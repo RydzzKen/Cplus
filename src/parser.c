@@ -524,11 +524,49 @@ static Node *parse_postfix(Parser *p) {
             c->left = e;
             int cap = 4;
             c->args = malloc(sizeof(Node*) * cap);
+            c->arg_names = calloc((size_t)cap, sizeof(const char*));
+            c->arg_name_lens = calloc((size_t)cap, sizeof(int));
             c->arg_count = 0;
+            int saw_keyword = 0;
             if (!check(p, TOK_RPAREN)) {
                 do {
-                    if (c->arg_count >= cap) { cap *= 2; c->args = realloc(c->args, sizeof(Node*) * cap); }
-                    c->args[c->arg_count++] = parse_expr(p);
+                    if (c->arg_count >= cap) {
+                        cap *= 2;
+                        c->args = realloc(c->args, sizeof(Node*) * cap);
+                        c->arg_names = realloc(c->arg_names, sizeof(const char*) * cap);
+                        c->arg_name_lens = realloc(c->arg_name_lens, sizeof(int) * cap);
+                    }
+                    Token *at = peek(p);
+                    c->arg_names[c->arg_count] = NULL;
+                    c->arg_name_lens[c->arg_count] = 0;
+                    if (at->type == TOK_IDENT &&
+                        p->pos + 1 < p->count &&
+                        p->tokens[p->pos + 1].type == TOK_ASSIGN) {
+                        advance(p); /* nama */
+                        advance(p); /* = */
+                        saw_keyword = 1;
+                        for (int i = 0; i < c->arg_count; i++) {
+                            if (c->arg_names[i] &&
+                                c->arg_name_lens[i] == at->length &&
+                                memcmp(c->arg_names[i], at->start,
+                                       (size_t)at->length) == 0) {
+                                cp_report("Parse error line %d: duplicate keyword "
+                                          "argument '%.*s' in call\n",
+                                          at->line, at->length, at->start);
+                                cp_abort();
+                            }
+                        }
+                        c->arg_names[c->arg_count] = at->start;
+                        c->arg_name_lens[c->arg_count] = at->length;
+                        c->args[c->arg_count++] = parse_expr(p);
+                    } else {
+                        if (saw_keyword) {
+                            cp_report("Parse error line %d: positional argument "
+                                      "follows keyword argument\n", at->line);
+                            cp_abort();
+                        }
+                        c->args[c->arg_count++] = parse_expr(p);
+                    }
                 } while (match(p, TOK_COMMA));
             }
             expect(p, TOK_RPAREN, "')' to close the call");
@@ -879,13 +917,14 @@ static Node *parse_statement(Parser *p) {
         }
     }
 
-    if (t->type == TOK_IDENT) {
+    /* assignment target: variabel, indeks, atau member (dict/modul) */
+    {
         Node *target = parse_expr(p);
         TokenType base_op;
         if (compound_base_op(peek(p)->type, &base_op)) {
             advance(p); /* op= */
             if (target->type != NODE_INDEX && target->type != NODE_MEMBER) {
-                cp_report("Parse error line %d: compound assignment target must be an array index or dictionary key\n", t->line);
+                cp_report("Parse error line %d: compound assignment target must be an array index or member\n", t->line);
                 cp_abort();
             }
             Node *n = new_node(NODE_COMPOUND_ASSIGN, t);
@@ -895,20 +934,24 @@ static Node *parse_statement(Parser *p) {
             return n;
         }
         if (match(p, TOK_ASSIGN)) {
-            if (target->type != NODE_INDEX && target->type != NODE_MEMBER) {
-                cp_report("Parse error line %d: assignment target must be an array index or dictionary key\n", t->line);
-                cp_abort();
+            if (target->type == NODE_INDEX) {
+                Node *n = new_node(NODE_INDEX_ASSIGN, t);
+                n->left = target;
+                n->value = parse_expr(p);
+                return n;
             }
-            Node *n = new_node(NODE_INDEX_ASSIGN, t);
-            n->left = target;
-            n->value = parse_expr(p);
-            return n;
+            if (target->type == NODE_MEMBER) {
+                Node *n = new_node(NODE_MEMBER_ASSIGN, t);
+                n->left = target;
+                n->value = parse_expr(p);
+                return n;
+            }
+            cp_report("Parse error line %d: invalid assignment target "
+                      "(expected a variable, array index, or member)\n", t->line);
+            cp_abort();
         }
         return target;
     }
-
-    /* expression statement (termasuk call seperti print) */
-    return parse_expr(p);
 }
 
 /* ---------- parse satu ekspresi dari potongan teks (dipakai interpolasi) ---------- */

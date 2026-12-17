@@ -4093,6 +4093,79 @@ expect_err "Sync native: handle tidak valid" "valid lock handle" 1 \
     "$CPLUS" -e 'import "multiprocessing_native"
 multiprocessing_native.mlock_acquire(99, 0)'
 
+echo "== multiprocessing Fase 4 (kwargs + member assignment)"
+expect_eq "kwargs: fungsi user, default, posisional, member call" "123 129 728 124 7" \
+    "$("$CPLUS" -e 'fn f(a, b = 2, c = 3) { return a * 100 + b * 10 + c }
+fn g(a, b = 2) { return a + b }
+let d = {"g": g}
+print(f(1), f(1, c = 9), f(c = 8, a = 7), f(1, 2, c = 4), d.g(a = 5))' 2>&1)"
+expect_eq "kwargs: panggilan posisional >4 arg tanpa keyword" "21" \
+    "$("$CPLUS" -e 'fn sum6(a, b, c, d, e, f) { return a + b + c + d + e + f }
+print(sum6(1, 2, 3, 4, 5, 6))' 2>&1)"
+expect_eq "kwargs: async fn" "7 12" \
+    "$("$CPLUS" -e 'async fn awork(a, b = 2) { return a + b }
+print(await awork(a = 5), await awork(5, b = 7))' 2>&1)"
+expect_err "kwargs: keyword tidak dikenal" "unexpected keyword argument 'c'" 1 \
+    "$CPLUS" -e 'fn f(a) { return a }
+f(1, c = 2)'
+expect_err "kwargs: argumen ganda posisional+keyword" \
+    "multiple values for argument 'a'" 1 \
+    "$CPLUS" -e 'fn f(a) { return a }
+f(1, a = 2)'
+expect_err "kwargs: argumen wajib hilang" "missing required argument 'a'" 1 \
+    "$CPLUS" -e 'fn f(a, b = 2) { return a + b }
+f(b = 3)'
+expect_err "kwargs: duplikat keyword" "duplicate keyword argument" 1 \
+    "$CPLUS" -e 'fn f(a) { return a }
+f(a = 1, a = 2)'
+expect_err "kwargs: posisional setelah keyword" \
+    "positional argument follows keyword argument" 1 \
+    "$CPLUS" -e 'fn f(a, b = 2) { return a + b }
+f(a = 1, 2)'
+expect_err "kwargs: builtin menolak keyword" \
+    "does not accept keyword arguments" 1 \
+    "$CPLUS" -e 'print(x = 1)'
+expect_err "kwargs: native menolak keyword" \
+    "does not accept keyword arguments" 1 \
+    "$CPLUS" -e 'import "multiprocessing_native"
+multiprocessing_native.cpu_count(foo = 1)'
+expect_eq "Process: kwargs dan p.daemon = true sebelum/sesudah start" \
+    "true pekerja 42 true true true 0" \
+    "$(timeout 15 "$CPLUS" -e 'import "multiprocessing"
+import "text"
+fn worker(n, q) { q.put(n * 2) }
+let q = multiprocessing.Queue()
+let p = multiprocessing.Process(target=worker, args=[21, q], name="pekerja")
+p.daemon = true
+let d0 = p.daemon
+let nm = p.name
+p.start()
+let got = q.get(2000)
+let caught = false
+try { p.daemon = false } catch e { caught = text.contains(e, "before start") }
+let joined = p.join(2000)
+print(d0, nm, got, caught, p.daemon, joined, p.exitcode)
+p.close()
+q.close()' 2>&1)"
+expect_eq "member assignment: dict, alias, nested, modul" "5 7 9 2 9" \
+    "$("$CPLUS" -e 'let d = {"x": 1, "nested": {"v": 2}}
+let alias = d
+d.x = 5
+d.y = 7
+alias.nested.v = 9
+import "text"
+text._fase4_member = 9
+print(d.x, alias.y, d.nested.v, alias.nested["v"] - 7, text._fase4_member)' 2>&1)"
+expect_err "member assignment: target bukan dict/modul" \
+    "requires a dictionary or module" 1 \
+    "$CPLUS" -e 'let x = 1
+x.y = 2'
+expect_err "member assignment: lvalue invalid" "invalid assignment target" 1 \
+    "$CPLUS" -e '1 = 2'
+expect_err "member assignment: lvalue biner invalid" "invalid assignment target" 1 \
+    "$CPLUS" -e 'let a = 1
+a + 1 = 2'
+
 echo
 echo "$pass lulus, $fail gagal"
 [ "$fail" -eq 0 ]

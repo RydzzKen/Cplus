@@ -2,7 +2,9 @@
 #
 #   import "multiprocessing"
 #   fn kerja(nama) { ... }
-#   let p = multiprocessing.Process(kerja, ["a"], "pekerja")
+#   let p = multiprocessing.Process(target=kerja, args=["a"], name="pekerja")
+#   # atau posisional: multiprocessing.Process(kerja, ["a"], "pekerja")
+#   p.daemon = true                        # sebelum start; setelah start error
 #   p.start()
 #   p.join()
 #   print(p.pid, p.exitcode, p.error())
@@ -122,6 +124,16 @@ fn Process(target, args = [], name = nil) {
     self["set_daemon"] = nil
     self["error"] = nil
     self["close"] = nil
+    self["__setattr__"] = nil
+    return nil
+  }
+
+  # Fase 4: p.daemon = true memanggil setter native (hanya sebelum start).
+  self["__setattr__"] = fn(key, value) {
+    if key == "daemon" {
+      multiprocessing_native.process_set_daemon(h, value)
+    }
+    self[key] = value
     return nil
   }
 

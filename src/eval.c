@@ -358,6 +358,13 @@ static Value eval_interp(Node *n, Env *env) {
     return out;
 }
 
+static int call_has_kwargs(Node *call) {
+    if (!call->arg_names) return 0;
+    for (int i = 0; i < call->arg_count; i++)
+        if (call->arg_names[i]) return 1;
+    return 0;
+}
+
 static int function_required_args(Node *fn) {
     int required = fn->arg_count;
     while (required > 0 && fn->args[required - 1]->value) required--;
@@ -377,10 +384,182 @@ static int function_arity_valid(Node *fn, int nargs, int line) {
     return 0;
 }
 
-static Value spawn_function_call(Value fn, Node **arg_nodes, int nargs,
-                                 Env *env, int line) {
+static int function_param_index(Node *fn, const char *name, int len) {
+    for (int i = 0; i < fn->arg_count; i++) {
+        Node *p = fn->args[i];
+        if (p->name_len == len &&
+            memcmp(p->name, name, (size_t)len) == 0)
+            return i;
+    }
+    return -1;
+}
+
+typedef struct {
+    Value *slots;
+    int *provided;
+    int *targets;
+    int slot_count;
+} ParamBind;
+
+static void cleanup_param_bind(void *arg) {
+    ParamBind *b = (ParamBind *)arg;
+    if (b->slots) {
+        for (int i = 0; i < b->slot_count; i++) value_free(b->slots[i]);
+        free(b->slots);
+        b->slots = NULL;
+    }
+    free(b->provided);
+    b->provided = NULL;
+    free(b->targets);
+    b->targets = NULL;
+    b->slot_count = 0;
+}
+
+/* Evaluasi argumen (posisional + keyword) lalu ikat ke parameter fungsi.
+ * Mengembalikan scope fungsi dengan cleanup_env_release masih di stack;
+ * pemanggil wajib memanggil eval_scope_release(scope). */
+static Env *bind_function_scope(Node *fn, Node **arg_nodes,
+                                const char **arg_names, const int *arg_name_lens,
+                                int nargs, Env *caller, Env *closure, int line) {
+    int has_kw = 0;
+    if (arg_names)
+        for (int i = 0; i < nargs; i++)
+            if (arg_names[i]) { has_kw = 1; break; }
+    if (!has_kw && !function_arity_valid(fn, nargs, line)) cp_abort();
+
+    int nparams = fn->arg_count;
+    int slot_alloc = nparams ? nparams : 1;
+    int arg_alloc = nargs ? nargs : 1;
+    ParamBind b;
+    b.slots = malloc(sizeof(Value) * (size_t)slot_alloc);
+    b.provided = calloc((size_t)slot_alloc, sizeof(int));
+    b.targets = malloc(sizeof(int) * (size_t)arg_alloc);
+    b.slot_count = nparams;
+    if (!b.slots || !b.provided || !b.targets) {
+        free(b.slots);
+        free(b.provided);
+        free(b.targets);
+        cp_report("Error line %d: out of memory binding function arguments\n", line);
+        cp_abort();
+    }
+    for (int i = 0; i < nparams; i++) b.slots[i] = value_nil();
+    cp_cleanup_push(cleanup_param_bind, &b);
+
+    if (has_kw) {
+        int npos = 0;
+        while (npos < nargs && !(arg_names && arg_names[npos])) npos++;
+        if (npos > nparams) {
+            cp_report("Error line %d: function expects at most %d argument(s), got %d positional\n",
+                      line, nparams, npos);
+            cp_abort();
+        }
+        for (int i = 0; i < npos; i++) {
+            b.targets[i] = i;
+            b.provided[i] = 1;
+        }
+        for (int i = npos; i < nargs; i++) {
+            if (!(arg_names && arg_names[i])) {
+                cp_report("Error line %d: positional argument follows keyword argument\n",
+                          line);
+                cp_abort();
+            }
+            const char *nm = arg_names[i];
+            int nl = arg_name_lens ? arg_name_lens[i] : (int)strlen(nm);
+            int idx = function_param_index(fn, nm, nl);
+            if (idx < 0) {
+                cp_report("Error line %d: function got an unexpected keyword argument '%.*s'\n",
+                          line, nl, nm);
+                cp_abort();
+            }
+            if (idx < npos || b.provided[idx]) {
+                cp_report("Error line %d: function got multiple values for argument '%.*s'\n",
+                          line, nl, nm);
+                cp_abort();
+            }
+            b.provided[idx] = 1;
+            b.targets[i] = idx;
+        }
+        int required = function_required_args(fn);
+        for (int i = 0; i < required; i++) {
+            if (!b.provided[i]) {
+                Node *p = fn->args[i];
+                cp_report("Error line %d: function missing required argument '%.*s'\n",
+                          line, p->name_len, p->name);
+                cp_abort();
+            }
+        }
+    } else {
+        for (int i = 0; i < nargs; i++) {
+            b.targets[i] = i;
+            b.provided[i] = 1;
+        }
+    }
+
+    /* Argumen eksplisit dihitung di scope pemanggil. */
+    for (int i = 0; i < nargs; i++) {
+        Value v = eval_expr(arg_nodes[i], caller);
+        b.slots[b.targets[i]] = v;
+    }
+
+    /* Simpan array sementara di luar stack cleanup scope, lalu pasang lagi
+     * di atas cleanup scope agar error default tetap membebaskan keduanya. */
+    cp_cleanup_pop(0);
+    Env *scope = eval_scope_new(closure);
+    cp_cleanup_push(cleanup_param_bind, &b);
+    for (int i = 0; i < nparams; i++) {
+        Value a;
+        if (b.provided[i]) {
+            a = b.slots[i];
+            b.slots[i] = value_nil();
+        } else if (fn->args[i]->value) {
+            /* Default dihitung di scope fungsi, bisa memakai parameter sebelumnya. */
+            a = eval_expr(fn->args[i]->value, scope);
+        } else {
+            Node *p = fn->args[i];
+            cp_report("Error line %d: function missing required argument '%.*s'\n",
+                      line, p->name_len, p->name);
+            cp_abort();
+        }
+        env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
+    }
+    cp_cleanup_pop(1);
+    return scope;
+}
+
+static Value spawn_function_call(Value fn, Node **arg_nodes,
+                                 const char **arg_names, const int *arg_name_lens,
+                                 int nargs, Env *env, int line) {
     cp_cleanup_push(cleanup_value_free, &fn);
-    if (!function_arity_valid(fn.fn, nargs, line)) cp_abort();
+    int has_kw = 0;
+    if (arg_names)
+        for (int i = 0; i < nargs; i++)
+            if (arg_names[i]) { has_kw = 1; break; }
+    if (!has_kw && !function_arity_valid(fn.fn, nargs, line)) cp_abort();
+
+    if (has_kw) {
+        Env *scope = bind_function_scope(fn.fn, arg_nodes, arg_names,
+                                         arg_name_lens, nargs, env, fn.env, line);
+        int nparams = fn.fn->arg_count;
+        Value *args = malloc(sizeof(Value) * (size_t)(nparams ? nparams : 1));
+        if (!args) {
+            cp_report("Error line %d: out of memory preparing async call\n", line);
+            cp_abort();
+        }
+        for (int i = 0; i < nparams; i++) {
+            Node *param = fn.fn->args[i];
+            Value *slot = env_get_local(scope, param->name, param->name_len);
+            args[i] = slot ? value_copy(*slot) : value_nil();
+        }
+        eval_scope_release(scope);
+        int id = cp_co_spawn(fn, args, nparams); /* mengambil alih fn dan args */
+        fn = value_nil();
+        cp_cleanup_pop(0);
+        if (id < 0) {
+            cp_report("Error line %d: could not create async task\n", line);
+            cp_abort();
+        }
+        return value_task(id);
+    }
 
     Value *args = nargs ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
     if (nargs && !args) {
@@ -411,7 +590,8 @@ static Value spawn_function_call(Value fn, Node **arg_nodes, int nargs,
 static Value call_function(Node *call, Value f, Env *env) {
     err_node_pos(call->left);
     Node *fn = f.fn;
-    if (!function_arity_valid(fn, call->arg_count, call->line)) {
+    if (!call_has_kwargs(call) &&
+        !function_arity_valid(fn, call->arg_count, call->line)) {
         value_free(f);
         cp_abort();
     }
@@ -422,15 +602,9 @@ static Value call_function(Node *call, Value f, Env *env) {
     }
 
     cp_cleanup_push(cleanup_value_free, &f);
-    Env *scope = eval_scope_new(f.env);   /* scope fungsi, induknya = tempat fungsi dibuat */
-    for (int i = 0; i < fn->arg_count; i++) {
-        /* Argumen eksplisit dihitung di scope pemanggil. Default dihitung di
-         * scope fungsi, sehingga bisa memakai parameter sebelumnya. */
-        Value a = i < call->arg_count
-            ? eval_expr(call->args[i], env)
-            : eval_expr(fn->args[i]->value, scope);
-        env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
-    }
+    Env *scope = bind_function_scope(fn, call->args, call->arg_names,
+                                     call->arg_name_lens, call->arg_count,
+                                     env, f.env, call->line);
 
     Value result = value_nil();
     g_depth++;
@@ -855,8 +1029,8 @@ static Value builtin_spawn(Node *call, Env *env) {
                   call->line, got);
         cp_abort();
     }
-    return spawn_function_call(fn, call->args + 1, call->arg_count - 1,
-                               env, call->line);
+    return spawn_function_call(fn, call->args + 1, NULL, NULL,
+                               call->arg_count - 1, env, call->line);
 }
 
 /* ambil anggota `o.nama` dari nilai modul o (n = node NODE_MEMBER) */
@@ -932,6 +1106,49 @@ static int assign_index(Node *n, Env *env) {
         cp_report("Error line %d: array index is out of range\n", n->line);
         cp_abort();
     }
+    return SIG_NONE;
+}
+
+/* Member assignment: tulis ke dict (dengan hook opsional "__setattr__")
+ * atau ke Env modul melalui pointer modul. */
+static int assign_member(Node *n, Env *env) {
+    Node *m = n->left;
+    Value obj = eval_expr(m->left, env);
+    cp_cleanup_push(cleanup_value_free, &obj);
+    Value rhs = eval_expr(n->value, env);
+    cp_cleanup_push(cleanup_value_free, &rhs);
+
+    if (obj.type == VAL_DICT) {
+        Value *hook = value_dict_get(obj, "__setattr__", 11);
+        if (hook && hook->type == VAL_FUNC) {
+            Value key = value_string(m->name, m->name_len);
+            cp_cleanup_push(cleanup_value_free, &key);
+            Value args[2] = { key, rhs };
+            Value res = eval_call_value(*hook, args, 2, n->line);
+            value_free(res);
+            cp_cleanup_pop(1);   /* key */
+            cp_cleanup_pop(1);   /* rhs */
+            cp_cleanup_pop(1);   /* obj */
+            return SIG_NONE;
+        }
+        value_dict_set(&obj, m->name, m->name_len, rhs);
+        rhs = value_nil();       /* kepemilikan pindah ke dictionary */
+        cp_cleanup_pop(1);
+        cp_cleanup_pop(1);
+        return SIG_NONE;
+    }
+    if (obj.type == VAL_MODULE) {
+        env_define(obj.env, m->name, m->name_len, rhs);
+        rhs = value_nil();
+        cp_cleanup_pop(1);
+        cp_cleanup_pop(1);
+        return SIG_NONE;
+    }
+
+    const char *ot = value_type_name(obj);
+    cp_report("Error line %d: member assignment '.%.*s' requires a dictionary or module, got %s\n",
+              n->line, m->name_len, m->name, ot);
+    cp_abort();
     return SIG_NONE;
 }
 
@@ -1019,6 +1236,13 @@ static int assign_compound(Node *n, Env *env) {
 /* panggil fungsi dari modul bawaan (mis. http.get(...), time.now()) */
 static Value call_native(Node *call, Env *env, const char *mod) {
     Node *m = call->left;
+    if (call_has_kwargs(call)) {
+        err_node_pos(m);
+        cp_report("Error line %d: native function '%.*s.%.*s' does not accept keyword arguments\n",
+                  call->line, (int)strlen(mod), mod,
+                  m->name_len, m->name);
+        cp_abort();
+    }
     int argc = call->arg_count;
     Value *args = calloc((size_t)(argc ? argc : 1), sizeof(Value));
     if (!args) {
@@ -1067,6 +1291,15 @@ static Value call_native(Node *call, Env *env, const char *mod) {
  * env lebih dulu (lihat builtin_id_for_name). */
 static Value call_builtin_value(int id, Node *call, Env *env) {
     err_node_pos(call->left);   /* error jumlah argumen menunjuk nama builtin */
+    if (call_has_kwargs(call)) {
+        if (call->left->type == NODE_IDENT)
+            cp_report("Error line %d: builtin function '%.*s' does not accept keyword arguments\n",
+                      call->line, call->left->name_len, call->left->name);
+        else
+            cp_report("Error line %d: builtin function does not accept keyword arguments\n",
+                      call->line);
+        cp_abort();
+    }
     switch (id) {
         case CP_BI_PRINT:  return builtin_print(call, env);
         case CP_BI_INPUT:  return builtin_input(call, env);
@@ -1125,7 +1358,8 @@ static Value eval_call(Node *n, Env *env) {
     }
     err_node_pos(n->left);   /* error aritmetika panggilan menunjuk callee */
     Value result = f.fn->is_async
-        ? spawn_function_call(f, n->args, n->arg_count, env, n->line)
+        ? spawn_function_call(f, n->args, n->arg_names, n->arg_name_lens,
+                              n->arg_count, env, n->line)
         : call_function(n, f, env);
     return result;
 }
@@ -1372,6 +1606,8 @@ static int eval_stmt(Node *n, Env *env) {
         }
         case NODE_INDEX_ASSIGN:
             return assign_index(n, env);
+        case NODE_MEMBER_ASSIGN:
+            return assign_member(n, env);
         case NODE_COMPOUND_ASSIGN:
             return assign_compound(n, env);
         case NODE_FUNC: {
@@ -1530,7 +1766,7 @@ static int eval_stmt(Node *n, Env *env) {
 static void exec_top(Node *stmt, Env *env, int echo) {
     if (echo) {
         switch (stmt->type) {
-            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_RETURN:
+            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_MEMBER_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_RETURN:
             case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
             case NODE_BREAK: case NODE_CONTINUE:
                 break;

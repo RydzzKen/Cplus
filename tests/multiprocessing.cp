@@ -130,3 +130,20 @@ cl.release()
 cl.close()
 
 if multiprocessing_native.get_context() != "fork" { error("native get_context salah") }
+
+# Fase 4: kwargs + member assignment harus bersih (termasuk hook __setattr__).
+fn _mp_kw_worker(q, nilai) { q.put(nilai + 1) }
+let qkw = multiprocessing.Queue()
+let pkw = multiprocessing.Process(target=_mp_kw_worker, args=[qkw, 41], name="kw")
+pkw.daemon = false
+if pkw.daemon != false { error("daemon assignment salah") }
+pkw.start()
+if qkw.get(2000) != 42 { error("kwargs process salah") }
+if pkw.join(2000) == false or pkw.exitcode != 0 { error("join kwargs salah") }
+pkw.close()
+qkw.close()
+
+let ns_kw = {"x": 1}
+ns_kw.x = 2
+ns_kw.y = 3
+if ns_kw.x != 2 or ns_kw.y != 3 { error("member assignment dict salah") }
