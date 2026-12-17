@@ -44,6 +44,12 @@ ifeq ($(shell uname -s 2>/dev/null),Linux)
 LDLIBS += -ldl
 endif
 
+# Named POSIX semaphores (sem_open/close/unlink) are not provided by bionic.
+# Termux exposes them via libandroid-posix-semaphore.
+ifeq ($(shell uname -o 2>/dev/null),Android)
+LDLIBS += -landroid-posix-semaphore
+endif
+
 # Modul `compression_native` memakai zlib bila tersedia. Tanpanya interpreter
 # tetap dibangun; fungsi kompresi melaporkan bahwa zlib tidak tersedia.
 ZLIB_CFLAGS ?= $(shell pkg-config --cflags zlib 2>/dev/null)
