@@ -438,18 +438,29 @@ static int fetch_remote_version(const char *tmp, const char *tag,
     return fetch_version(RAW_MASTER, tmp, out, cap, err, errcap);
 }
 
+#define TAGS_URL "https://api.github.com/repos/" REPO_SLUG "/tags?per_page=100"
+#define MAX_TAGS 20
+
+typedef struct {
+    char names[MAX_TAGS][64];
+    int count;
+} TagList;
+
 /* Daftar tag rilis dari GitHub API untuk pesan tag-tidak-ditemukan (#11).
- * Hanya dicoba pada channel default (tanpa override base URL pengujian);
- * kegagalan apa pun berarti daftar kosong, bukan error baru. */
-static int fetch_available_tags(const char *tmp, char *out, size_t cap) {
-    out[0] = '\0';
-    const char *override = getenv("CPLUS_UPGRADE_BASE_URL");
-    if (override && *override) return 0;
+ * Urutan API dipertahankan (terbaru lebih dulu); kegagalan apa pun berarti
+ * daftar kosong, bukan error baru. */
+static int fetch_available_tags(const char *tmp, TagList *out) {
+    out->count = 0;
+    const char *base_override = getenv("CPLUS_UPGRADE_BASE_URL");
+    const char *tags_url = getenv("CPLUS_UPGRADE_TAGS_URL");
+    if (base_override && *base_override) {
+        if (!tags_url || !*tags_url) return 0;
+    } else if (!tags_url || !*tags_url) {
+        tags_url = TAGS_URL;
+    }
     char path[PATH_MAX], err[256];
     if (!sys_join_path(path, sizeof path, tmp, "tags.json")) return 0;
-    if (!cp_download("https://api.github.com/repos/" REPO_SLUG "/tags?per_page=100",
-                     path, err, sizeof err))
-        return 0;
+    if (!cp_download(tags_url, path, err, sizeof err)) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     char *doc = malloc(1 << 20);
@@ -468,31 +479,52 @@ static int fetch_available_tags(const char *tmp, char *out, size_t cap) {
         char *close = strchr(open + 1, '"');
         if (!close) break;
         size_t len = (size_t)(close - open - 1);
-        if (len > 0 && len < 64 &&
-            snprintf(out + strlen(out), cap - strlen(out), "%s%.*s",
-                     found ? ", " : "", (int)len, open + 1) < (int)cap)
+        if (len > 0 && len < sizeof out->names[0]) {
+            memcpy(out->names[found], open + 1, len);
+            out->names[found][len] = '\0';
             found++;
-        if (found >= 20) break;
+        }
+        if (found >= MAX_TAGS) break;
         p = close + 1;
         if (!*p) break;
     }
     free(doc);
+    out->count = found;
     return found > 0;
 }
 
-/* 404 / base override pada tag eksplisit: sebutkan tag-nya dan daftar tag
- * yang valid, bukan error HTTP mentah (#11). */
+/* 404 / base override pada tag eksplisit: sebutkan tag-nya, sarankan tag
+ * terdekat bila ada, dan tampilkan daftar tag yang valid, bukan error HTTP
+ * mentah (#11). */
 static void report_tag_not_found(const char *tag, const char *err,
                                  const char *tmp) {
-    char tags[1024];
-    ui_error("tag '%s' not found%s%s", tag,
-             err && *err ? ": " : "", err ? err : "");
-    if (fetch_available_tags(tmp, tags, sizeof tags))
-        fprintf(stderr, "  Available tags: %s\n", tags);
+    TagList list;
+    int have_tags = fetch_available_tags(tmp, &list);
+    const char *suggestion = NULL;
+    if (have_tags) {
+        const char *names[MAX_TAGS];
+        for (int i = 0; i < list.count; i++) names[i] = list.names[i];
+        suggestion = cp_suggest_tag(tag, names, list.count);
+    }
+    if (suggestion)
+        ui_error("tag '%s' not found%s%s. Did you mean %s?", tag,
+                 err && *err ? ": " : "", err ? err : "", suggestion);
     else
+        ui_error("tag '%s' not found%s%s", tag,
+                 err && *err ? ": " : "", err ? err : "");
+    if (have_tags) {
+        fprintf(stderr, "  Available tags: ");
+        for (int i = 0; i < list.count; i++) {
+            if (i > 0) fputs(", ", stderr);
+            fputs(list.names[i], stderr);
+            if (i == 0) fputs(" (latest)", stderr);
+        }
+        fputc('\n', stderr);
+    } else {
         fprintf(stderr, "  See https://github.com/%s/releases for available tags;\n"
                         "  tags look like 'v1.2' (the leading 'v' is optional).\n",
                 REPO_SLUG);
+    }
 }
 
 static int tag_fetch_is_not_found(const char *err) {

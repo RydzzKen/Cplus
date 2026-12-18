@@ -38,6 +38,16 @@ int main(void) {
     check(cp_version_cmp("1.2.3", "1.2.3-rc1") > 0, "rilis > pre-release");
     check(cp_version_cmp("1.0", "1.0.0") == 0, "segmen versi hilang = 0");
 
+    const char *tags[] = { "v1.7.2", "v1.7.1", "v1.7.0", "v1.6.0", "v1.0" };
+    const char *s = cp_suggest_tag("v1", tags, 5);
+    check(s && strcmp(s, "v1.7.2") == 0, "saran tag: prefix pilih terbaru");
+    s = cp_suggest_tag("v1.7.3", tags, 5);
+    check(s && strcmp(s, "v1.7.2") == 0, "saran tag: typo Levenshtein");
+    s = cp_suggest_tag("v1.7", tags, 5);
+    check(s && strcmp(s, "v1.7.2") == 0, "saran tag: prefix minor pilih terbaru");
+    check(cp_suggest_tag("v9.9.9", tags, 5) == NULL,
+          "saran tag: tanpa kandidat dekat");
+
     if (failures) {
         printf("unit: %d gagal\n", failures);
         return 1;

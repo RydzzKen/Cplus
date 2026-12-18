@@ -691,10 +691,39 @@ EOF
     esac
 
     # Tag tidak ada: pesan jelas menyebut tag, bukan 404 mentah (#11).
-    mkdir -p "$upgrade_tmp/empty-tags"
+    mkdir -p "$upgrade_tmp/empty-tags" "$upgrade_tmp/tags"
     expect_err "upgrade tag tidak ada: pesan jelas" "tag 'v0.0.0-nope' not found" 1 \
         env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
         "$CPLUS" upgrade --yes --version v0.0.0-nope --prefix "$upgrade_tmp/tag-prefix"
+
+    # Tag tidak ada: saran prefix/typo + penanda latest (#13).
+    cat > "$upgrade_tmp/tags/tags.json" <<'EOF'
+[
+  {"name": "v1.7.2"},
+  {"name": "v1.7.1"},
+  {"name": "v1.7.0"},
+  {"name": "v1.0"}
+]
+EOF
+    expect_err "upgrade tag prefix: saran tag terbaru" "Did you mean v1.7.2?" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
+            CPLUS_UPGRADE_TAGS_URL="file://$upgrade_tmp/tags/tags.json" \
+        "$CPLUS" upgrade --yes --version v1 --prefix "$upgrade_tmp/tag-prefix"
+    expect_err "upgrade tag typo: saran Levenshtein" "Did you mean v1.7.2?" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
+            CPLUS_UPGRADE_TAGS_URL="file://$upgrade_tmp/tags/tags.json" \
+        "$CPLUS" upgrade --yes --version v1.7.3 --prefix "$upgrade_tmp/tag-prefix"
+    expect_err "upgrade daftar tag: tanda latest" "v1.7.2 (latest)" 1 \
+        env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
+            CPLUS_UPGRADE_TAGS_URL="file://$upgrade_tmp/tags/tags.json" \
+        "$CPLUS" upgrade --yes --version v0.0.0-nope --prefix "$upgrade_tmp/tag-prefix"
+    no_match_out=$(env CPLUS_UPGRADE_BASE_URL="file://$upgrade_tmp/empty-tags" \
+        CPLUS_UPGRADE_TAGS_URL="file://$upgrade_tmp/tags/tags.json" \
+        "$CPLUS" upgrade --yes --version v9.9.9 --prefix "$upgrade_tmp/tag-prefix" 2>&1)
+    case "$no_match_out" in
+        *"Did you mean"*) bad "tag tanpa kandidat dekat: tanpa saran" "$no_match_out" ;;
+        *) ok "tag tanpa kandidat dekat: tanpa saran" ;;
+    esac
 else
     echo "  skip  upgrade binary (platform atau sha256sum tidak tersedia)"
 fi

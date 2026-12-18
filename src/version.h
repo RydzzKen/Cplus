@@ -6,4 +6,11 @@
  * diperlakukan sebagai pre-release (lebih kecil dari rilis final). */
 int cp_version_cmp(const char *a, const char *b);
 
+/* Sarankan tag terdekat untuk tag yang tidak ditemukan. `tags` diurutkan dari
+ * terbaru ke terlama (seperti respons GitHub API). Utamakan kecocokan prefix
+ * (pilih yang terbaru), lalu jarak Levenshtein <= 2 (jarak terkecil; seri
+ * memilih yang terbaru). Mengembalikan NULL bila tidak ada yang dekat. */
+const char *cp_suggest_tag(const char *requested,
+                           const char *const *tags, int count);
+
 #endif
