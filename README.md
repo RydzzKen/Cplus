@@ -702,8 +702,11 @@ let fitur = inquirer.checkbox("Pilih modul:", {
 `select` dan `checkbox` memakai panah atas/bawah, Spasi, dan Enter; `secret` membungkus
 `secret.read`/`secret.mask`. Di terminal, prompt otomatis berwarna: `?` hijau, opsi aktif `❯` cyan,
 checkbox memakai radio `◉` (terpilih, hijau) dan `◯` (kosong); matikan dengan `"color": false`.
-Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan `Ctrl+C` menghasilkan error
-`KeyboardInterrupt` yang dapat ditangkap `try/catch`.
+Warna tiap bagian dapat diatur lewat `"style": {"pointer": "yellow", "highlighted": "bold yellow"}`
+(token: `questionmark`, `question`, `answer`, `pointer`, `highlighted`, `selected`, `unchecked`,
+`default`, `error`). Kursor disembunyikan sementara selama menu `select`/`checkbox` agar tidak
+berkedip di bawah daftar. Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan
+`Ctrl+C` menghasilkan error `KeyboardInterrupt` yang dapat ditangkap `try/catch`.
 
 ### Argumen baris perintah
 

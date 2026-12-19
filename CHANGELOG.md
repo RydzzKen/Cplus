@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- External `inquirer` package: per-prompt `style` option to customize ANSI colors/modifiers
+  for `questionmark`, `question`, `answer`, `pointer`, `highlighted`, `selected`,
+  `unchecked`, `default`, and `error` (named colors, 256-color, hex, foreground/background,
+  or `"color": false`); cursor is hidden while `select`/`checkbox` waits for keys and
+  restored on finish, error, or `Ctrl+C`.
+
 ## [1.8.2] - 2026-12-19
 
 ### Added

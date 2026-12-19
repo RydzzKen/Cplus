@@ -2358,6 +2358,18 @@ inquirer.secret("PIN?", {"mask": 1})'
     expect_err "inquirer: color bukan boolean" "option 'color' must be a boolean" 1 \
         env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
 inquirer.select("Pilih:", {"choices": ["a"], "color": "ya"})'
+    expect_err "inquirer: style bukan dictionary" "option 'style' must be a dictionary" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "style": "red"})'
+    expect_err "inquirer: style key tak dikenal" "unknown key 'pointerr'" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "style": {"pointerr": "red"}})'
+    expect_err "inquirer: style nilai bukan string" "style 'pointer' must be a string" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "style": {"pointer": 1}})'
+    expect_err "inquirer: warna style tidak valid" "invalid color 'ungu'" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "style": {"pointer": "ungu"}})'
     expect_eq "inquirer_native: is_tty non-tty" "false" \
         "$("$CPLUS" -e 'import "inquirer_native"
 print(inquirer_native.is_tty())')"

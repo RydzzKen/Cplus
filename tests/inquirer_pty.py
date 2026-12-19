@@ -140,9 +140,12 @@ def main():
         [b"\x1b[A", b"\x1b[B", b"\x1b[B", b"\r"],
         b"PICK C",
     )
-    for marker in (b"\x1b[1;32m?", b"\x1b[1;36m", "\u276f".encode()):
+    for marker in (b"\x1b[1;32m?", b"\x1b[1;36m", "\u276f".encode(),
+                   b"\x1b[?25l", b"\x1b[?25h"):
         if marker not in output:
             raise AssertionError(f"colored select UI missing {marker!r}: {output!r}")
+    if output.index(b"\x1b[?25l") > output.index(b"\x1b[?25h"):
+        raise AssertionError(f"cursor hide/show order wrong: {output!r}")
 
     run_case(
         cplus,
@@ -163,7 +166,8 @@ def main():
         [b" ", b"\x1b[B", b"\x1b[B", b" ", b"\r"],
         b"CHECK 2 harbor logging",
     )
-    for marker in ("\u25c9".encode(), "\u25ef".encode(), b"\x1b[1;32m", b"\x1b[2m"):
+    for marker in ("\u25c9".encode(), "\u25ef".encode(), b"\x1b[1;32m", b"\x1b[2m",
+                   b"\x1b[?25l", b"\x1b[?25h"):
         if marker not in output:
             raise AssertionError(f"radio checkbox UI missing {marker!r}: {output!r}")
 
@@ -179,6 +183,30 @@ def main():
     for marker in (b"\x1b[1;", b"\x1b[2m", b"\x1b[3"):
         if marker in output:
             raise AssertionError(f"color:false still emitted {marker!r}: {output!r}")
+
+    output = run_case(
+        cplus,
+        'import "inquirer"\n'
+        'let v = inquirer.select("Pilih:", {\n'
+        '  "choices": ["A", "B"],\n'
+        '  "style": {\n'
+        '    "questionmark": "#ff8800",\n'
+        '    "question": "underline",\n'
+        '    "pointer": "yellow",\n'
+        '    "highlighted": "bold magenta bg:#112233",\n'
+        '    "answer": "bold green"\n'
+        '  }\n'
+        '})\n'
+        'print("PICK", v)',
+        b"Pilih:",
+        [b"\r"],
+        b"PICK A",
+    )
+    for marker in (b"\x1b[38;2;255;136;0m?", b"\x1b[4mPilih:",
+                   b"\x1b[33m\xe2\x9d\xaf", b"\x1b[1;35;48;2;17;34;51mA",
+                   b"\x1b[1;32mA"):
+        if marker not in output:
+            raise AssertionError(f"custom style missing {marker!r}: {output!r}")
 
     run_case(
         cplus,
@@ -276,6 +304,8 @@ def main():
     status = proc.wait(timeout=1)
     if status != 0 or b"CAUGHT KeyboardInterrupt" not in output:
         raise AssertionError(f"caught Ctrl+C failed ({status}): {output!r}")
+    if b"\x1b[?25h" not in output:
+        raise AssertionError(f"cursor was not restored after caught Ctrl+C: {output!r}")
     if not terminal_restored(slave):
         raise AssertionError("terminal mode was not restored after caught Ctrl+C")
     os.close(master)
@@ -293,6 +323,8 @@ def main():
     status = proc.wait(timeout=1)
     if status != 130:
         raise AssertionError(f"uncaught Ctrl+C status was {status}: {output!r}")
+    if b"\x1b[?25h" not in output:
+        raise AssertionError(f"cursor was not restored after uncaught Ctrl+C: {output!r}")
     if not terminal_restored(slave):
         raise AssertionError("terminal mode was not restored after uncaught Ctrl+C")
     os.close(master)

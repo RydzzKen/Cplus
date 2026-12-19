@@ -1132,6 +1132,11 @@ let pin = inquirer.secret("PIN:", {"mask": "*"})
 - `secret(prompt [, opts])` memakai `secret.read` atau `secret.mask` bila `mask` diberikan.
 - Di terminal, prompt otomatis memakai warna ANSI dan simbol InquirerPy: `?`, `❯` untuk opsi aktif,
   `◉`/`◯` untuk radio checkbox. Opsi `"color": false` mematikan warna; output non-TTY otomatis polos.
+- Warna dapat diatur per prompt dengan `"style": {...}`: token `questionmark`, `question`, `answer`,
+  `pointer`, `highlighted`, `selected`, `unchecked`, `default`, `error`. Nilai gaya berupa nama warna
+  (`yellow`, `bright_cyan`), kode 256 (`208`), hex (`#ff8800`), latar `bg:...`, dan modifier (`bold`,
+  `dim`, `underline`, ...), mis. `"highlighted": "bold yellow bg:#112233"`. Kursor disembunyikan
+  selama memilih di `select`/`checkbox` dan dipulihkan setelah selesai/error/`Ctrl+C`.
 - Driver `inquirer_native.read_key()` mengembalikan nama tombol (`up`, `down`, `left`, `right`,
   `home`, `end`, `enter`, `space`, `tab`, `backspace`, `escape`, `ctrl_c`, ...) atau satu karakter,
   dan membutuhkan terminal interaktif `/dev/tty`. `inquirer_native.is_tty()` melaporkan apakah
