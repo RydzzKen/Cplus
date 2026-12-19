@@ -1130,10 +1130,13 @@ let pin = inquirer.secret("PIN:", {"mask": "*"})
   panah atas/bawah, Home/End, `k`/`j`, Spasi untuk checkbox, `a` untuk pilih semua, Enter untuk
   selesai. `default` select berupa nilai string atau indeks; `default` checkbox berupa array string.
 - `secret(prompt [, opts])` memakai `secret.read` atau `secret.mask` bila `mask` diberikan.
+- Di terminal, prompt otomatis memakai warna ANSI dan simbol InquirerPy: `?`, `❯` untuk opsi aktif,
+  `◉`/`◯` untuk radio checkbox. Opsi `"color": false` mematikan warna; output non-TTY otomatis polos.
 - Driver `inquirer_native.read_key()` mengembalikan nama tombol (`up`, `down`, `left`, `right`,
   `home`, `end`, `enter`, `space`, `tab`, `backspace`, `escape`, `ctrl_c`, ...) atau satu karakter,
-  dan membutuhkan terminal interaktif `/dev/tty`. Mode raw dipulihkan setelah tombol, error, atau
-  sinyal; `Ctrl+C` menjadi error `KeyboardInterrupt` yang dapat ditangkap.
+  dan membutuhkan terminal interaktif `/dev/tty`. `inquirer_native.is_tty()` melaporkan apakah
+  stdout terhubung ke terminal. Mode raw dipulihkan setelah tombol, error, atau sinyal; `Ctrl+C`
+  menjadi error `KeyboardInterrupt` yang dapat ditangkap.
 
 ## Waktu dan tanggal
 

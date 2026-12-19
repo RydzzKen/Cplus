@@ -2355,12 +2355,21 @@ inquirer.text("Nama?", {"validate": true})'
     expect_err "inquirer: mask bukan string" "option 'mask' must be a string" 1 \
         env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
 inquirer.secret("PIN?", {"mask": 1})'
+    expect_err "inquirer: color bukan boolean" "option 'color' must be a boolean" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "color": "ya"})'
+    expect_eq "inquirer_native: is_tty non-tty" "false" \
+        "$("$CPLUS" -e 'import "inquirer_native"
+print(inquirer_native.is_tty())')"
     expect_err "inquirer_native: fungsi tak ada" "has no function 'nope'" 1 \
         "$CPLUS" -e 'import "inquirer_native"
 inquirer_native.nope()'
     expect_err "inquirer_native: argumen read_key" "requires 0 argument(s)" 1 \
         "$CPLUS" -e 'import "inquirer_native"
 inquirer_native.read_key(1)'
+    expect_err "inquirer_native: argumen is_tty" "requires 0 argument(s)" 1 \
+        "$CPLUS" -e 'import "inquirer_native"
+inquirer_native.is_tty(1)'
     if command -v python3 >/dev/null 2>&1; then
         if HOME="$inquirer_home" python3 tests/inquirer_pty.py "$CPLUS"; then
             ok "inquirer: prompt interaktif dan pemulihan terminal"

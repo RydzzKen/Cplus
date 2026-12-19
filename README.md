@@ -56,7 +56,7 @@ for i in range(10) {
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
 - Modul `multiprocessing` untuk paralelisme multicore: `Process`, `Queue`, `Pipe`, `Pool`, sync lintas proses (`Lock`/`Event`/`Semaphore`/`Barrier`), `with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`, `Value`, `Array`, serta start method `fork`/`spawn`/`forkserver`
 - **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
-- **Prompt CLI interaktif**: driver native `inquirer_native` untuk membaca tombol terminal mode raw dan paket external `inquirer` (`text`, `confirm`, `select`, `checkbox`, `secret`) dengan `KeyboardInterrupt` yang dapat ditangkap
+- **Prompt CLI interaktif**: driver native `inquirer_native` (`read_key`, `is_tty`) dan paket external `inquirer` (`text`, `confirm`, `select`, `checkbox`, `secret`) dengan UI berwarna ala InquirerPy (`?`, `❯`, radio `◉`/`◯`) dan `KeyboardInterrupt` yang dapat ditangkap
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
@@ -700,8 +700,10 @@ let fitur = inquirer.checkbox("Pilih modul:", {
 ```
 
 `select` dan `checkbox` memakai panah atas/bawah, Spasi, dan Enter; `secret` membungkus
-`secret.read`/`secret.mask`. Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan
-`Ctrl+C` menghasilkan error `KeyboardInterrupt` yang dapat ditangkap `try/catch`.
+`secret.read`/`secret.mask`. Di terminal, prompt otomatis berwarna: `?` hijau, opsi aktif `❯` cyan,
+checkbox memakai radio `◉` (terpilih, hijau) dan `◯` (kosong); matikan dengan `"color": false`.
+Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan `Ctrl+C` menghasilkan error
+`KeyboardInterrupt` yang dapat ditangkap `try/catch`.
 
 ### Argumen baris perintah
 

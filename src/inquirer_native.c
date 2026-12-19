@@ -266,16 +266,18 @@ static Value read_key(int line) {
 
 Value inquirer_native_call(int line, const char *fn, int fnlen,
                              Value *args, int argc) {
-    if (!fn_is(fn, fnlen, "read_key")) {
+    int is_tty = fn_is(fn, fnlen, "is_tty");
+    if (!is_tty && !fn_is(fn, fnlen, "read_key")) {
         cp_report("Error line %d: module 'inquirer_native' has no function '%.*s'\n",
                   line, fnlen, fn);
         cp_abort();
     }
     if (argc != 0) {
-        cp_report("Error line %d: inquirer_native.read_key() requires 0 argument(s)\n",
-                  line);
+        cp_report("Error line %d: inquirer_native.%.*s() requires 0 argument(s)\n",
+                  line, fnlen, fn);
         cp_abort();
     }
     (void)args;
+    if (is_tty) return value_bool(isatty(STDOUT_FILENO) == 1);
     return read_key(line);
 }

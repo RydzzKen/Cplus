@@ -131,7 +131,7 @@ def main():
     cplus = sys.argv[1]
     require_tty(cplus)
 
-    run_case(
+    output = run_case(
         cplus,
         'import "inquirer"\n'
         'let v = inquirer.select("Pilih:", {"choices": ["C+", "Python", "C"], "default": "Python"})\n'
@@ -140,6 +140,9 @@ def main():
         [b"\x1b[A", b"\x1b[B", b"\x1b[B", b"\r"],
         b"PICK C",
     )
+    for marker in (b"\x1b[1;32m?", b"\x1b[1;36m", "\u276f".encode()):
+        if marker not in output:
+            raise AssertionError(f"colored select UI missing {marker!r}: {output!r}")
 
     run_case(
         cplus,
@@ -151,7 +154,7 @@ def main():
         b"PICK B",
     )
 
-    run_case(
+    output = run_case(
         cplus,
         'import "inquirer"\n'
         'let v = inquirer.checkbox("Fitur:", {"choices": ["harbor", "sqlite", "logging"]})\n'
@@ -160,6 +163,22 @@ def main():
         [b" ", b"\x1b[B", b"\x1b[B", b" ", b"\r"],
         b"CHECK 2 harbor logging",
     )
+    for marker in ("\u25c9".encode(), "\u25ef".encode(), b"\x1b[1;32m", b"\x1b[2m"):
+        if marker not in output:
+            raise AssertionError(f"radio checkbox UI missing {marker!r}: {output!r}")
+
+    output = run_case(
+        cplus,
+        'import "inquirer"\n'
+        'let v = inquirer.select("Pilih:", {"choices": ["A", "B"], "color": false})\n'
+        'print("PICK", v)',
+        b"Pilih:",
+        [b"\r"],
+        b"PICK A",
+    )
+    for marker in (b"\x1b[1;", b"\x1b[2m", b"\x1b[3"):
+        if marker in output:
+            raise AssertionError(f"color:false still emitted {marker!r}: {output!r}")
 
     run_case(
         cplus,
