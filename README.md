@@ -45,7 +45,7 @@ for i in range(10) {
 - Modul `uuid` (RFC 4122/9562): `v4`, `v7`, `is_valid`, `parse`, `to_bytes`, `from_bytes`, `version`, dan `variant`
 - Modul `binary` ala Python `struct`: `pack`, `unpack`, `unpack_one`, `size`, dengan endianness dan pengulangan
 - Modul `csv` (RFC 4180): `parse`, `parse_objects`, `stringify`, `read`, `read_objects`, dan `write`
-- Modul `argparse` (bawaan): `create`, `add`, `find_spec`, `usage`, `convert_value`, dan `parse` untuk flag panjang/pendek, tipe `string`/`int`/`float`/`bool`, nilai default, flag wajib, `--flag=nilai`, `--`, serta `-h`/`--help`
+- Modul `argparse` (bawaan): `create`, `add`, `find_spec`, `usage`, `set_help`, `convert_value`, dan `parse` untuk flag panjang/pendek, tipe `string`/`int`/`float`/`bool`, nilai default, flag wajib, `--flag=nilai`, `--`, serta `-h`/`--help`
 - Modul `logging` terstruktur: level DEBUG–CRITICAL, instance logger, handler console/file/fungsi, dan field dictionary
 - Modul `compression_native` (butuh zlib): gzip, zlib, raw deflate, `crc32`, dan `adler32`
 - Modul `process` untuk output mentah tanpa newline: `write`, `write_err`, dan `flush`
@@ -1212,6 +1212,7 @@ print(r["args"])                      # argumen posisional
 | `argparse.add(p, name[, opts])` | daftarkan flag; opsi `type`, `short`, `default`, `required`, `help` |
 | `argparse.find_spec(p, name)` | spec flag berdasarkan nama panjang atau pendek; `nil` kalau tidak ada |
 | `argparse.usage(p)` | cetak deskripsi dan daftar opsi ke stdout; mengembalikan `nil` |
+| `argparse.set_help(p, fn)` | pasang formatter bantuan; `fn(p)` mengembalikan string, `nil` = template bawaan, `set_help(p, nil)` mereset |
 | `argparse.convert_value(flag, spec, raw)` | konversi string `raw` sesuai `spec.type` |
 | `argparse.parse(p)` | kembalikan `{"values": {...}, "args": [...]}` dari argumen skrip |
 
@@ -1220,6 +1221,21 @@ dengan awalan tanda hubung (mis. `"-n"`) dan dipetakan ke spec yang sama. Nilai
 default diisi sebelum argumen diproses; flag `bool` bernilai `false` kecuali
 diberikan atau default-nya truthy. Flag wajib yang tidak diberikan dan tidak
 punya nilai default menghasilkan error.
+
+Tampilan bantuan bisa diganti lewat `argparse.set_help(p, fn)`. Formatter
+dipanggil dengan parser dan mengembalikan string yang dicetak oleh `usage(p)`
+maupun `-h`/`--help`; string dicetak apa adanya (newline ditambahkan bila belum
+ada), sedangkan `nil` memakai template bawaan:
+
+```cplus
+argparse.set_help(p, fn(parser) {
+  let text = "Pemakaian: app [opsi]\n"
+  for s in parser["specs"] {
+    text = text + "  " + s["name"] + "\t" + s["help"] + "\n"
+  }
+  return text
+})
+```
 
 Format argumen: `--flag nilai`, `--flag=nilai`, `--flag` untuk `bool`, `--`
 untuk mengakhiri opsi (sisanya menjadi posisional), serta `-h`/`--help` untuk

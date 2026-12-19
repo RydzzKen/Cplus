@@ -14,6 +14,9 @@ enum {
     ARG_KIND_BOOL
 };
 
+#define HELP_FORMATTER_KEY "help_formatter"
+#define HELP_FORMATTER_KEY_LEN 14
+
 static int fn_is(const char *fn, int fnlen, const char *s) {
     return fnlen == (int)strlen(s) && strncmp(fn, s, (size_t)fnlen) == 0;
 }
@@ -321,11 +324,65 @@ static void out_text(const char *s, int len) {
     if (s && len > 0) fwrite(s, 1, (size_t)len, stdout);
 }
 
-static void print_usage(int line, const char *fn, const Value *p) {
+typedef struct {
+    Value *parser;
+    Value saved;
+} HelpCallState;
+
+/* Kembalikan formatter ke parser. Dipakai juga saat formatter error agar
+ * parser tidak tertinggal tanpa formatter. */
+static void help_call_restore(void *arg) {
+    HelpCallState *state = arg;
+    value_dict_set(state->parser, HELP_FORMATTER_KEY, HELP_FORMATTER_KEY_LEN,
+                   state->saved);
+    state->saved = value_nil();
+}
+
+static void print_usage(int line, const char *fn, Value *p) {
     Value *specs = NULL;
     Value *flags = NULL;
     need_parser(line, fn, p, &specs, &flags);
     (void)flags;
+
+    Value *formatter = value_dict_get(*p, HELP_FORMATTER_KEY,
+                                      HELP_FORMATTER_KEY_LEN);
+    if (formatter && formatter->type != VAL_NIL) {
+        if (formatter->type != VAL_FUNC || !formatter->fn) {
+            cp_report("Error line %d: argparse.%s() requires help formatter "
+                      "to be a function or nil\n", line, fn);
+            cp_abort();
+        }
+
+        HelpCallState state;
+        state.parser = p;
+        state.saved = value_copy(*formatter);
+        /* Sembunyikan formatter selama pemanggilan supaya formatter boleh
+         * memanggil argparse.usage(p) tanpa rekursi. */
+        value_dict_set(p, HELP_FORMATTER_KEY, HELP_FORMATTER_KEY_LEN,
+                       value_nil());
+        cp_cleanup_push(help_call_restore, &state);
+
+        Value call_args[1] = { *p };
+        Value out = eval_call_value(state.saved, call_args, 1, line);
+        if (out.type != VAL_NIL && out.type != VAL_STRING) {
+            value_free(out);
+            cp_report("Error line %d: argparse.%s() requires help formatter "
+                      "to return a string or nil\n", line, fn);
+            cp_abort();
+        }
+
+        int custom = out.type == VAL_STRING;
+        if (custom && out.slen > 0) {
+            out_text(out.sval, out.slen);
+            if (out.sval[out.slen - 1] != '\n') fputc('\n', stdout);
+            fflush(stdout);
+        }
+        value_free(out);
+        help_call_restore(&state);
+        cp_cleanup_pop(0);
+        if (custom) return;
+    }
+
     Value *desc = value_dict_get(*p, "desc", 4);
     if (desc && desc->type != VAL_NIL) {
         if (desc->type != VAL_STRING) {
@@ -398,6 +455,20 @@ static void print_usage(int line, const char *fn, const Value *p) {
 static Value print_usage_call(int line, const char *fn, int argc, Value *args) {
     want_count(line, fn, argc, 1, 1);
     print_usage(line, fn, &args[0]);
+    return value_nil();
+}
+
+static Value set_help_call(int line, const char *fn, int argc, Value *args) {
+    want_count(line, fn, argc, 2, 2);
+    need_parser(line, fn, &args[0], NULL, NULL);
+    if (args[1].type != VAL_NIL &&
+        (args[1].type != VAL_FUNC || !args[1].fn)) {
+        cp_report("Error line %d: argparse.%s() requires fn to be a function "
+                  "or nil\n", line, fn);
+        cp_abort();
+    }
+    value_dict_set(&args[0], HELP_FORMATTER_KEY, HELP_FORMATTER_KEY_LEN,
+                   value_copy(args[1]));
     return value_nil();
 }
 
@@ -597,6 +668,8 @@ Value argparse_call(int line, const char *fn, int fnlen,
         return find_flag_spec(line, "find_spec", argc, args);
     if (fn_is(fn, fnlen, "usage"))
         return print_usage_call(line, "usage", argc, args);
+    if (fn_is(fn, fnlen, "set_help"))
+        return set_help_call(line, "set_help", argc, args);
     if (fn_is(fn, fnlen, "convert_value"))
         return convert_value_call(line, "convert_value", argc, args);
     if (fn_is(fn, fnlen, "parse"))

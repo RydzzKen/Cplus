@@ -164,6 +164,46 @@ expect_eq "argparse: --help keluar 0 sebelum required" "Options:
 let p = argparse.create()
 argparse.add(p, "--wajib", {"required": true})
 argparse.parse(p)' -h 2>&1)"
+expect_eq "argparse: custom help" "Pemakaian: app [opsi]
+  --nama	nama pengguna
+  --verbose	mode detail" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--nama", {"short": "-n", "help": "nama pengguna"})
+argparse.add(p, "--verbose", {"type": "bool", "help": "mode detail"})
+argparse.set_help(p, fn(parser) {
+  let t = "Pemakaian: app [opsi]\n"
+  for s in parser["specs"] {
+    t = t + "  " + s["name"] + "\t" + s["help"] + "\n"
+  }
+  return t
+})
+argparse.parse(p)' --help 2>&1)"
+expect_eq "argparse: usage memakai formatter" "CUSTOM" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.set_help(p, fn(parser) { return "CUSTOM" })
+argparse.usage(p)')"
+expect_eq "argparse: set_help nil mengembalikan template" "Options:
+  -h, --help	Show this help message" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.set_help(p, fn(parser) { return "CUSTOM" })
+argparse.set_help(p, nil)
+argparse.usage(p)')"
+expect_eq "argparse: formatter boleh memanggil usage" \
+    "$(printf 'Options:\n  --x <string>\t\n  -h, --help\tShow this help message')" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--x")
+argparse.set_help(p, fn(parser) { argparse.usage(parser); return "" })
+argparse.parse(p)' -h 2>&1)"
+expect_err "argparse: formatter return bukan string" "requires help formatter to return a string or nil" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.set_help(p, fn(parser) { return 1 }); argparse.parse(p)' -h
+expect_err "argparse: set_help butuh fungsi" "requires fn to be a function or nil" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.set_help(p, 1)'
+expect_err "argparse: jumlah argumen set_help" "argparse.set_help() requires 2 argument(s)" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.set_help(p)'
 expect_eq "argparse: error dapat ditangkap" "ditangkap" \
     "$("$CPLUS" -e 'import "argparse"
 let p = argparse.create()

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `argparse.set_help(p, fn)` customizes help output for both `argparse.usage(p)` and
+  `-h`/`--help`; `fn(p)` returns the text to print, `nil` keeps the default template, and
+  `set_help(p, nil)` resets it.
+
 ## [1.8.3] - 2026-12-19
 
 ### Added

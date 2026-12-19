@@ -1054,9 +1054,11 @@ print(r["values"]["--nama"], r["values"]["--umur"], r["values"]["--verbose"], r[
 ```
 
 - `create([desc])`, `add(p, name[, opts])`, `find_spec(p, name)`, `usage(p)`,
-  `convert_value(flag, spec, raw)`, dan `parse(p)`.
+  `set_help(p, fn)`, `convert_value(flag, spec, raw)`, dan `parse(p)`.
 - Opsi `add`: `type` (`string` default, `int`, `float`, `bool`), `short` (mis. `-n`),
   `default`, `required` (boolean), `help`.
+- `set_help(p, fn)` mengganti tampilan `usage(p)` dan `-h`/`--help`: `fn(p)` mengembalikan
+  string (dicetak apa adanya), `nil` memakai template bawaan, dan `set_help(p, nil)` mereset.
 - `parse` mengembalikan `{"values": {...}, "args": [...]}`. Mendukung `--flag nilai`,
   `--flag=nilai`, `bool` tanpa nilai, `--` untuk mengakhiri opsi, dan `-h`/`--help`
   (cetak usage lalu exit 0).
