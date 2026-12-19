@@ -14,6 +14,7 @@
 #include "csv.h"
 #include "compression.h"
 #include "secret.h"
+#include "inquirer_native.h"
 #include "sqlite.h"
 #include "threading.h"
 #include "supervisor.h"
@@ -1905,6 +1906,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
     else if (strcmp(mod, "compression_native") == 0)
         r = compression_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "secret") == 0) r = secret_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "inquirer_native") == 0)
+        r = inquirer_native_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "sqlite_native") == 0)
         r = sqlite_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "threading") == 0)

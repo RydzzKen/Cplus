@@ -31,6 +31,7 @@ Ringkasan sintaks dan fitur C+ v1.8.0. Untuk penjelasan lebih panjang dan contoh
 - [Modul logging](#modul-logging)
 - [Modul crypto](#modul-crypto)
 - [Modul secret](#modul-secret)
+- [Modul inquirer (paket external)](#modul-inquirer-paket-external)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Multiprocessing](#multiprocessing)
 - [Threading](#threading)
@@ -1095,6 +1096,44 @@ menyembunyikan karakter aslinya. Backspace, Ctrl+U (hapus baris), input UTF-8 (s
 codepoint), dan Ctrl+C didukung. `mask` harus satu karakter ASCII printable. Seperti `read`, fungsi ini
 butuh terminal interaktif dan memulihkan terminal saat selesai, error, atau menerima sinyal.
 Lihat `examples/secret.cp`; contoh HMAC/PBKDF2 ada di `examples/crypto-kdf.cp` (memerlukan OpenSSL).
+
+## Modul inquirer (paket external)
+
+Paket registry `inquirer` menyediakan prompt CLI interaktif ala InquirerPy memakai driver bawaan
+`inquirer_native`. Pasang dengan `cplus install inquirer`; source-nya ada di
+[`cplus-registry/packages/inquirer`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/inquirer).
+
+```cplus
+import "inquirer"
+
+let nama = inquirer.text("Nama?", {
+  "default": "Anonim",
+  "validate": fn(v) {
+    if len(v) < 2 { return "Minimal 2 karakter" }
+    return true
+  }
+})
+let lanjut = inquirer.confirm("Lanjut?", {"default": true})
+let pilih = inquirer.select("Pilih:", {
+  "choices": ["C+", "Python", "C"],
+  "default": "C+"
+})
+let fitur = inquirer.checkbox("Modul:", {
+  "choices": ["harbor", "sqlite", "logging"]
+})
+let pin = inquirer.secret("PIN:", {"mask": "*"})
+```
+
+- `text(prompt [, opts])` membaca satu baris; opsi `default` dan `validate` (kembalikan `true` atau
+  pesan error string). `confirm(prompt [, opts])` mengembalikan boolean dengan `[Y/n]`/`[y/N]`.
+- `select(prompt, opts)` dan `checkbox(prompt, opts)` memerlukan `choices` array string. Navigasi
+  panah atas/bawah, Home/End, `k`/`j`, Spasi untuk checkbox, `a` untuk pilih semua, Enter untuk
+  selesai. `default` select berupa nilai string atau indeks; `default` checkbox berupa array string.
+- `secret(prompt [, opts])` memakai `secret.read` atau `secret.mask` bila `mask` diberikan.
+- Driver `inquirer_native.read_key()` mengembalikan nama tombol (`up`, `down`, `left`, `right`,
+  `home`, `end`, `enter`, `space`, `tab`, `backspace`, `escape`, `ctrl_c`, ...) atau satu karakter,
+  dan membutuhkan terminal interaktif `/dev/tty`. Mode raw dipulihkan setelah tombol, error, atau
+  sinyal; `Ctrl+C` menjadi error `KeyboardInterrupt` yang dapat ditangkap.
 
 ## Waktu dan tanggal
 

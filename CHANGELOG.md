@@ -4,6 +4,10 @@
 
 ### Added
 
+- Built-in `inquirer_native.read_key()` driver for reading one terminal keystroke in raw mode
+  (arrows, Home/End, Enter, Space, Tab, Backspace, Ctrl+C/D/U, UTF-8), restoring terminal settings
+  after each key, error, Ctrl+C, or terminating signal. External registry package `inquirer`
+  (`text`, `confirm`, `select`, `checkbox`, `secret`) builds interactive prompts on top of it.
 - First-class `bytes`, `tuple`, `set`, and `range` values: `b"..."`/`b'...'` bytes
   literals with NUL escapes, tuple literals `()`, `(x,)`, `(a, b)` and `tuple(...)`,
   mutable reference-semantics sets with `set(...)`, and `range(...)` as an

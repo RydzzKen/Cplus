@@ -2314,6 +2314,65 @@ else
     echo "  skip  secret PTY (python3 tidak ada)"
 fi
 
+echo "== modul inquirer (external)"
+inquirer_src=${CPLUS_INQUIRER:-}
+if [ -z "$inquirer_src" ]; then
+    for candidate in ../cplus-registry/packages/inquirer/inquirer.cp \
+                     "$HOME/Project/cplus-registry/packages/inquirer/inquirer.cp"; do
+        if [ -f "$candidate" ]; then inquirer_src=$candidate; break; fi
+    done
+fi
+if [ ! -f "$inquirer_src" ]; then
+    echo "  skip  inquirer (registry source tidak ditemukan; set CPLUS_INQUIRER)"
+else
+    inquirer_home=$(mktemp -d)
+    mkdir -p "$inquirer_home/.local/share/cplus/modules"
+    cp "$inquirer_src" "$inquirer_home/.local/share/cplus/modules/inquirer.cp"
+    expect_err "inquirer: prompt bukan string" "prompt must be a string" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.text(1)'
+    expect_err "inquirer: opsi bukan dictionary" "options must be a dictionary" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.confirm("Lanjut?", 1)'
+    expect_err "inquirer: choices kosong" "must not be empty" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": []})'
+    expect_err "inquirer: choices bukan string" "must contain only strings" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.checkbox("Pilih:", {"choices": ["a", 1]})'
+    expect_err "inquirer: default select tidak ada" "not in 'choices'" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.select("Pilih:", {"choices": ["a"], "default": "b"})'
+    expect_err "inquirer: default checkbox bukan array" "option 'default' must be an array" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.checkbox("Pilih:", {"choices": ["a"], "default": "a"})'
+    expect_err "inquirer: default confirm bukan boolean" "option 'default' must be a boolean" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.confirm("Lanjut?", {"default": "ya"})'
+    expect_err "inquirer: validate bukan function" "option 'validate' must be a function" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.text("Nama?", {"validate": true})'
+    expect_err "inquirer: mask bukan string" "option 'mask' must be a string" 1 \
+        env HOME="$inquirer_home" "$CPLUS" -e 'import "inquirer"
+inquirer.secret("PIN?", {"mask": 1})'
+    expect_err "inquirer_native: fungsi tak ada" "has no function 'nope'" 1 \
+        "$CPLUS" -e 'import "inquirer_native"
+inquirer_native.nope()'
+    expect_err "inquirer_native: argumen read_key" "requires 0 argument(s)" 1 \
+        "$CPLUS" -e 'import "inquirer_native"
+inquirer_native.read_key(1)'
+    if command -v python3 >/dev/null 2>&1; then
+        if HOME="$inquirer_home" python3 tests/inquirer_pty.py "$CPLUS"; then
+            ok "inquirer: prompt interaktif dan pemulihan terminal"
+        else
+            bad "inquirer: prompt interaktif dan pemulihan terminal" "PTY test failed"
+        fi
+    else
+        echo "  skip  inquirer PTY (python3 tidak ada)"
+    fi
+    rm -rf "$inquirer_home"
+fi
+
 echo "== modul fs"
 fsdir=$(mktemp -d)
 expect_eq "fs write/read/append" "halo dunia true true" "$("$CPLUS" -e "import \"fs\"

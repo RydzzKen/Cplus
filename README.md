@@ -56,6 +56,7 @@ for i in range(10) {
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
 - Modul `multiprocessing` untuk paralelisme multicore: `Process`, `Queue`, `Pipe`, `Pool`, sync lintas proses (`Lock`/`Event`/`Semaphore`/`Barrier`), `with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`, `Value`, `Array`, serta start method `fork`/`spawn`/`forkserver`
 - **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
+- **Prompt CLI interaktif**: driver native `inquirer_native` untuk membaca tombol terminal mode raw dan paket external `inquirer` (`text`, `confirm`, `select`, `checkbox`, `secret`) dengan `KeyboardInterrupt` yang dapat ditangkap
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
 - **Argumen baris perintah** untuk skrip (`argc()`, `arg(i)`), REPL, dan `-e` untuk kode satu baris
@@ -672,6 +673,35 @@ db.close()
 Gunakan parameter `?` untuk nilai dari pengguna, bukan menyambungkannya ke teks SQL. Nilai `bytes`
 diikat sebagai BLOB dan kolom SQL `BLOB` dikembalikan sebagai `bytes`; `TEXT` boleh berisi byte NUL
 dan dikembalikan sebagai string.
+
+Paket external **`inquirer`** menyediakan prompt CLI interaktif ala InquirerPy di atas driver
+`inquirer_native` di interpreter. Source paket ada di
+[`cplus-registry/packages/inquirer`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/inquirer).
+Pasang dengan `cplus install inquirer`:
+
+```cplus
+import "inquirer"
+
+let nama = inquirer.text("Siapa nama kamu?", {
+  "default": "Anonim",
+  "validate": fn(val) {
+    if len(val) < 2 { return "Minimal 2 karakter" }
+    return true
+  }
+})
+let lanjut = inquirer.confirm("Lanjut?", {"default": true})
+let bahasa = inquirer.select("Pilih bahasa:", {
+  "choices": ["C+", "Python", "C"],
+  "default": "C+"
+})
+let fitur = inquirer.checkbox("Pilih modul:", {
+  "choices": ["harbor", "sqlite", "logging"]
+})
+```
+
+`select` dan `checkbox` memakai panah atas/bawah, Spasi, dan Enter; `secret` membungkus
+`secret.read`/`secret.mask`. Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan
+`Ctrl+C` menghasilkan error `KeyboardInterrupt` yang dapat ditangkap `try/catch`.
 
 ### Argumen baris perintah
 
