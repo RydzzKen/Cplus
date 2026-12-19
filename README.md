@@ -576,6 +576,7 @@ cplus update harbor
 cplus update
 cplus update --yes --force
 cplus list
+cplus show harbor
 cplus list --available
 cplus search kata
 ```
@@ -598,6 +599,10 @@ tetap dipasang sebagai modul, tetapi `cplus install` juga membuat launcher execu
   "app": true
 }
 ```
+
+Registry juga dapat menyediakan field metadata opsional `description`, `author`,
+`author_email`, dan `license`. Nilainya disimpan ke manifest lokal saat `cplus install`
+atau `cplus update`, lalu ditampilkan oleh `cplus show`.
 
 ```sh
 cplus install bytemark
@@ -640,6 +645,14 @@ yang dikenal bila tidak ada nama yang cukup dekat. Modul yang tercatat di manife
 filenya sudah tidak ada di disk dilaporkan sebagai manifest basi (bukan saran typo) dengan
 instruksi memulihkannya lewat `cplus install MODUL`; status "terpasang" selalu mengikuti
 file di disk, sama seperti `cplus list`.
+
+`cplus show MODUL...` menampilkan detail modul terpasang **tanpa jaringan**: versi,
+status (termasuk manifest basi atau file lokal yang tidak tercatat di manifest), lokasi
+file, tipe modul/app beserta launcher, entry, sumber Git, commit, checksum, status
+perubahan lokal, serta metadata `Author`, `Author-email`, `License`, dan `Description`
+bila tersedia. Metadata registry disimpan ke manifest lokal saat `install`/`update`,
+jadi `cplus show` tetap cepat dan offline; manifest v1 lama tetap terbaca dan menampilkan
+petunjuk menjalankan `cplus update MODUL` untuk mengisi metadata.
 
 ```sh
 cplus install float_utils
@@ -1765,7 +1778,7 @@ src/
   dotenv.[ch]   modul bawaan `env` untuk membaca file `.env`
   shell.[ch]    modul bawaan `shell` (jalankan perintah lewat `/bin/sh`)
   net.[ch]      modul bawaan `net` (socket listen/accept/connect/read/write)
-  package.[ch]  perintah CLI `cplus install`, `cplus update`, `cplus list`, dan `cplus search`
+  package.[ch]  perintah CLI `cplus install`, `cplus update`, `cplus list`, `cplus show`, dan `cplus search`
   upgrade.[ch]  perintah CLI `cplus upgrade` (binary release / source)
   download.[ch] unduhan HTTP dengan libcurl atau curl/wget
   sha256.[ch]   verifikasi checksum unduhan
@@ -1829,7 +1842,7 @@ tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 - [x] Modul `json` (`json.get` dengan path)
 - [x] Float, array/list, dan dictionary
 - [x] Instal modul eksternal dari registry (`cplus install`)
-- [x] Discovery modul dari CLI (`cplus list`, `cplus list --available`, `cplus search`) dan saran nama terdekat saat salah ketik pada `cplus install`/`cplus update`
+- [x] Discovery modul dari CLI (`cplus list`, `cplus list --available`, `cplus search`, `cplus show`) dan saran nama terdekat saat salah ketik pada `cplus install`/`cplus update`
 - [x] Modul `shell` untuk menjalankan perintah
 - [x] Pesan error parser yang lebih ramah (token dijelaskan, karakter tak dikenal dan string tak tertutup dilaporkan)
 - [x] Modul `net` (socket) dan modul external `harbor` untuk web server

@@ -194,6 +194,7 @@ static void usage(FILE *out) {
         "  cplus uninstall [--yes] MODULE [MODULE...] remove installed modules\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
         "  cplus list [--available]   list installed modules (or all registry modules)\n"
+        "  cplus show MODULE [MODULE...] show details for installed modules\n"
         "  cplus search TERM          search registry modules by name or description\n"
         "  cplus upgrade [OPTIONS]    update the C+ interpreter itself\n"
         "  cplus FILE [ARGS...]       run a script (read ARGS with argc() / arg(i))\n"
@@ -318,6 +319,37 @@ int main(int argc, char **argv) {
             }
         }
         return package_list(available);
+    }
+    if (argc >= 2 && strcmp(argv[1], "show") == 0) {
+        char **names = calloc((size_t)(argc > 2 ? argc - 2 : 1), sizeof *names);
+        if (!names) {
+            fprintf(stderr, "cplus: out of memory parsing show arguments\n");
+            return 1;
+        }
+        int name_count = 0;
+        for (int j = 2; j < argc; j++) {
+            if (!strcmp(argv[j], "-h") || !strcmp(argv[j], "--help")) {
+                fprintf(stdout,
+                        "Usage: cplus show MODULE [MODULE...]\n"
+                        "Show details for installed modules (offline).\n");
+                free(names);
+                return 0;
+            } else if (argv[j][0] == '-') {
+                fprintf(stderr, "cplus: unknown show option '%s'\n", argv[j]);
+                free(names);
+                return 2;
+            } else {
+                names[name_count++] = argv[j];
+            }
+        }
+        if (name_count == 0) {
+            fprintf(stderr, "cplus: usage: cplus show MODULE [MODULE...]\n");
+            free(names);
+            return 2;
+        }
+        int status = package_show(name_count, names);
+        free(names);
+        return status;
     }
     if (argc >= 2 && strcmp(argv[1], "search") == 0) {
         if (argc < 3) {

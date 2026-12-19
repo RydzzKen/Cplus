@@ -24,13 +24,25 @@
 #define REGISTRY_URL "https://github.com/RydzzKen/cplus-registry.git"
 #define MODULE_NAME_MAX 255
 #define MODULE_VERSION_MAX 127
+#define MODULE_DESCRIPTION_MAX 511
+#define MODULE_AUTHOR_MAX 127
+#define MODULE_AUTHOR_EMAIL_MAX 255
+#define MODULE_LICENSE_MAX 63
 #define MODULE_MANIFEST ".cplus-manifest"
+#define MODULE_MANIFEST_LINE_MAX 16384
 
 typedef struct {
     char name[MODULE_NAME_MAX + 1];
     char version[MODULE_VERSION_MAX + 1];
     char commit[41];
     char checksum[17];
+    char git[PATH_MAX];
+    char entry[PATH_MAX];
+    int app;
+    char description[MODULE_DESCRIPTION_MAX + 1];
+    char author[MODULE_AUTHOR_MAX + 1];
+    char author_email[MODULE_AUTHOR_EMAIL_MAX + 1];
+    char license[MODULE_LICENSE_MAX + 1];
 } InstalledModule;
 
 typedef struct {
@@ -45,6 +57,10 @@ typedef struct {
     char commit[41];
     char entry[PATH_MAX];
     int app;   /* 1 = registry entry memasang launcher command */
+    char description[MODULE_DESCRIPTION_MAX + 1];
+    char author[MODULE_AUTHOR_MAX + 1];
+    char author_email[MODULE_AUTHOR_EMAIL_MAX + 1];
+    char license[MODULE_LICENSE_MAX + 1];
 } RegistryModule;
 
 typedef struct {
@@ -104,6 +120,17 @@ static int valid_entry(const char *s) {
             (len == 2 && part[0] == '.' && part[1] == '.')) return 0;
         if (!*p) break;
         part = (const char *)p + 1;
+    }
+    return 1;
+}
+
+/* Metadata teks (description/author/author_email/license) disimpan di manifest
+ * dengan pemisah tab dan baris, jadi tolak karakter kontrol. */
+static int valid_text_field(const char *s, size_t len, size_t max) {
+    if (!s || len > max) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) return 0;
     }
     return 1;
 }
@@ -203,10 +230,13 @@ static InstalledModule *installed_find(InstalledModules *modules, const char *na
 
 static int installed_set(InstalledModules *modules, const char *name,
                          const char *version, const char *commit,
-                         const char *checksum) {
+                         const char *checksum, const RegistryModule *meta) {
     if (strlen(name) > MODULE_NAME_MAX ||
         strlen(version) > MODULE_VERSION_MAX ||
         !valid_commit(commit) || !valid_checksum(checksum))
+        return 0;
+    if (meta && (strlen(meta->git) >= PATH_MAX ||
+                 strlen(meta->entry) >= PATH_MAX))
         return 0;
     InstalledModule *item = installed_find(modules, name);
     if (!item) {
@@ -223,9 +253,31 @@ static int installed_set(InstalledModules *modules, const char *name,
     if (snprintf(item->name, sizeof item->name, "%s", name) >= (int)sizeof item->name ||
         snprintf(item->version, sizeof item->version, "%s", version) >= (int)sizeof item->version ||
         snprintf(item->commit, sizeof item->commit, "%s", commit) >= (int)sizeof item->commit ||
-        snprintf(item->checksum, sizeof item->checksum, "%s", checksum) >= (int)sizeof item->checksum)
+        snprintf(item->checksum, sizeof item->checksum, "%s", checksum) >= (int)sizeof item->checksum ||
+        snprintf(item->git, sizeof item->git, "%s", meta ? meta->git : "") >= (int)sizeof item->git ||
+        snprintf(item->entry, sizeof item->entry, "%s", meta ? meta->entry : "") >= (int)sizeof item->entry ||
+        snprintf(item->description, sizeof item->description, "%s",
+                 meta ? meta->description : "") >= (int)sizeof item->description ||
+        snprintf(item->author, sizeof item->author, "%s",
+                 meta ? meta->author : "") >= (int)sizeof item->author ||
+        snprintf(item->author_email, sizeof item->author_email, "%s",
+                 meta ? meta->author_email : "") >= (int)sizeof item->author_email ||
+        snprintf(item->license, sizeof item->license, "%s",
+                 meta ? meta->license : "") >= (int)sizeof item->license)
         return 0;
+    item->app = meta && meta->app ? 1 : 0;
     return 1;
+}
+
+static int installed_metadata_matches(const InstalledModule *m,
+                                      const RegistryModule *meta) {
+    return strcmp(m->git, meta->git) == 0 &&
+           strcmp(m->entry, meta->entry) == 0 &&
+           m->app == meta->app &&
+           strcmp(m->description, meta->description) == 0 &&
+           strcmp(m->author, meta->author) == 0 &&
+           strcmp(m->author_email, meta->author_email) == 0 &&
+           strcmp(m->license, meta->license) == 0;
 }
 
 static int installed_copy(const InstalledModules *source, InstalledModules *copy) {
@@ -248,14 +300,17 @@ static int installed_load(const char *path, InstalledModules *modules) {
         return 0;
     }
 
-    char line[1024];
+    char line[MODULE_MANIFEST_LINE_MAX];
     if (!fgets(line, sizeof line, f)) {
         fprintf(stderr, "cplus: module manifest '%s' is empty or unreadable\n", path);
         fclose(f);
         return 0;
     }
     line[strcspn(line, "\r\n")] = '\0';
-    if (strcmp(line, "CPLUS-MODULES\t1") != 0) {
+    int format = 0;
+    if (strcmp(line, "CPLUS-MODULES\t1") == 0) format = 1;
+    else if (strcmp(line, "CPLUS-MODULES\t2") == 0) format = 2;
+    if (!format) {
         fprintf(stderr, "cplus: module manifest '%s' has an unsupported format\n", path);
         fclose(f);
         return 0;
@@ -271,22 +326,64 @@ static int installed_load(const char *path, InstalledModules *modules) {
         }
         line[strcspn(line, "\r\n")] = '\0';
         if (!line[0]) continue;
-        char *name = line;
-        char *version = strchr(name, '\t');
-        if (!version) goto invalid_entry;
-        *version++ = '\0';
-        char *commit = strchr(version, '\t');
-        if (!commit) goto invalid_entry;
-        *commit++ = '\0';
-        char *checksum = strchr(commit, '\t');
-        if (!checksum) goto invalid_entry;
-        *checksum++ = '\0';
-        if (strchr(checksum, '\t') || !valid_name(name) ||
-            strlen(name) > MODULE_NAME_MAX ||
-            !valid_version(version) || strlen(version) > MODULE_VERSION_MAX ||
-            !valid_commit(commit) || !valid_checksum(checksum) ||
-            installed_find(modules, name) ||
-            !installed_set(modules, name, version, commit, checksum))
+
+        if (format == 1) {
+            char *name = line;
+            char *version = strchr(name, '\t');
+            if (!version) goto invalid_entry;
+            *version++ = '\0';
+            char *commit = strchr(version, '\t');
+            if (!commit) goto invalid_entry;
+            *commit++ = '\0';
+            char *checksum = strchr(commit, '\t');
+            if (!checksum) goto invalid_entry;
+            *checksum++ = '\0';
+            if (strchr(checksum, '\t') || !valid_name(name) ||
+                strlen(name) > MODULE_NAME_MAX ||
+                !valid_version(version) || strlen(version) > MODULE_VERSION_MAX ||
+                !valid_commit(commit) || !valid_checksum(checksum) ||
+                installed_find(modules, name) ||
+                !installed_set(modules, name, version, commit, checksum, NULL))
+                goto invalid_entry;
+            continue;
+        }
+
+        char *fields[12];
+        int nf = 0;
+        char *p = line;
+        for (;;) {
+            if (nf >= 12) break;
+            fields[nf++] = p;
+            char *tab = strchr(p, '\t');
+            if (!tab) break;
+            *tab = '\0';
+            p = tab + 1;
+        }
+        if (nf != 11) goto invalid_entry;
+        RegistryModule meta;
+        memset(&meta, 0, sizeof meta);
+        if (!valid_name(fields[0]) || strlen(fields[0]) > MODULE_NAME_MAX ||
+            !valid_version(fields[1]) || strlen(fields[1]) > MODULE_VERSION_MAX ||
+            !valid_commit(fields[2]) || !valid_checksum(fields[3]) ||
+            (fields[4][0] && (!valid_repo(fields[4]) ||
+                              strlen(fields[4]) >= sizeof meta.git)) ||
+            (fields[5][0] && (!valid_entry(fields[5]) ||
+                              strlen(fields[5]) >= sizeof meta.entry)) ||
+            (strcmp(fields[6], "0") != 0 && strcmp(fields[6], "1") != 0) ||
+            !valid_text_field(fields[7], strlen(fields[7]), MODULE_DESCRIPTION_MAX) ||
+            !valid_text_field(fields[8], strlen(fields[8]), MODULE_AUTHOR_MAX) ||
+            !valid_text_field(fields[9], strlen(fields[9]), MODULE_AUTHOR_EMAIL_MAX) ||
+            !valid_text_field(fields[10], strlen(fields[10]), MODULE_LICENSE_MAX) ||
+            installed_find(modules, fields[0]))
+            goto invalid_entry;
+        snprintf(meta.git, sizeof meta.git, "%s", fields[4]);
+        snprintf(meta.entry, sizeof meta.entry, "%s", fields[5]);
+        meta.app = fields[6][0] == '1';
+        snprintf(meta.description, sizeof meta.description, "%s", fields[7]);
+        snprintf(meta.author, sizeof meta.author, "%s", fields[8]);
+        snprintf(meta.author_email, sizeof meta.author_email, "%s", fields[9]);
+        snprintf(meta.license, sizeof meta.license, "%s", fields[10]);
+        if (!installed_set(modules, fields[0], fields[1], fields[2], fields[3], &meta))
             goto invalid_entry;
         continue;
 
@@ -314,11 +411,13 @@ static int installed_stage(const char *path, const InstalledModules *modules,
     (void)fchmod(fd, 0600);
     FILE *f = fdopen(fd, "wb");
     if (!f) { close(fd); unlink(stage); return 0; }
-    int ok = fprintf(f, "CPLUS-MODULES\t1\n") >= 0;
+    int ok = fprintf(f, "CPLUS-MODULES\t2\n") >= 0;
     for (int i = 0; ok && i < modules->count; i++) {
         const InstalledModule *m = &modules->items[i];
-        if (fprintf(f, "%s\t%s\t%s\t%s\n",
-                    m->name, m->version, m->commit, m->checksum) < 0)
+        if (fprintf(f, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
+                    m->name, m->version, m->commit, m->checksum,
+                    m->git, m->entry, m->app ? 1 : 0,
+                    m->description, m->author, m->author_email, m->license) < 0)
             ok = 0;
     }
     if (ok && fflush(f) != 0) ok = 0;
@@ -514,6 +613,27 @@ static int launcher_preflight(const char *name, char *path, size_t cap) {
     return 1;
 }
 
+static int registry_optional_text(const char *doc, const char *name,
+                                  const char *field, char *dest, size_t cap,
+                                  size_t max) {
+    Value v = registry_field(doc, name, field);
+    dest[0] = '\0';
+    int ok = 1;
+    if (v.type == VAL_NIL) {
+        ok = 1;
+    } else if (v.type == VAL_STRING && v.sval && v.slen >= 0 &&
+               (size_t)v.slen <= max && (size_t)v.slen < cap &&
+               strlen(v.sval) == (size_t)v.slen &&
+               valid_text_field(v.sval, (size_t)v.slen, max)) {
+        memcpy(dest, v.sval, (size_t)v.slen);
+        dest[v.slen] = '\0';
+    } else {
+        ok = 0;
+    }
+    value_free(v);
+    return ok;
+}
+
 static int registry_module_lookup(const char *doc, const char *name,
                                   RegistryModule *module) {
     Value git = registry_field(doc, name, "git");
@@ -533,6 +653,7 @@ static int registry_module_lookup(const char *doc, const char *name,
                 strlen(version.sval ? version.sval : "") == (size_t)version.slen &&
                 valid_repo(git.sval) && valid_commit(commit.sval) &&
                 valid_entry(entry.sval) && valid_version(version.sval);
+    memset(module, 0, sizeof *module);
     if (valid) {
         memcpy(module->git, git.sval, (size_t)git.slen);
         module->git[git.slen] = '\0';
@@ -543,6 +664,22 @@ static int registry_module_lookup(const char *doc, const char *name,
         memcpy(module->version, version.sval, (size_t)version.slen);
         module->version[version.slen] = '\0';
         module->app = app.type == VAL_BOOL && app.ival != 0;
+        valid = registry_optional_text(doc, name, "description",
+                                       module->description,
+                                       sizeof module->description,
+                                       MODULE_DESCRIPTION_MAX) &&
+                registry_optional_text(doc, name, "author",
+                                       module->author,
+                                       sizeof module->author,
+                                       MODULE_AUTHOR_MAX) &&
+                registry_optional_text(doc, name, "author_email",
+                                       module->author_email,
+                                       sizeof module->author_email,
+                                       MODULE_AUTHOR_EMAIL_MAX) &&
+                registry_optional_text(doc, name, "license",
+                                       module->license,
+                                       sizeof module->license,
+                                       MODULE_LICENSE_MAX);
     }
     value_free(git);
     value_free(commit);
@@ -1077,7 +1214,7 @@ int package_install(const char *name) {
         ok = 0;
     }
     if (ok && !installed_set(&installed_modules, name, module.version,
-                             module.commit, checksum)) {
+                             module.commit, checksum, &module)) {
         fprintf(stderr, "cplus: could not update module manifest in memory\n");
         unlink(stage);
         ok = 0;
@@ -1496,7 +1633,8 @@ int package_update(int name_count, char *const names[], int yes, int force) {
         InstalledModule *old = installed_find(&installed, plans[i].name);
         if (old && plans[i].local_clean &&
             strcmp(old->version, plans[i].latest.version) == 0 &&
-            strcmp(old->commit, plans[i].latest.commit) == 0) {
+            strcmp(old->commit, plans[i].latest.commit) == 0 &&
+            installed_metadata_matches(old, &plans[i].latest)) {
             printf("Already up to date: %s@%s\n",
                    plans[i].name, plans[i].latest.version);
             plans[i].name[0] = '\0';
@@ -1558,10 +1696,13 @@ int package_update(int name_count, char *const names[], int yes, int force) {
                 continue;
             }
         }
+        int same_release = old &&
+            strcmp(old->version, plan->latest.version) == 0 &&
+            strcmp(old->commit, plan->latest.commit) == 0;
         InstalledModules next;
         if (!installed_copy(&installed, &next) ||
             !installed_set(&next, plan->name, plan->latest.version,
-                           plan->latest.commit, new_checksum)) {
+                           plan->latest.commit, new_checksum, &plan->latest)) {
             fprintf(stderr, "cplus: could not update module manifest in memory\n");
             installed_modules_free(&next);
             unlink(stage);
@@ -1572,8 +1713,12 @@ int package_update(int name_count, char *const names[], int yes, int force) {
                                  &next, module_dir, plan->name)) {
             installed_modules_free(&installed);
             installed = next;
-            printf("Updated %s %s -> %s\n", plan->name,
-                   plan->old_version, plan->latest.version);
+            if (same_release)
+                printf("Updated metadata for %s %s\n", plan->name,
+                       plan->latest.version);
+            else
+                printf("Updated %s %s -> %s\n", plan->name,
+                       plan->old_version, plan->latest.version);
             char app_path[PATH_MAX];
             if (launcher_path(plan->name, app_path, sizeof app_path)) {
                 if (plan->latest.app) {
@@ -1717,4 +1862,94 @@ int package_search(const char *term) {
     free(doc);
     sys_remove_tree(temp);
     return 0;
+}
+
+/* cplus show MODUL...: tampilkan detail modul dari manifest lokal, tanpa
+ * jaringan. Metadata registry disimpan ke manifest saat install/update. */
+int package_show(int name_count, char *const names[]) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        fprintf(stderr, "cplus: HOME is not set; cannot find the user modules directory\n");
+        return 1;
+    }
+    char module_dir[PATH_MAX], manifest_path[PATH_MAX];
+    if (snprintf(module_dir, sizeof module_dir, "%s/.local/share/cplus/modules",
+                 home) >= (int)sizeof module_dir ||
+        snprintf(manifest_path, sizeof manifest_path, "%s/%s", module_dir,
+                 MODULE_MANIFEST) >= (int)sizeof manifest_path) {
+        fprintf(stderr, "cplus: module install path is too long\n");
+        return 1;
+    }
+    InstalledModules manifest;
+    if (!installed_load(manifest_path, &manifest)) return 1;
+
+    int had_invalid = 0, had_missing = 0, printed = 0;
+    for (int i = 0; i < name_count; i++) {
+        const char *name = names[i];
+        if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX) {
+            fprintf(stderr, "cplus: invalid module name '%s' (use an identifier: letters, numbers, '_')\n",
+                    name ? name : "");
+            had_invalid = 1;
+            continue;
+        }
+        char module_path[PATH_MAX];
+        if (snprintf(module_path, sizeof module_path, "%s/%s.cp",
+                     module_dir, name) >= (int)sizeof module_path) {
+            fprintf(stderr, "cplus: module path is too long for '%s'\n", name);
+            had_missing = 1;
+            continue;
+        }
+        struct stat st;
+        int present = lstat(module_path, &st) == 0;
+        InstalledModule *m = installed_find(&manifest, name);
+        if (!present && !m) {
+            fprintf(stderr, "cplus: module '%s' is not installed\n", name);
+            had_missing = 1;
+            continue;
+        }
+        if (printed) printf("\n");
+        printed = 1;
+        printf("Name: %s\n", name);
+        if (m) {
+            printf("Version: %s\n", m->version);
+            printf("Status: %s\n", present ? "installed"
+                                            : "missing (manifest entry is stale)");
+            printf("Location: %s\n", module_path);
+            printf("Type: %s\n", m->app ? "app" : "module");
+            if (m->app) {
+                char launcher[PATH_MAX];
+                if (launcher_path(name, launcher, sizeof launcher)) {
+                    if (launcher_state(launcher, name) == 1)
+                        printf("Launcher: %s\n", launcher);
+                    else
+                        printf("Launcher: %s (not installed)\n", launcher);
+                }
+            }
+            if (m->entry[0]) printf("Entry: %s\n", m->entry);
+            if (m->git[0]) printf("Source: %s\n", m->git);
+            printf("Commit: %s\n", m->commit);
+            printf("Checksum: %s\n", m->checksum);
+            if (present) {
+                char actual[17];
+                int clean = checksum_file(module_path, actual) &&
+                            strcmp(actual, m->checksum) == 0;
+                printf("Local changes: %s\n",
+                       clean ? "no"
+                             : "yes (cplus update will skip without --force)");
+            }
+            if (m->author[0]) printf("Author: %s\n", m->author);
+            if (m->author_email[0]) printf("Author-email: %s\n", m->author_email);
+            if (m->license[0]) printf("License: %s\n", m->license);
+            if (m->description[0]) printf("Description: %s\n", m->description);
+            if (!m->git[0] && !m->entry[0] && !m->description[0] &&
+                !m->author[0] && !m->license[0])
+                printf("Metadata: unavailable (run 'cplus update %s' to refresh)\n", name);
+        } else {
+            printf("Status: installed (untracked; not in manifest)\n");
+            printf("Location: %s\n", module_path);
+        }
+    }
+    installed_modules_free(&manifest);
+    if (had_invalid) return 2;
+    return had_missing ? 1 : 0;
 }

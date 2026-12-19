@@ -363,7 +363,7 @@ else
     bad "uninstall menghapus file modul" "harbor.cp masih ada"
 fi
 expect_eq "uninstall membersihkan entri manifest" \
-    "$(printf 'CPLUS-MODULES\t1\nsqlite\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000')" \
+    "$(printf 'CPLUS-MODULES\t2\nsqlite\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\t\t\t0\t\t\t\t')" \
     "$(cat "$uninstall_home/.local/share/cplus/modules/.cplus-manifest")"
 expect_eq "list setelah uninstall" "Installed modules:
   - sqlite 0.1.0" \
@@ -376,7 +376,7 @@ rm "$uninstall_home/.local/share/cplus/modules/sqlite.cp"
 expect_eq "uninstall manifest basi" \
     "Removed stale manifest entry for 'sqlite' (module files were already missing)" \
     "$(HOME="$uninstall_home" "$CPLUS" uninstall --yes sqlite)"
-expect_eq "uninstall manifest basi dibersihkan" "CPLUS-MODULES	1" \
+expect_eq "uninstall manifest basi dibersihkan" "CPLUS-MODULES	2" \
     "$(cat "$uninstall_home/.local/share/cplus/modules/.cplus-manifest")"
 printf 'print("local")\n' > "$uninstall_home/.local/share/cplus/modules/localmod.cp"
 expect_eq "uninstall modul lokal tanpa manifest" \
@@ -498,7 +498,100 @@ if [ ! -e "$app_prefix/bin/bytemark" ]; then
 else
     bad "Termux: launcher hilang setelah uninstall" "launcher masih ada"
 fi
+# Metadata registry disimpan ke manifest v2 saat install; show membacanya offline.
+cat > "$app_reg/metademo.cp" <<'METACP'
+print("META")
+METACP
+cat > "$app_reg/index.json" <<'METAINDEX'
+{"schema_version":1,"modules":{"metademo":{"git":"https://github.com/RydzzKen/metademo.git","version":"1.0.0","commit":"0123456789abcdef0123456789abcdef01234567","entry":"metademo.cp","app":true,"description":"Modul demo metadata","author":"RydzzKen","author_email":"dev@example.com","license":"MIT"}}}
+METAINDEX
+meta_env() {
+    env HOME="$app_home" CPLUS_BIN_DIR="$app_home/.local/bin" \
+        FAKE_REG_INDEX="$app_reg/index.json" \
+        FAKE_ENTRY="$app_reg/metademo.cp" FAKE_ENTRY_REL=metademo.cp \
+        PATH="$app_fake:$(dirname "$CPLUS"):$app_home/.local/bin:$PATH" "$@"
+}
+meta_out=$(meta_env "$CPLUS" install metademo 2>/dev/null)
+case "$meta_out" in
+    *"Installed metademo@1.0.0"*"Launcher: $app_home/.local/bin/metademo"*)
+        ok "install menyimpan metadata registry" ;;
+    *) bad "install menyimpan metadata registry" "$meta_out" ;;
+esac
+expect_eq "manifest v2 setelah install metadata" "CPLUS-MODULES	2" \
+    "$(head -1 "$app_home/.local/share/cplus/modules/.cplus-manifest")"
+meta_show=$(meta_env env PATH=/nonexistent "$CPLUS" show metademo)
+case "$meta_show" in
+    *"Name: metademo"*"Version: 1.0.0"*"Status: installed"*"Type: app"*"Launcher: $app_home/.local/bin/metademo"*"Entry: metademo.cp"*"Source: https://github.com/RydzzKen/metademo.git"*"Local changes: no"*"Author: RydzzKen"*"Author-email: dev@example.com"*"License: MIT"*"Description: Modul demo metadata"*)
+        ok "show menampilkan metadata lengkap secara offline" ;;
+    *) bad "show menampilkan metadata lengkap secara offline" "$meta_show" ;;
+esac
+printf 'print("META2")\n' >> "$app_home/.local/share/cplus/modules/metademo.cp"
+case "$(meta_env "$CPLUS" show metademo)" in
+    *"Local changes: yes (cplus update will skip without --force)"*)
+        ok "show mendeteksi local changes" ;;
+    *) bad "show mendeteksi local changes" "$(meta_env "$CPLUS" show metademo)" ;;
+esac
+printf 'print("META")\n' > "$app_home/.local/share/cplus/modules/metademo.cp"
+cat > "$app_reg/index.json" <<'METAINDEX2'
+{"schema_version":1,"modules":{"metademo":{"git":"https://github.com/RydzzKen/metademo.git","version":"1.0.0","commit":"0123456789abcdef0123456789abcdef01234567","entry":"metademo.cp","app":true,"description":"Deskripsi baru","author":"RydzzKen","author_email":"dev@example.com","license":"MIT"}}}
+METAINDEX2
+expect_eq "update metadata tanpa naik versi" "Updated metadata for metademo 1.0.0" \
+    "$(meta_env "$CPLUS" update --yes metademo 2>/dev/null)"
+case "$(meta_env "$CPLUS" show metademo)" in
+    *"Description: Deskripsi baru"*)
+        ok "show memakai metadata terbaru setelah update" ;;
+    *) bad "show memakai metadata terbaru setelah update" "$(meta_env "$CPLUS" show metademo)" ;;
+esac
 rm -rf "$app_home" "$app_home_t" "$app_prefix" "$app_fake" "$app_reg"
+
+# cplus show: manifest v1 lama, modul untracked, entri stale, argumen ganda.
+show_home=$(mktemp -d)
+mkdir -p "$show_home/.local/share/cplus/modules"
+printf 'print("legacy")\n' > "$show_home/.local/share/cplus/modules/legacy.cp"
+printf 'print("untracked")\n' > "$show_home/.local/share/cplus/modules/untracked.cp"
+printf 'CPLUS-MODULES\t1\nlegacy\t0.1.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\nstale\t0.2.0\t0123456789abcdef0123456789abcdef01234567\t0000000000000000\n' \
+    > "$show_home/.local/share/cplus/modules/.cplus-manifest"
+expect_eq "show help" "Usage: cplus show MODULE [MODULE...]" \
+    "$("$CPLUS" show --help | head -1)"
+expect_err "show tanpa nama" "usage: cplus show MODULE [MODULE...]" 2 "$CPLUS" show
+expect_err "show opsi tidak dikenal" "unknown show option '--nope'" 2 "$CPLUS" show --nope
+expect_err "show nama invalid" "invalid module name '../invalid'" 2 "$CPLUS" show "../invalid"
+expect_err "show modul tidak terpasang" "module 'nope' is not installed" 1 \
+    env "HOME=$show_home" "$CPLUS" show nope
+show_v1=$(env -i HOME="$show_home" PATH=/nonexistent "$CPLUS" show legacy)
+case "$show_v1" in
+    *"Name: legacy"*"Version: 0.1.0"*"Status: installed"*"Commit: 0123456789abcdef0123456789abcdef01234567"*"Local changes: yes (cplus update will skip without --force)"*"Metadata: unavailable (run 'cplus update legacy' to refresh)"*)
+        ok "show manifest v1 lama tetap jalan (offline)" ;;
+    *) bad "show manifest v1 lama tetap jalan (offline)" "$show_v1" ;;
+esac
+case "$(env "HOME=$show_home" "$CPLUS" show stale)" in
+    *"Name: stale"*"Version: 0.2.0"*"Status: missing (manifest entry is stale)"*)
+        ok "show entri manifest stale" ;;
+    *) bad "show entri manifest stale" "$(env "HOME=$show_home" "$CPLUS" show stale)" ;;
+esac
+case "$(env "HOME=$show_home" "$CPLUS" show untracked)" in
+    *"Name: untracked"*"Status: installed (untracked; not in manifest)"*)
+        ok "show modul lokal untracked" ;;
+    *) bad "show modul lokal untracked" "$(env "HOME=$show_home" "$CPLUS" show untracked)" ;;
+esac
+show_multi=$(env "HOME=$show_home" "$CPLUS" show untracked stale 2>/dev/null)
+case "$show_multi" in
+    *"Name: untracked"*"Location: $show_home/.local/share/cplus/modules/untracked.cp"*"
+Name: stale"*)
+        ok "show banyak modul dipisah baris kosong" ;;
+    *) bad "show banyak modul dipisah baris kosong" "$show_multi" ;;
+esac
+show_mix=$(env "HOME=$show_home" "$CPLUS" show untracked nope 2>&1); show_mix_code=$?
+case "$show_mix" in
+    *"cplus: module 'nope' is not installed"*"Name: untracked"*)
+        if [ "$show_mix_code" -eq 1 ]; then
+            ok "show sebagian gagal: tetap tampil + exit 1"
+        else
+            bad "show sebagian gagal: tetap tampil + exit 1" "exit $show_mix_code"
+        fi ;;
+    *) bad "show sebagian gagal: tetap tampil + exit 1" "$show_mix" ;;
+esac
+rm -rf "$show_home"
 
 if git ls-remote https://github.com/RydzzKen/cplus-registry.git HEAD >/dev/null 2>&1; then
     expect_err "install salah ketik: saran" "Did you mean 'harbor'? ('harbor' is already installed.)" 1 \

@@ -4,6 +4,11 @@
 
 ### Added
 
+- `cplus show MODUL...` displays installed module details offline (`Name`, `Version`,
+  `Status`, `Location`, `Type`, `Entry`, `Source`, `Commit`, `Checksum`, `Local changes`,
+  `Author`, `Author-email`, `License`, `Description`). `install`/`update` now store optional
+  registry metadata (`description`, `author`, `author_email`, `license`) in a v2 module
+  manifest; v1 manifests remain readable.
 - `argparse.set_help(p, fn)` customizes help output for both `argparse.usage(p)` and
   `-h`/`--help`; `fn(p)` returns the text to print, `nil` keeps the default template, and
   `set_help(p, nil)` resets it.
