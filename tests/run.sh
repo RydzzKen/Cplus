@@ -120,6 +120,79 @@ csv_tmp=$(mktemp)
 expect_eq "csv tulis dan baca file" "2 b 2" \
     "$("$CPLUS" -e "import \"csv\"; csv.write(\"$csv_tmp\", [[\"a\", \"b\"], [1, 2]]); let r = csv.read(\"$csv_tmp\"); print(len(r), r[0][1], r[1][1])")"
 rm -f "$csv_tmp"
+
+echo "== modul argparse"
+expect_eq "argparse: tipe, inline, default, positional" "budi 20 2.5 true [a, b, c, x]" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create("demo")
+argparse.add(p, "--nama", {"short": "-n", "required": true})
+argparse.add(p, "--umur", {"type": "int"})
+argparse.add(p, "--skor", {"type": "float", "default": 1.5})
+argparse.add(p, "--verbose", {"type": "bool", "default": false})
+let r = argparse.parse(p)
+let v = r["values"]
+print(v["--nama"], v["--umur"], v["--skor"], v["--verbose"], r["args"])' \
+        --nama=budi --umur 20 --skor 2.5 --verbose a b -- c x)"
+expect_eq "argparse: short flag dan default" "ani 1.5 false []" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--nama", {"short": "-n", "default": "anon"})
+argparse.add(p, "--skor", {"type": "float", "default": 1.5})
+argparse.add(p, "--verbose", {"type": "bool"})
+let r = argparse.parse(p)
+let v = r["values"]
+print(v["--nama"], v["--skor"], v["--verbose"], r["args"])' -n ani)"
+expect_eq "argparse: find_spec dan default" "--nama nil --nama" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--nama", {"short": "-n"})
+print(argparse.find_spec(p, "-n")["name"], argparse.find_spec(p, "--tidak_ada"), p["specs"][0]["name"])')"
+expect_eq "argparse: convert_value" "42 2.5 ab" \
+    "$("$CPLUS" -e 'import "argparse"
+print(argparse.convert_value("--i", {"type": "int"}, " 42 "), argparse.convert_value("--f", {"type": "float"}, "2.5e0"), argparse.convert_value("--s", {"type": "string"}, "ab"))')"
+expect_eq "argparse: --help usage" \
+    "$(printf 'Demo\nOptions:\n  -n, --nama <string>\tnama [required]\n  --verbose\tmode verbose\n  -h, --help\tShow this help message')" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create("Demo")
+argparse.add(p, "--nama", {"short": "-n", "required": true, "help": "nama"})
+argparse.add(p, "--verbose", {"type": "bool", "help": "mode verbose"})
+argparse.parse(p)' --help 2>&1)"
+expect_eq "argparse: --help keluar 0 sebelum required" "Options:
+  --wajib <string>	[required]
+  -h, --help	Show this help message" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--wajib", {"required": true})
+argparse.parse(p)' -h 2>&1)"
+expect_eq "argparse: error dapat ditangkap" "ditangkap" \
+    "$("$CPLUS" -e 'import "argparse"
+let p = argparse.create()
+argparse.add(p, "--n", {"type": "int"})
+try {
+  argparse.parse(p)
+} catch e {
+  print("ditangkap")
+}' --n x 2>&1)"
+expect_err "argparse: flag tidak dikenal" "unknown flag: --nope" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.parse(p)' --nope
+expect_err "argparse: bool tidak menerima nilai inline" "bool flag --verbose does not accept a value" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--verbose", {"type": "bool"}); argparse.parse(p)' --verbose=1
+expect_err "argparse: flag butuh nilai" "--nama requires a value" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--nama"); argparse.parse(p)' --nama
+expect_err "argparse: int tidak valid" "requires an integer, not 'abc'" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--n", {"type": "int"}); argparse.parse(p)' --n abc
+expect_err "argparse: float tidak valid" "requires a float, not 'x'" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--n", {"type": "float"}); argparse.parse(p)' --n x
+expect_err "argparse: required belum diisi" "required flag not provided: --nama" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--nama", {"required": true}); argparse.parse(p)'
+expect_err "argparse: tipe tidak dikenal" "option 'type' must be" 1 \
+    "$CPLUS" -e 'import "argparse"; let p = argparse.create(); argparse.add(p, "--x", {"type": "angka"})'
+expect_err "argparse: p bukan parser" "parser created by argparse.create()" 1 \
+    "$CPLUS" -e 'import "argparse"; argparse.parse({})'
+expect_err "argparse: jumlah argumen parse" "argparse.parse() requires 1 argument(s)" 1 \
+    "$CPLUS" -e 'import "argparse"; argparse.parse()'
+expect_err "argparse: fungsi tidak ada" "has no function 'nope'" 1 \
+    "$CPLUS" -e 'import "argparse"; argparse.nope()'
 if [ "$has_zlib" = yes ]; then
     expect_eq "compression roundtrip gzip" "true" \
         "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == bytes(s))')"

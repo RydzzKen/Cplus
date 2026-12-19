@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Built-in `argparse` module (written in C, no dependencies): `create`, `add`,
+  `find_spec`, `usage`, `convert_value`, and `parse` for script arguments with long/short
+  flags, `string`/`int`/`float`/`bool` types, defaults, required flags, `--flag=value`,
+  `--` terminator, and `-h`/`--help` usage output. Parse errors are catchable C+ errors.
+
 ### Changed
 
 - External `inquirer` package: per-prompt `style` option to customize ANSI colors/modifiers

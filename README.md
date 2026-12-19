@@ -45,6 +45,7 @@ for i in range(10) {
 - Modul `uuid` (RFC 4122/9562): `v4`, `v7`, `is_valid`, `parse`, `to_bytes`, `from_bytes`, `version`, dan `variant`
 - Modul `binary` ala Python `struct`: `pack`, `unpack`, `unpack_one`, `size`, dengan endianness dan pengulangan
 - Modul `csv` (RFC 4180): `parse`, `parse_objects`, `stringify`, `read`, `read_objects`, dan `write`
+- Modul `argparse` (bawaan): `create`, `add`, `find_spec`, `usage`, `convert_value`, dan `parse` untuk flag panjang/pendek, tipe `string`/`int`/`float`/`bool`, nilai default, flag wajib, `--flag=nilai`, `--`, serta `-h`/`--help`
 - Modul `logging` terstruktur: level DEBUG–CRITICAL, instance logger, handler console/file/fungsi, dan field dictionary
 - Modul `compression_native` (butuh zlib): gzip, zlib, raw deflate, `crc32`, dan `adler32`
 - Modul `process` untuk output mentah tanpa newline: `write`, `write_err`, dan `flush`
@@ -725,6 +726,7 @@ if argc() < 1 {
 
 `arg(i)` selalu string (atau `nil` kalau tidak ada); pakai `int(...)` untuk angka. Opsi interpreter
 (`-h`, `-v`, `-e`) hanya dibaca **sebelum** nama file, jadi `./cplus skrip.cp -v` mengirim `-v` ke skrip.
+Untuk flag bernama dan validasi tipe, gunakan modul bawaan `argparse` di bawah.
 
 ## Fungsi bawaan
 
@@ -1184,6 +1186,48 @@ awal dilewati. Kutip tidak ditutup menjadi error. Saat menulis, field dikutip
 hanya bila perlu; `nil` menjadi field kosong, sedangkan number/float/bool diubah
 ke teks. Untuk baris dictionary, header ditulis kecuali `header` bernilai `false`.
 
+**`argparse`** (bawaan, ditulis dalam C; tanpa dependensi). Parser argumen CLI
+bergaya `argparse` Python untuk argumen skrip (`argc()`/`arg(i)`):
+
+```cplus
+import "argparse"
+
+let p = argparse.create("Demo aplikasi")
+argparse.add(p, "--nama", {
+  "short": "-n",
+  "required": true,
+  "help": "nama pengguna"
+})
+argparse.add(p, "--umur", {"type": "int", "help": "umur"})
+argparse.add(p, "--verbose", {"type": "bool", "help": "mode detail"})
+
+let r = argparse.parse(p)
+print(r["values"]["--nama"], r["values"]["--umur"], r["values"]["--verbose"])
+print(r["args"])                      # argumen posisional
+```
+
+| Fungsi | Keterangan |
+|---|---|
+| `argparse.create([desc])` | buat parser `{desc, specs, flags}`; `desc` teks bantuan |
+| `argparse.add(p, name[, opts])` | daftarkan flag; opsi `type`, `short`, `default`, `required`, `help` |
+| `argparse.find_spec(p, name)` | spec flag berdasarkan nama panjang atau pendek; `nil` kalau tidak ada |
+| `argparse.usage(p)` | cetak deskripsi dan daftar opsi ke stdout; mengembalikan `nil` |
+| `argparse.convert_value(flag, spec, raw)` | konversi string `raw` sesuai `spec.type` |
+| `argparse.parse(p)` | kembalikan `{"values": {...}, "args": [...]}` dari argumen skrip |
+
+Opsi `type`: `string` (default), `int`, `float`, atau `bool`. `short` ditulis
+dengan awalan tanda hubung (mis. `"-n"`) dan dipetakan ke spec yang sama. Nilai
+default diisi sebelum argumen diproses; flag `bool` bernilai `false` kecuali
+diberikan atau default-nya truthy. Flag wajib yang tidak diberikan dan tidak
+punya nilai default menghasilkan error.
+
+Format argumen: `--flag nilai`, `--flag=nilai`, `--flag` untuk `bool`, `--`
+untuk mengakhiri opsi (sisanya menjadi posisional), serta `-h`/`--help` untuk
+mencetak usage lalu keluar dengan kode 0. Flag tak dikenal, nilai `int`/`float`
+tidak valid, flag `bool` dengan `=nilai`, dan nilai yang hilang menjadi error
+yang dapat ditangkap `try/catch` (di luar `try`, proses keluar dengan kode 1).
+Contoh lengkap ada di [`examples/argparse.cp`](examples/argparse.cp).
+
 **`compression_native`** (bawaan, ditulis dalam C; butuh zlib saat build). Driver
 gzip/zlib/deflate:
 
@@ -1635,6 +1679,7 @@ time.sleep(1)
 | [`examples/uuid.cp`](examples/uuid.cp) | modul `uuid`: `v4`, `v7`, validasi, parsing, dan format |
 | [`examples/binary.cp`](examples/binary.cp) | modul `binary`: `pack`, `unpack`, endianness, dan padding |
 | [`examples/csv.cp`](examples/csv.cp) | modul `csv`: parsing, objek header, quoting, dan stringify |
+| [`examples/argparse.cp`](examples/argparse.cp) | modul `argparse`: flag, tipe, default, dan argumen posisional |
 | [`examples/compression.cp`](examples/compression.cp) | modul `compression_native`: gzip, zlib, deflate, dan checksum |
 | [`examples/logging.cp`](examples/logging.cp) | modul `logging`: level, handler, dan field terstruktur |
 | [`examples/pathlib.cp`](examples/pathlib.cp) | modul `pathlib`: atribut path, `glob`/`rglob`, dan operasi filesystem |

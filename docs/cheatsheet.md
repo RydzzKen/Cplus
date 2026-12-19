@@ -27,6 +27,7 @@ Ringkasan sintaks dan fitur C+ v1.8.2. Untuk penjelasan lebih panjang dan contoh
 - [Modul uuid](#modul-uuid)
 - [Modul binary](#modul-binary)
 - [Modul csv](#modul-csv)
+- [Modul argparse](#modul-argparse)
 - [Modul compression](#modul-compression)
 - [Modul logging](#modul-logging)
 - [Modul crypto](#modul-crypto)
@@ -1039,6 +1040,29 @@ print(csv.stringify([["a", "b c"]]))      # a,b c
   dictionary (header dari `columns` atau kunci dictionary pertama).
 - Kutip tidak ditutup dan opsi bertipe salah menjadi error.
 
+## Modul argparse
+
+```cplus
+import "argparse"
+
+let p = argparse.create("Demo")
+argparse.add(p, "--nama", {"short": "-n", "required": true, "help": "nama"})
+argparse.add(p, "--umur", {"type": "int"})
+argparse.add(p, "--verbose", {"type": "bool"})
+let r = argparse.parse(p)
+print(r["values"]["--nama"], r["values"]["--umur"], r["values"]["--verbose"], r["args"])
+```
+
+- `create([desc])`, `add(p, name[, opts])`, `find_spec(p, name)`, `usage(p)`,
+  `convert_value(flag, spec, raw)`, dan `parse(p)`.
+- Opsi `add`: `type` (`string` default, `int`, `float`, `bool`), `short` (mis. `-n`),
+  `default`, `required` (boolean), `help`.
+- `parse` mengembalikan `{"values": {...}, "args": [...]}`. Mendukung `--flag nilai`,
+  `--flag=nilai`, `bool` tanpa nilai, `--` untuk mengakhiri opsi, dan `-h`/`--help`
+  (cetak usage lalu exit 0).
+- Flag tak dikenal, tipe salah, nilai hilang, dan flag wajib yang kosong menjadi error
+  yang dapat ditangkap `try/catch` (di luar `try` keluar dengan kode 1).
+
 ## Modul compression
 
 Driver bawaan `compression_native` (butuh zlib); paket registry `compression`
@@ -1373,7 +1397,8 @@ if argc() == 0 {
 
 Argumen pertama skrip adalah `arg(0)`. Semua argumen selalu berupa string; konversikan dengan
 `int(...)` jika perlu angka. Opsi interpreter (`-h`, `-v`, `-e`) hanya dibaca sebelum nama file;
-setelah nama file, argumen diteruskan ke skrip.
+setelah nama file, argumen diteruskan ke skrip. Untuk parsing flag dan validasi tipe, pakai modul
+bawaan `argparse` (lihat [Modul argparse](#modul-argparse)).
 
 ## Batasan penting
 

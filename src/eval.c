@@ -21,6 +21,7 @@
 #include "regexp.h"
 #include "process.h"
 #include "multiprocessing_native.h"
+#include "argparse.h"
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
@@ -120,6 +121,11 @@ static void err_node_pos(Node *n) {
 static int    g_argc = 0;      /* argumen skrip (setelah nama file) */
 static char **g_argv = NULL;
 void eval_set_args(int argc, char **argv) { g_argc = argc; g_argv = argv; }
+int eval_arg_count(void) { return g_argc; }
+const char *eval_arg_at(int index) {
+    if (index < 0 || index >= g_argc || !g_argv) return NULL;
+    return g_argv[index];
+}
 static int   is_truthy(Value c);   /* consumes (frees) its argument */
 
 /* teks dari sebuah nilai (hasil malloc, caller free); panjang di *out_len */
@@ -1920,6 +1926,8 @@ static Value call_native(Node *call, Env *env, const char *mod) {
         r = regex_call(call->line, m->name, m->name_len, args, argc);
     else if (strcmp(mod, "process") == 0)
         r = process_call(call->line, m->name, m->name_len, args, argc);
+    else if (strcmp(mod, "argparse") == 0)
+        r = argparse_call(call->line, m->name, m->name_len, args, argc);
     else                               r = datetime_call(call->line, m->name, m->name_len, args, argc);
     cp_cleanup_pop(1);
     return r;

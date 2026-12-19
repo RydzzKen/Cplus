@@ -102,7 +102,7 @@ static const char *NATIVE_NAMES[] = {
     "crypto", "uuid", "secret", "inquirer_native", "sqlite_native",
     "threading", "supervisor_native", "regex", "process", "binary", "csv",
     "compression_native",
-    "multiprocessing_native"
+    "multiprocessing_native", "argparse"
 };
 #define NATIVE_COUNT ((int)(sizeof NATIVE_NAMES / sizeof NATIVE_NAMES[0]))
 static Env *g_native_envs[NATIVE_COUNT];
