@@ -1,14 +1,35 @@
-# C+
+<div align="center">
 
-[![CI](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg)](https://github.com/RydzzKen/cplus/actions/workflows/ci.yml)
-![Language: C11](https://img.shields.io/badge/language-C11-blue.svg)
-![Version: 1.8.3](https://img.shields.io/badge/version-1.8.3-orange.svg)
-![Platform: Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)
-![Optional dependencies: libcurl, OpenSSL](https://img.shields.io/badge/optional_dependencies-libcurl%20%7C%20OpenSSL-blue.svg)
+<img src="./assets/cplus-banner.svg" alt="C+ Runtime" width="100%">
 
-Bahasa pemrograman kecil yang diinterpretasi, ditulis dalam C dari nol: lexer, parser, dan evaluator
-berbasis AST. Runtime dasarnya memakai C11/POSIX; dukungan HTTP dan hash OpenSSL tersedia sebagai
-dependensi build opsional.
+<p>Bahasa pemrograman ringan yang dapat diperluas, diinterpretasi, dan dibangun dari nol dalam C.</p>
+
+<p>
+  <a href="https://github.com/RydzzKen/cplus/actions/workflows/ci.yml">
+    <img src="https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg" alt="CI">
+  </a>
+  <img src="https://img.shields.io/badge/Language-C11-blue.svg" alt="Language C11">
+  <img src="https://img.shields.io/badge/Version-1.8.3-orange.svg" alt="Version 1.8.3">
+  <img src="https://img.shields.io/badge/Platform-Linux-lightgrey.svg" alt="Platform Linux">
+  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License">
+</p>
+
+<p>
+  <a href="#memulai">Mulai</a> |
+  <a href="#tur-sintaks">Sintaks</a> |
+  <a href="#library-standar">Library</a> |
+  <a href="docs/cheatsheet.md">Cheat sheet</a> |
+  <a href="#contoh">Contoh</a> |
+  <a href="https://github.com/RydzzKen/cplus-registry">Registry</a>
+</p>
+
+</div>
+
+---
+
+**C+** adalah bahasa pemrograman kecil yang diinterpretasi, ditulis dalam C dari nol:
+lexer, parser, dan evaluator berbasis AST. Runtime dasarnya memakai C11/POSIX; dukungan
+HTTP dan hash OpenSSL tersedia sebagai dependensi build opsional.
 
 ```
 fn fib(n) {
