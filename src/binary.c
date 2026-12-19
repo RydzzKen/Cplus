@@ -41,8 +41,8 @@ static void want_count(int line, const char *name, int argc, int min, int max) {
 
 static const char *need_string(int line, const char *name, const Value *v,
                                const char *what, int *len) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: binary.%s() requires %s to be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: binary.%s() requires %s to be a string or bytes\n",
                   line, name, what);
         cp_abort();
     }
@@ -277,9 +277,10 @@ static Value binary_pack(int line, const char *fn, Value *args, int argc) {
         }
         if (it.code == 's') {
             Value v = args[ai++];
-            if (v.type != VAL_STRING || v.slen != (int)it.count) {
+            if ((v.type != VAL_STRING && v.type != VAL_BYTES) ||
+                v.slen != (int)it.count) {
                 cp_report("Error line %d: binary.%s() format code '%llds' "
-                          "requires a string of exactly %lld byte(s)\n",
+                          "requires a string/bytes of exactly %lld byte(s)\n",
                           line, fn, (long long)it.count, (long long)it.count);
                 cp_abort();
             }
@@ -291,9 +292,10 @@ static Value binary_pack(int line, const char *fn, Value *args, int argc) {
             Value v = args[ai++];
             switch (it.code) {
                 case 'c': {
-                    if (v.type != VAL_STRING || v.slen != 1) {
+                    if ((v.type != VAL_STRING && v.type != VAL_BYTES) ||
+                        v.slen != 1) {
                         cp_report("Error line %d: binary.%s() format code 'c' "
-                                  "requires a 1-byte string\n", line, fn);
+                                  "requires a 1-byte string/bytes\n", line, fn);
                         cp_abort();
                     }
                     out[off++] = (unsigned char)v.sval[0];
@@ -342,7 +344,7 @@ static Value binary_pack(int line, const char *fn, Value *args, int argc) {
     cp_cleanup_pop(0);   /* out */
     cp_cleanup_pop(0);   /* items */
     free(f.items);
-    Value result = value_string((const char *)out, (int)off);
+    Value result = value_bytes((const char *)out, (int)off);
     free(out);
     return result;
 }
@@ -427,7 +429,7 @@ static Value binary_unpack(int line, const char *fn, Value *args, int argc,
         }
         if (it.code == 's') {
             unpack_emit(out, &single,
-                        value_string((const char *)base + off, (int)it.count));
+                        value_bytes((const char *)base + off, (int)it.count));
             off += (size_t)it.count;
             continue;
         }
@@ -436,7 +438,7 @@ static Value binary_unpack(int line, const char *fn, Value *args, int argc,
             Value v = value_nil();
             switch (it.code) {
                 case 'c':
-                    v = value_string((const char *)p, 1);
+                    v = value_bytes((const char *)p, 1);
                     off += 1;
                     break;
                 case 'b': case 'h': case 'i': case 'q': {

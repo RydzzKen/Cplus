@@ -320,7 +320,7 @@ void cp_worker_shutdown(void) {
     pthread_mutex_unlock(&g_mu);
 }
 
-/* Fase 0: worker thread parent tidak ikut ke child. Buang antrian/job
+/* Fork-safety: worker thread parent tidak ikut ke child. Buang antrian/job
  * warisan dan tandai belum terinisialisasi supaya lazy init membuat pool
  * baru milik child. */
 void cp_worker_after_fork_child(void) {

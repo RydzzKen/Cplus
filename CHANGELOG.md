@@ -1,5 +1,53 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- First-class `bytes`, `tuple`, `set`, and `range` values: `b"..."`/`b'...'` bytes
+  literals with NUL escapes, tuple literals `()`, `(x,)`, `(a, b)` and `tuple(...)`,
+  mutable reference-semantics sets with `set(...)`, and `range(...)` as an
+  indexable, iterable value (`range(stop|start,stop|start,stop,step)`).
+- `in` / `not in` membership and generalized `for ... in` iteration over arrays,
+  dictionaries, strings, bytes, tuples, sets, and ranges; bytes dictionary keys
+  are tracked separately from string keys (`"a"` and `b"a"` are distinct).
+- Built-ins `bytes`, `tuple`, `set`, `range`, `add`, `remove`, `discard`, and
+  `contains`, plus set methods `.add`, `.remove`, `.discard`, and `.contains`.
+- SQLite parameters bind `bytes` as BLOB and SQL BLOB results return `bytes`;
+  TEXT columns may contain NUL bytes and are returned as strings.
+- HTTP response objects expose raw `.body` as `bytes` in addition to `.text`;
+  request bodies and header values accept strings or bytes.
+- Filesystem, networking, crypto, compression, binary, CSV, and process APIs
+  accept strings or bytes for binary data where applicable.
+
+### Changed
+
+- Binary-returning APIs now return `bytes` instead of strings: `fs.read`/
+  `fs.read_range`, `pathlib.Path.read_bytes`, `net` reads (`read`, `recvfrom`,
+  and TLS reads), `crypto.base64_decode`, `base64url_decode`, `hex_decode`,
+  `url_decode`, `xor`, `random_bytes`, and `aes_gcm_decrypt`,
+  `compression_native` compression/decompression outputs, `binary.pack` and
+  `binary.unpack` `c`/`s` results, and `uuid.to_bytes`/`uuid.parse(...).bytes`.
+  Use `str(...)`
+  for string conversion; `bytes` and `string` are distinct and never compare
+  equal.
+- JSON accepts bytes for `parse`/`get`/`quote` inputs; `json.stringify` encodes
+  bytes values and bytes dictionary keys as JSON strings (with NUL and control
+  characters escaped). Parsed JSON remains strings.
+- Equality is structural for `bytes`/`tuple`, order-independent for `set`, and
+  value-based (`start`, `stop`, `step`) for `range`; array/dictionary equality
+  remains reference identity.
+- Multiprocessing marshal (`Queue`/`Pipe`/`Pool`/`Manager`) rejects `bytes`,
+  `tuple`, `set`, and `range` with a type-name error; wrap binary data as
+  hex/base64 strings or use `shared_memory`.
+- `type()` reports `bytes`, `tuple`, `set`, and `range`; empty values of these
+  types (and empty strings/bytes) are falsey in conditions.
+
+### Fixed
+
+- SQLite TEXT values containing NUL bytes are preserved instead of being
+  truncated.
+
 ## [1.8.0] - 2026-12-17
 
 ### Added
@@ -25,7 +73,7 @@
 
 ### Notes
 
-- `class` syntax and `Process`/`Pool` subclassing (Fase 6, optional) are not
+- `class` syntax and `Process`/`Pool` subclassing (optional) are not
   implemented yet. Multiprocessing parity is documented honestly in
   `docs/multiprocessing.md` (≈11.0/12 without class).
 - `forkserver` currently uses the clean-fd spawn worker path rather than a

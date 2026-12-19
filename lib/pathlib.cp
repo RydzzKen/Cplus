@@ -6,7 +6,8 @@
 #   print(p.exists(), p.read_text())
 #
 # Path bersifat immutable: setiap operasi yang mengubah path mengembalikan
-# objek Path baru. Operasi filesystem memakai modul bawaan `fs`.
+# objek Path baru. Operasi filesystem memakai modul bawaan `fs`; `read_text`/
+# `write_text` memakai string, sedangkan `read_bytes`/`write_bytes` memakai bytes.
 
 import "fs"
 import "shell"
@@ -564,7 +565,7 @@ fn _make(text, with_parent = true) {
       return fs.stat(path)
     },
     "read_text": fn() {
-      return fs.read(path)
+      return str(fs.read(path))
     },
     "write_text": fn(data) {
       if type(data) != "string" { error("pathlib: text must be a string") }
@@ -575,7 +576,9 @@ fn _make(text, with_parent = true) {
       return fs.read(path)
     },
     "write_bytes": fn(data) {
-      if type(data) != "string" { error("pathlib: data must be a string") }
+      if type(data) != "bytes" and type(data) != "string" {
+        error("pathlib: data must be bytes or a string")
+      }
       fs.write(path, data)
       return len(data)
     },

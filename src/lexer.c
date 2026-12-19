@@ -266,6 +266,35 @@ Token lexer_next(Lexer *lx) {
             return t;
         }
 
+        /* literal bytes: b"..." atau b'...' (tanpa interpolasi, boleh NUL) */
+        if ((c == 'b' || c == 'B') && (peek_next(lx) == '"' || peek_next(lx) == '\'')) {
+            int start = lx->pos;
+            int start_line = lx->line;
+            advance(lx);                    /* b */
+            char quote = peek(lx);
+            advance(lx);                    /* kutip buka */
+            while (peek(lx) != '\0' && peek(lx) != quote) {
+                if (peek(lx) == '\\' && peek_next(lx) != '\0') {
+                    advance(lx);
+                    if (peek(lx) == '\n') lx->line++;
+                    advance(lx);
+                    continue;
+                }
+                if (peek(lx) == '\n') lx->line++;
+                advance(lx);
+            }
+            if (peek(lx) != quote) {
+                cp_error_pos_set(start_line, col_at(lx->source, start));
+                cp_report("Parse error line %d: unclosed bytes literal (missing closing '%c')\n",
+                          start_line, quote);
+                cp_abort();
+            }
+            advance(lx);                    /* kutip tutup */
+            Token t = make_token(lx, TOK_BYTES, start, lx->pos - start);
+            t.line = start_line;
+            return t;
+        }
+
         /* identifier / keyword */
         if (is_ident_start(c)) {
             int start = lx->pos;

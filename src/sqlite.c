@@ -41,12 +41,14 @@ typedef struct {
     int (*bind_int64)(sqlite3_stmt *, int, long long);
     int (*bind_double)(sqlite3_stmt *, int, double);
     int (*bind_text)(sqlite3_stmt *, int, const char *, int, sqlite3_destructor_type);
+    int (*bind_blob)(sqlite3_stmt *, int, const void *, int, sqlite3_destructor_type);
     int (*column_count)(sqlite3_stmt *);
     const char *(*column_name)(sqlite3_stmt *, int);
     int (*column_type)(sqlite3_stmt *, int);
     long long (*column_int64)(sqlite3_stmt *, int);
     double (*column_double)(sqlite3_stmt *, int);
     const unsigned char *(*column_text)(sqlite3_stmt *, int);
+    const void *(*column_blob)(sqlite3_stmt *, int);
     int (*column_bytes)(sqlite3_stmt *, int);
     int (*changes)(sqlite3 *);
     long long (*last_insert_rowid)(sqlite3 *);
@@ -130,12 +132,14 @@ static int load_sqlite(void) {
     LOAD_SQL(bind_int64);
     LOAD_SQL(bind_double);
     LOAD_SQL(bind_text);
+    LOAD_SQL(bind_blob);
     LOAD_SQL(column_count);
     LOAD_SQL(column_name);
     LOAD_SQL(column_type);
     LOAD_SQL(column_int64);
     LOAD_SQL(column_double);
     LOAD_SQL(column_text);
+    LOAD_SQL(column_blob);
     LOAD_SQL(column_bytes);
     LOAD_SQL(changes);
     LOAD_SQL(last_insert_rowid);
@@ -209,8 +213,13 @@ static int bind_params(int line, const char *name, sqlite3 *db,
                 rc = g_sql.bind_double(stmt, i + 1, value->fval);
                 break;
             case VAL_STRING:
-                rc = g_sql.bind_text(stmt, i + 1, value->sval,
-                                     (int)strlen(value->sval),
+                rc = g_sql.bind_text(stmt, i + 1, value->sval ? value->sval : "",
+                                     value->slen,
+                                     (sqlite3_destructor_type)-1);
+                break;
+            case VAL_BYTES:
+                rc = g_sql.bind_blob(stmt, i + 1, value->sval ? value->sval : "",
+                                     value->slen,
                                      (sqlite3_destructor_type)-1);
                 break;
             default:
@@ -282,12 +291,17 @@ static int column_value(sqlite3_stmt *stmt, int column, Value *out) {
         const unsigned char *text = g_sql.column_text(stmt, column);
         int len = g_sql.column_bytes(stmt, column);
         if (!text && len > 0) return 0;
-        if (len > 0 && memchr(text, '\0', (size_t)len)) return -1;
         *out = value_string((const char *)(text ? text : (const unsigned char *)""),
                             len);
         return 1;
     }
-    /* C+ strings cannot represent arbitrary binary data. */
+    if (type == SQL_BLOB) {
+        const void *blob = g_sql.column_blob(stmt, column);
+        int len = g_sql.column_bytes(stmt, column);
+        if (!blob && len > 0) return 0;
+        *out = value_bytes(blob ? (const char *)blob : "", len);
+        return 1;
+    }
     return -1;
 }
 
@@ -313,7 +327,7 @@ static Value query_db(int line, DbEntry *entry, const char *sql, Value params) {
                 value_free(rows);
                 g_sql.finalize(stmt);
                 if (ok < 0)
-                    cp_report("Error line %d: sqlite.query() cannot return BLOB or NUL-containing text values\n",
+                    cp_report("Error line %d: sqlite.query() could not read a result value\n",
                               line);
                 else
                     cp_report("Error line %d: sqlite.query() could not read a result value\n",
@@ -458,7 +472,7 @@ Value sqlite_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     return value_nil();
 }
 
-/* Fase 0: koneksi SQLite tidak boleh dipakai/di-close di dua proses.
+/* Fork-safety: koneksi SQLite tidak boleh dipakai/di-close di dua proses.
  * Di child, lupakan handle warisan tanpa memanggil sqlite3_close (itu akan
  * mengganggu koneksi parent); handle akan dibebaskan saat child keluar. */
 void sqlite_after_fork_child(void) {

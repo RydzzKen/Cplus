@@ -29,8 +29,8 @@ static void want_count(int line, const char *name, int argc, int want) {
  * kesalahan pemanggilan harus terlihat, sedangkan isi teks yang tidak valid
  * ditangani oleh pemanggil. */
 static const char *need_text(int line, const char *name, const Value *v, int *len) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: uuid.%s() requires a string\n", line, name);
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: uuid.%s() requires a string or bytes\n", line, name);
         cp_abort();
     }
     *len = v->slen;
@@ -219,7 +219,7 @@ Value uuid_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         value_dict_set(&d, "canonical", 9, text_value(b));
         value_dict_set(&d, "hex", 3, value_string(hex, UUID_HEX_LEN));
         value_dict_set(&d, "bytes", 5,
-                       value_string((const char *)b, UUID_LEN));
+                       value_bytes((const char *)b, UUID_LEN));
         value_dict_set(&d, "version", 7,
                        value_number((int64_t)(b[6] >> 4)));
         const char *vn = variant_name(b[8]);
@@ -231,12 +231,12 @@ Value uuid_call(int line, const char *fn, int fnlen, Value *args, int argc) {
     if (fn_is(fn, fnlen, "to_bytes")) {
         unsigned char b[UUID_LEN];
         if (!arg_uuid(line, "to_bytes", args, argc, b)) return value_nil();
-        return value_string((const char *)b, UUID_LEN);
+        return value_bytes((const char *)b, UUID_LEN);
     }
     if (fn_is(fn, fnlen, "from_bytes")) {
         want_count(line, "from_bytes", argc, 1);
-        if (args[0].type != VAL_STRING) {
-            cp_report("Error line %d: uuid.from_bytes() requires a string\n",
+        if (args[0].type != VAL_STRING && args[0].type != VAL_BYTES) {
+            cp_report("Error line %d: uuid.from_bytes() requires a string or bytes\n",
                       line);
             cp_abort();
         }

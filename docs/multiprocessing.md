@@ -1,8 +1,8 @@
-# Multiprocessing C+ — Panduan, Fase 7, dan Dokumen Paritas
+# Multiprocessing C+ — Panduan dan Dokumen Paritas
 
-Dokumen ini merangkum implementasi multiprocessing (Fase 0–8, track `v2.0` pada
-`cplus-multiprocessing-plan.md`) dan memberikan tabel paritas 12 item sesuai
-rubrik §6. Angka pada tabel adalah status nyata di repository ini, bukan target.
+Dokumen ini merangkum implementasi multiprocessing dan memberikan tabel
+paritas 12 item. Angka pada tabel adalah status nyata di repository ini, bukan
+target.
 
 ## Ringkasan API
 
@@ -57,7 +57,7 @@ multiprocessing.get_context("forkserver")  # objek konteks dengan API sama
 
 - Skrip utama / `-e` / REPL: `__name__ == "__main__"`.
 - Modul hasil `import` dan file yang dimuat worker: nama file tanpa folder dan
-  tanpa `.cp` (mis. `spawn_ctx` untuk `spawn_ctx.cp`).
+  tanpa `.cp` (mis. `helper` untuk `examples/helper.cp`).
 - Guard `if __name__ == "__main__" { ... }` aman dipakai bersama `spawn`.
 
 ### `spawn` / `forkserver`
@@ -70,13 +70,14 @@ multiprocessing.get_context("forkserver")  # objek konteks dengan API sama
   dan menutup fd warisan selain 0/1/2 + fd worker (`forkserver` di sini bukan
   server persisten seperti CPython; lihat catatan paritas item 11).
 - Target wajib fungsi bernama top-level; argumen mengikuti batas marshal JSON
-  (nil/bool/number/float/string/array/dict; fungsi/modul ditolak).
+  (nil/bool/number/float/string/array/dict; `bytes`/`tuple`/`set`/`range`, fungsi, dan
+  modul ditolak dengan nama tipenya).
 - **Bedakan** dengan builtin `spawn()` yang merupakan scheduler coroutine
   (`async fn ...; let task = spawn(...); await task`).
 
-## Caveat fork dan ADR
+## Caveat fork
 
-### ADR-3 — kontrak quiet fork
+### Kontrak quiet fork
 
 `fork` hanya sah bila runtime dalam keadaan tenang:
 
@@ -91,24 +92,23 @@ mereset state runtime yang tidak aman disalin: error/jmp_buf, evaluator, env,
 coroutine, worker pool, threading, supervisor, sqlite, http, modul, dan parser.
 `print`/stdio di-flush sebelum `_exit()` agar output child tidak terpotong.
 
-### ADR-6 — semantik `Pool`
+### Semantik `Pool`
 
 `Pool(n)` mem-fork worker per pemanggilan `map`/`starmap`/`apply`, setelah
 target diketahui. Karena itu target boleh closure/anonim, tetapi worker tidak
 persisten, tidak ada `apply_async`, dan overhead fork dibayar per pemanggilan.
 Ini divergensi yang disengaja dari CPython.
 
-### ADR-9 — siklus refcount dan `class`
+### Siklus refcount dan `class`
 
-Fase 6 (`class`/subclassing `Process`/`Pool`) opsional dan ditunda. Bila nanti
+`class`/subclassing `Process`/`Pool` opsional dan ditunda. Bila nanti
 diimplementasikan, instance↔closure yang siklik akan diterima sebagai kebocoran
 yang didokumentasikan, bukan ditutup dengan cycle collector mark-sweep. Sampai
-saat ini tidak ada instance `class`, dan skor paritas dihitung jujur tanpa Fase 6.
-Facade Fase 1–5 yang memakai `self` dict tetap memutus siklus lewat `close()`
-(ADR-5); proxy Manager Fase 7 hanya menangkap handle/id numerik sehingga tidak
-membentuk siklus.
+saat ini tidak ada instance `class`, dan skor paritas dihitung jujur tanpa
+`class`. Facade yang memakai `self` dict tetap memutus siklus lewat `close()`;
+proxy Manager hanya menangkap handle/id numerik sehingga tidak membentuk siklus.
 
-### ADR-10 — reaping per pid
+### Reaping per pid
 
 Setiap child dijemput dengan `waitpid(pid, ...)` miliknya sendiri (`WNOHANG` di
 `join`/`is_alive`, blocking di `join`/shutdown), ditambah cleanup `atexit`.
@@ -122,9 +122,10 @@ pid spesifik.
 - Server Manager adalah proses fork dengan protokol frame JSON
   `{u32 LE len}{payload}` dan lock `sem_t` pshared di mmap.
 - Proxy yang didukung: `Namespace`, `dict`, `list`, `Queue`.
-- Nilai yang disimpan harus JSON-marshallable (batas plafon yang sama dengan
-  `json`/Queue). Server Manager single-threaded; `Queue.get(timeout)`
-  dilakukan dengan polling RPC.
+- Nilai yang disimpan harus JSON-marshallable (batas yang sama dengan
+  `json`/Queue: hanya nil/bool/number/float/string/array/dict; `bytes`,
+  `tuple`, `set`, dan `range` belum didukung). Server Manager single-threaded;
+  `Queue.get(timeout)` dilakukan dengan polling RPC.
 - Proxy dict memakai hook evaluator `__getindex__`, `__setindex__`,
   `__getattr__`, `__setattr__`, `__len__`, `__push__`; closure hanya menangkap
   handle/id numerik sehingga tidak membentuk siklus refcount.
@@ -142,7 +143,7 @@ pid spesifik.
 
 ## Tabel paritas 12 item (status nyata)
 
-Rubrik: tiap item 0–100%; skor = rata-rata persentase / 12.
+Penilaian: tiap item 0–100%; skor = rata-rata persentase / 12.
 
 | # | Item | Status nyata | Skor |
 |---|---|---|---|
@@ -150,26 +151,25 @@ Rubrik: tiap item 0–100%; skor = rata-rata persentase / 12.
 | 2 | Error & exit code child | error child ditangkap, exit code, `cp_exit_pending` | 100 |
 | 3 | `Queue`/`SimpleQueue`/`JoinableQueue` | Queue + timeout/Empty/Full/EOF/close; SimpleQueue/JoinableQueue tidak terpisah (join memakai close/API umum) | 100 |
 | 4 | `Pipe`/`Connection` | `pipe()`, send/recv/poll/close + timeout/EOF | 100 |
-| 5 | `Pool` (`map`/`starmap`/`apply`) | map/starmap/apply + with + error propagation; tanpa async (ADR-6) | 100 |
+| 5 | `Pool` (`map`/`starmap`/`apply`) | map/starmap/apply + with + error propagation; tanpa async | 100 |
 | 6 | Lock/Event/Semaphore lintas proses | lengkap; Event.wait/Semaphore/Barrier pakai sem_open+mmap; tanpa recursive lock/condition | 95 |
 | 7 | `Manager` | Namespace/dict/list/Queue via server fork + RPC JSON, proxy dict, with; nilai terbatas JSON; server single-threaded | 90 |
 | 8 | `shared_memory`/`Value`/`Array` | bytes shared_memory dengan with + read/write; Value/Array numerik dengan index hook + get_lock; tanpa layout non-numerik | 90 |
 | 9 | `current_process`/`active_children` | MainProcess + view child; tanpa objek current di child | 95 |
 | 10 | `cpu_count`/`get_context` | cpu_count + context dict + set_start_method/get_context; tanpa context per-method state terpisah | 90 |
 | 11 | `spawn`/`forkserver` | worker `--mp-worker`, job JSON, guard `__name__`, target top-level; forkserver memakai jalur posix_spawn baru (fd bersih), bukan server persisten | 85 |
-| 12 | kwargs, `with`, `class`, setter atribut | kwargs + with + setter/hook atribut ada; **Fase 6 (`class`/subclassing) ditunda** sehingga belum ada `class X(Process)` | 60 |
+| 12 | kwargs, `with`, `class`, setter atribut | kwargs + with + setter/hook atribut ada; **`class`/subclassing ditunda** sehingga belum ada `class X(Process)` | 60 |
 
 **Total item:** `(100+100+100+100+100+95+90+90+95+90+85+60) / 12 = 1105 / 12 ≈ 92,1%`
 → **≈ 11,0/12**.
 
-Catatan: angka 11,3/12 pada plan mengasumsikan Fase 6 selesai (item 12 = 85).
-Karena Fase 6 opsional ditunda, skor jujur saat ini adalah ≈ 11,0/12, bukan
-11,3/12.
+Catatan: skor dihitung tanpa `class`/subclassing `Process`/`Pool` yang saat
+ini ditunda.
 
-## Verifikasi (Fase 8)
+## Verifikasi
 
 - `make test`: suite penuh termasuk contoh `examples/multiprocessing.cp` dan
-  stress Fase 8 (200 fork berurutan tanpa bocor fd/zombie, 1000 pesan Queue
+  stress (200 fork berurutan tanpa bocor fd/zombie, 1000 pesan Queue
   lintas proses, `Pool(16)` memetakan 32 item).
 - `make asan`, `make ubsan`, `make leaks` (termasuk `tests/multiprocessing.cp`
   yang mencakup Manager/Array/Value/shared_memory).
@@ -188,9 +188,11 @@ Karena Fase 6 opsional ditunda, skor jujur saat ini adalah ≈ 11,0/12, bukan
 
 ## Batasan / plafon yang tidak diklaim
 
-- Fase 6 (`class`, subclassing `Process`/`Pool`, `__init__`, override) belum
+- `class`, subclassing `Process`/`Pool`, `__init__`, override belum
   diimplementasikan.
 - Manager hanya untuk nilai JSON-marshallable, bukan objek arbitrer.
+- Marshal multiprocessing (`Queue`/`Pipe`/`Pool`/`Manager`) belum mendukung `bytes`, `tuple`,
+  `set`, atau `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`.
 - `shared_memory` hanya blok bytes; `Value`/`Array` hanya numerik.
 - `forkserver` bukan preload server persisten; ia melakukan spawn worker baru
   dengan fd bersih (cukup untuk gate "child bersih dari fd/socket parent").

@@ -105,8 +105,8 @@ static void need(int line, const char *name, int argc, int want) {
 }
 
 static void need_string(int line, const char *name, Value v, const char *what) {
-    if (v.type != VAL_STRING) {
-        cp_report("Error line %d: net.%s() requires %s to be a string\n", line, name, what);
+    if (v.type != VAL_STRING && v.type != VAL_BYTES) {
+        cp_report("Error line %d: net.%s() requires %s to be a string or bytes\n", line, name, what);
         cp_abort();
     }
 }
@@ -396,7 +396,7 @@ static Value do_read(int line, Value *args, int argc) {
         free(buf);
         return value_nil();       /* perilaku lama: pemanggil menganggap koneksi selesai */
     }
-    Value v = value_string(buf, (int)n);
+    Value v = value_bytes(buf, (int)n);
     free(buf);
     return v;
 }
@@ -759,7 +759,7 @@ static Value do_recvfrom(int line, Value *args, int argc) {
         return value_nil();
     }
     Value out = value_collection(VAL_ARRAY);
-    value_array_push(&out, value_string(buf, (int)n));
+    value_array_push(&out, value_bytes(buf, (int)n));
     value_array_push(&out, format_addr((struct sockaddr *)&peer, plen));
     free(buf);
     return out;
@@ -975,8 +975,8 @@ static const char *tls_opt_string(int line, const char *fn, Value *opts,
                                   const char *name) {
     Value *v = tls_opt(opts, name);
     if (!v) return NULL;
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: net.%s() option '%s' must be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: net.%s() option '%s' must be a string or bytes\n",
                   line, fn, name);
         cp_abort();
     }
@@ -1573,7 +1573,7 @@ static Value tls_read_value(int line, int fd, int max) {
     int n = SSL_read(t->ssl, buf, max);
     if (blocking) cp_co_block_end();
     if (n > 0) {
-        Value v = value_string(buf, n);
+        Value v = value_bytes(buf, n);
         free(buf);
         return v;
     }

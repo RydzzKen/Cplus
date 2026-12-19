@@ -194,7 +194,7 @@ int main(int argc, char **argv) {
     int total = 0;
     for (int i = 0; i < TASK_COUNT; i++) {
         Value result = cp_co_await(ids[i]);
-        if (result.type != VAL_STRING || result.slen != 1 || result.sval[0] != 'x')
+        if (result.type != VAL_BYTES || result.slen != 1 || result.sval[0] != 'x')
             failed = 1;
         else total++;
         value_free(result);
@@ -296,7 +296,7 @@ int main(int argc, char **argv) {
                    quick_elapsed_ms < 400;
     value_free(quick_result);
     Value fs_result = cp_co_await(fs_id);
-    int fs_ok = fs_result.type == VAL_STRING &&
+    int fs_ok = fs_result.type == VAL_BYTES &&
                 fs_result.slen == (int)sizeof(fixture_bytes) &&
                 memcmp(fs_result.sval, fixture_bytes, sizeof(fixture_bytes)) == 0;
     value_free(fs_result);

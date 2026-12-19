@@ -104,6 +104,10 @@ static const char *sup_type_name(Value v) {
         case VAL_MODULE:   return "module";
         case VAL_ARRAY:    return "array";
         case VAL_DICT:     return "dictionary";
+        case VAL_BYTES:    return "bytes";
+        case VAL_TUPLE:    return "tuple";
+        case VAL_SET:      return "set";
+        case VAL_RANGE:    return "range";
         case VAL_BUILTIN:  return "builtin function";
     }
     return "value";
@@ -1050,7 +1054,7 @@ void supervisor_fork_unlock(void) {
     sup_unlock();
 }
 
-/* Fase 0: buang registry/monitor warisan parent di child. Supervisor yang
+/* Fork-safety: buang registry/monitor warisan parent di child. Supervisor yang
  * sedang aktif sudah ditolak oleh kontrak quiet fork; entri yang tersisa
  * hanya state henti yang tidak boleh menyentuh coroutine parent. */
 void supervisor_after_fork_child(void) {

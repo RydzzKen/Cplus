@@ -122,7 +122,7 @@ expect_eq "csv tulis dan baca file" "2 b 2" \
 rm -f "$csv_tmp"
 if [ "$has_zlib" = yes ]; then
     expect_eq "compression roundtrip gzip" "true" \
-        "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == s)')"
+        "$("$CPLUS" -e 'import "compression_native"; let s = "abcabcabcabcabc"; print(compression_native.gzip_decompress(compression_native.gzip_compress(s)) == bytes(s))')"
     expect_err "compression level di luar batas" "level must be -1..9" 1 \
         "$CPLUS" -e 'import "compression_native"; compression_native.gzip_compress("x", 10)'
     expect_eq "compression data tidak valid" "nil" \
@@ -1807,6 +1807,121 @@ b" "$("$CPLUS" -e "print('a
 b')")"
 expect_eq "pemisah ';'" "1 2" "$("$CPLUS" -e 'print(1); print(2)' | tr '\n' ' ' | sed 's/ $//')"
 
+echo "== tipe bytes, tuple, set, range"
+expect_eq "bytes: literal, tipe, indeks" "bytes 3 65 0 98 98" "$("$CPLUS" -e 'let b = b"A\x00b"
+print(type(b), len(b), b[0], b[1], b[2], b[-1])')"
+expect_eq "bytes: escape NUL dan oktal" "4 0001ff 0041" "$("$CPLUS" -e 'import "crypto"
+print(len(b"\0\000\x00\u0000"), crypto.hex_encode(b"\0\x01\377"), crypto.hex_encode(b'"'"'\0A'"'"'))')"
+expect_eq "bytes: operasi" "true false true true true true 97" "$("$CPLUS" -e 'let b = b"ab"
+print(b == b"ab", b == "ab", b + b"cd" == b"abcd", b * 2 == b"abab", 2 * b"a" == b"aa", substr(b, 1, 1) == b"b", ord(b))')"
+expect_eq "bytes: membership" "true true false true" "$("$CPLUS" -e 'print(65 in b"ABC", b"BC" in b"ABC", 0 in b"A", 0 in b"\0")')"
+expect_eq "bytes: iterasi" "[65, 66]" "$("$CPLUS" -e 'let out = []
+for x in b"AB" { push(out, x) }
+print(out)')"
+expect_eq "bytes: konstruktor" "true true true true true 1" "$("$CPLUS" -e 'print(bytes(3) == b"\0\0\0", bytes([65, 66]) == b"AB", bytes(range(3)) == b"\0\1\2", bytes("x") == b"x", bytes(set([65])) == b"A", len(set([65])))')"
+expect_err "bytes: immutable" "cannot assign to bytes (immutable)" 1 "$CPLUS" -e 'let b = b"a"
+b[0] = 66'
+expect_err "bytes: literal tak tertutup" "unclosed bytes literal" 1 "$CPLUS" -e 'print(b"abc)'
+expect_eq "tuple: literal dan konstruktor" "tuple 3 1 x y true true
+() 1 true true" "$("$CPLUS" -e 'let t = (1, "x", b"y")
+let u = tuple([1, "x", b"y"])
+print(type(t), len(t), t[0], t[1], t[-1], t == u, t == (1, "x", b"y"))
+print(tuple(), len((1,)), (1, 2) + (3,) == (1, 2, 3), (1, 2) * 2 == (1, 2, 1, 2))')"
+expect_eq "tuple: iterasi dan indeks" "[2, 3] true true nil true" "$("$CPLUS" -e 'let out = []
+for v in (2, 3) { push(out, v) }
+print(out, 3 in (2, 3), 4 not in (2, 3), (2, 3)[5], tuple(range(3)) == (0, 1, 2))')"
+expect_err "tuple: immutable" "cannot assign to tuple (immutable)" 1 "$CPLUS" -e 'let t = (1, 2)
+t[0] = 3'
+expect_eq "set: dasar dan metode" "set 3 true true true
+3 true
+2 false
+1
+false" "$("$CPLUS" -e 'let s = set([1, 2, 2, 3])
+print(type(s), len(s), 2 in s, 4 not in s, s == set([3, 2, 1]))
+let m = set([1, 2])
+m.add(2)
+m.add(3)
+print(len(m), m.contains(3))
+m.discard(2)
+m.discard(99)
+print(len(m), 2 in m)
+m.remove(3)
+print(len(m))
+add(m, 7)
+remove(m, 7)
+discard(m, 99)
+print(contains(m, 7))')"
+expect_eq "set: referensi dan hashable" "2 true true true 3
+6" "$("$CPLUS" -e 'let a = set([1])
+let b = a
+a.add(2)
+print(len(b), (1, 2) in set([(1, 2), b"a", "a"]), b"a" in set([(1, 2), b"a", "a"]), "a" in set([(1, 2), b"a", "a"]), len(set([(1, 2), b"a", "a"])))
+let n = 0
+for v in set([1, 2, 3]) { n += v }
+print(n)')"
+expect_err "set: remove hilang" "value not found in set" 1 "$CPLUS" -e 'let s = set()
+s.remove(1)'
+expect_err "set: elemen tidak hashable" "must be hashable" 1 "$CPLUS" -e 'set([[]])'
+expect_err "set: add tidak hashable" "must be hashable" 1 "$CPLUS" -e 'let s = set()
+s.add([1])'
+expect_eq "set: iterasi dan kesetaraan" "6 1 true" "$("$CPLUS" -e 'let n = 0
+for v in set([1, 2, 3]) { n += v }
+print(n, len(set([1, 1])), set([1, 2]) == set([2, 1]))')"
+expect_eq "range: nilai dan indeks" "range 5 1 3 9 9 nil true false" "$("$CPLUS" -e 'let r = range(1, 10, 2)
+print(type(r), len(r), r[0], r[1], r[4], r[-1], r[9], 5 in r, 6 in r)')"
+expect_eq "range: repr, sebanding, len" "range(0, 5) range(1, 5) range(5, 0, -2) true false 0 0" "$("$CPLUS" -e 'print(range(5), range(1, 5), range(5, 0, -2), range(1, 10, 2) == range(1, 10, 2), range(1, 10, 2) == range(1, 10, 3), len(range(1, 0)), len(range(0, 0)))')"
+expect_eq "range: iterasi dan membership negatif" "[5, 3, 1] true false" "$("$CPLUS" -e 'let out = []
+for x in range(5, 0, -2) { push(out, x) }
+print(out, 1 in range(5, 0, -2), 4 in range(5, 0, -2))')"
+expect_eq "truthiness tipe baru" "0 1 0 0 0 1" "$("$CPLUS" -e 'print(b"" and 1 or 0, b"x" and 1 or 0, tuple() and 1 or 0, set() and 1 or 0, range(0) and 1 or 0, range(1) and 1 or 0)')"
+expect_err "range: step nol" "step cannot be 0" 1 "$CPLUS" -e 'range(0, 5, 0)'
+expect_err "range: tanpa argumen" "takes 1 to 3 arguments" 1 "$CPLUS" -e 'range()'
+expect_err "range: argumen bukan angka" "must be a number" 1 "$CPLUS" -e 'range("x")'
+expect_err "range: immutable" "cannot assign to range (immutable)" 1 "$CPLUS" -e 'let r = range(3)
+r[0] = 9'
+expect_eq "bytes: dictionary key" "11 2 3 true true bytes string 11" "$("$CPLUS" -e 'let d = {b"a": 1, "a": 2}
+d[b"b"] = 3
+let ks = keys(d)
+d[b"a"] += 10
+print(d[b"a"], d["a"], len(d), b"a" in d, "a" in d, type(ks[0]), type(ks[1]), d[b"a"])')"
+expect_eq "bytes: API crypto" "bytes true bytes true bytes true bytes bytes bytes true true" "$("$CPLUS" -e 'import "crypto"
+let h = crypto.hex_decode("4100ff")
+let b = crypto.base64_decode(crypto.base64_encode(h))
+let u = crypto.url_decode("%00%41")
+let z = crypto.xor(h, b"k")
+let h2 = crypto.hex_decode(crypto.hex_encode(h))
+let b2 = crypto.base64url_decode(crypto.base64url_encode(h))
+print(type(h), h == b"A\x00\xff", type(b), b == h, type(u), u == b"\x00A", type(z), type(crypto.random_bytes(2)), type(h2), h2 == h, b2 == h)')"
+expect_eq "bytes: API binary dan uuid" "bytes true bytes true 16 bytes" "$("$CPLUS" -e 'import "binary"
+import "uuid"
+import "crypto"
+let p = binary.pack(">H", 258)
+let s = binary.unpack_one("2s", p)
+let raw = uuid.to_bytes("550e8400-e29b-41d4-a716-446655440000")
+print(type(p), p == crypto.hex_decode("0102"), type(s), s == p, len(raw), type(uuid.parse("550e8400-e29b-41d4-a716-446655440000").bytes))')"
+expect_eq "bytes: json dan process" "1 2 \"hi\"
+AB" "$("$CPLUS" -e 'import "json"
+import "process"
+import "crypto"
+let d = json.parse(b"{\"a\":1}")
+print(d.a, json.get(b"{\"a\":2}", "a"), json.stringify(b"hi"))
+process.write(crypto.hex_decode("4142"))')"
+bytes_tmp=$(mktemp -d)
+expect_eq "bytes: fs dan pathlib" "bytes true bytes true true 3 string" "$("$CPLUS" -e "import \"fs\"
+import \"pathlib\"
+let data = bytes([0, 65, 255])
+fs.write(\"$bytes_tmp/x\", data)
+let back = fs.read(\"$bytes_tmp/x\")
+let part = fs.read_range(\"$bytes_tmp/x\", 1, 1)
+let p = pathlib.Path(\"$bytes_tmp/x\")
+print(type(back), back == data, type(part), part == b\"A\", p.read_bytes() == data, len(p.read_text()), type(p.read_text()))")"
+rm -rf "$bytes_tmp"
+if [ "$has_zlib" = yes ]; then
+    expect_eq "bytes: compression" "bytes bytes true" "$("$CPLUS" -e 'import "compression_native"
+let z = compression_native.gzip_compress(b"abc")
+let d = compression_native.gzip_decompress(z)
+print(type(z), type(d), d == b"abc")')"
+fi
 echo "== pesan parse error"
 expect_err "akhir file"           "found end of file"         1 "$CPLUS" -e 'if true {'
 expect_err "simbol tak terduga"   "unexpected ')'"            1 "$CPLUS" -e 'print(1))'
@@ -1947,7 +2062,7 @@ print(crypto.base64_decode("a"), crypto.base64_decode("a==="), crypto.base64_dec
 expect_eq "crypto: base64 non-canonical bits" "nil nil" "$("$CPLUS" -e 'import "crypto"
 print(crypto.base64_decode("Zh=="), crypto.base64_decode("Zm9="))')"
 expect_eq "crypto: base64url" "aGVsbG8 hello true" "$("$CPLUS" -e 'import "crypto"
-print(crypto.base64url_encode("hello"), crypto.base64url_decode("aGVsbG8"), crypto.base64url_decode("aGVsbG8=") == "hello")')"
+print(crypto.base64url_encode("hello"), crypto.base64url_decode("aGVsbG8"), crypto.base64url_decode("aGVsbG8=") == b"hello")')"
 expect_eq "crypto: base64url binary" "+/8= -_8 true true" "$("$CPLUS" -e 'import "crypto"
 let x = crypto.hex_decode("fbff")
 print(crypto.base64_encode(x), crypto.base64url_encode(x), crypto.base64_decode("+/8=") == x, crypto.base64url_decode("-_8") == x)')"
@@ -2418,6 +2533,15 @@ let rows = sqlite_native.query(db, "SELECT name FROM users")
 print(len(sqlite_native.query(db, "SELECT * FROM users")), rows[0].name)
 sqlite_native.close(db)')"
 
+    expect_eq "sqlite blob dan teks NUL" "bytes 3 true 3 string true" "$("$CPLUS" -e 'import "sqlite_native"
+let db = sqlite_native.open(":memory:")
+sqlite_native.exec(db, "CREATE TABLE b (data BLOB, textval TEXT)")
+let text = "a" + chr(0) + "b"
+sqlite_native.exec(db, "INSERT INTO b VALUES (?, ?)", [b"\x00A\xff", text])
+let rows = sqlite_native.query(db, "SELECT data, textval FROM b")
+let data = rows[0].data
+print(type(data), len(data), data == b"\x00A\xff", len(rows[0].textval), type(rows[0].textval), rows[0].textval == text)
+sqlite_native.close(db)')"
     sqlite_src=${CPLUS_SQLITE:-}
     if [ -z "$sqlite_src" ]; then
         for candidate in ../cplus-registry/packages/sqlite/sqlite.cp \
@@ -3324,7 +3448,7 @@ park wake timeout done
 pool fs shell http quick timeout cancel restart done" "$(timeout 60 "$CPLUS_CO_TEST" tests/coroutines.cp 2>/dev/null)"
 fi
 
-echo "== multiprocessing Fase 0 (fork-safety)"
+echo "== multiprocessing (fork-safety)"
 expect_eq "fork child fs.read setelah worker pool hidup" "child-fs-read
 fork true true" "$("$CPLUS" -e 'import "fs"
 import "time"
@@ -3379,7 +3503,7 @@ let ok = multiprocessing_native._fork_test(fn() {
 threading.lock_release(l)
 print(ok)')"
 
-echo "== multiprocessing Fase 1 (Process lifecycle)"
+echo "== multiprocessing (Process lifecycle)"
 mp_dir=$(mktemp -d)
 expect_eq "Process: 2 proses menulis file berbeda" "true true 0 0 satu dua" \
     "$("$CPLUS" -e "import \"multiprocessing\"
@@ -3459,7 +3583,7 @@ let after = len(fs.list("/proc/self/fd"))
 print(all and before == after)' 2>&1)"
 rm -rf "$mp_dir"
 
-echo "== multiprocessing Fase 2 (Marshal + Queue)"
+echo "== multiprocessing (Marshal + Queue)"
 expect_eq "Queue: roundtrip tipe JSON, empty, qsize" "42 true nil 1.5 x true 0 false 1" \
     "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
 let q = multiprocessing.Queue()
@@ -3724,7 +3848,7 @@ print(len(v), len(v) == 1048576, joined, p.exitcode)
 p.close()
 q.close()' 2>&1)"
 
-echo "== multiprocessing Fase 3a (Pipe + Pool + current_process)"
+echo "== multiprocessing (Pipe + Pool + current_process)"
 expect_eq "Pipe: roundtrip dua arah, poll, EOF" "false true 7 3 true" \
     "$(timeout 10 "$CPLUS" -e 'import "multiprocessing"
 import "text"
@@ -3922,7 +4046,7 @@ let stopped = supervisor_native.stop(h, 3000)
 let after = len(multiprocessing.active_children()) == 0
 print(caught, stopped, after)' 2>&1)"
 
-echo "== multiprocessing Fase 3b (Sync lintas proses + context)"
+echo "== multiprocessing (Sync lintas proses + context)"
 expect_eq "Sync: Lock/Event/Semaphore/Barrier dasar" "false true false false true true false
 false false true true false
 true true false true 0" \
@@ -4176,7 +4300,7 @@ expect_err "Sync native: handle tidak valid" "valid lock handle" 1 \
     "$CPLUS" -e 'import "multiprocessing_native"
 multiprocessing_native.mlock_acquire(99, 0)'
 
-echo "== multiprocessing Fase 4 (kwargs + member assignment)"
+echo "== multiprocessing (kwargs + member assignment)"
 expect_eq "kwargs: fungsi user, default, posisional, member call" "123 129 728 124 7" \
     "$("$CPLUS" -e 'fn f(a, b = 2, c = 3) { return a * 100 + b * 10 + c }
 fn g(a, b = 2) { return a + b }
@@ -4249,7 +4373,7 @@ expect_err "member assignment: lvalue biner invalid" "invalid assignment target"
     "$CPLUS" -e 'let a = 1
 a + 1 = 2'
 
-echo "== multiprocessing Fase 5 (statement with)"
+echo "== multiprocessing (statement with)"
 expect_eq "with: urutan enter/exit, multi manager, alias, nested 3 level" \
     "[enter a, enter b, body 30, exit b nil, exit a nil, enter c, enter d, enter e, nested 5, exit e nil, exit d nil, exit c nil]" \
     "$("$CPLUS" -e 'let log = []
@@ -4370,7 +4494,7 @@ expect_err "with: wajib punya block" "with requires a '{ ... }' block" 1 \
     "$CPLUS" -e 'with 1'
 
 
-echo "== multiprocessing Fase 7 (spawn/forkserver, Manager, Array, Value, shared_memory)"
+echo "== multiprocessing (spawn/forkserver, Manager, Array, Value, shared_memory)"
 f7dir=$(mktemp -d)
 cat > "$f7dir/spawn.cp" <<EOF
 import "multiprocessing"
@@ -4389,7 +4513,7 @@ if __name__ == "__main__" {
   p.close()
 }
 EOF
-expect_eq "Fase 7 spawn: guard __name__, target top-level, hasil benar" \
+expect_eq "spawn: guard __name__, target top-level, hasil benar" \
     "main true 0 nil 42" "$("$CPLUS" "$f7dir/spawn.cp" 2>&1)"
 
 cat > "$f7dir/spawn_ctx.cp" <<EOF
@@ -4409,7 +4533,7 @@ if __name__ == "__main__" {
   p.close()
 }
 EOF
-expect_eq "Fase 7 get_context(spawn).Process" \
+expect_eq "get_context(spawn).Process" \
     "ctx true 0 42" "$("$CPLUS" "$f7dir/spawn_ctx.cp" 2>&1)"
 
 cat > "$f7dir/forkserver.cp" <<EOF
@@ -4437,7 +4561,7 @@ if __name__ == "__main__" {
   pair[1].close()
 }
 EOF
-expect_eq "Fase 7 forkserver: child bersih dari fd/socket parent" \
+expect_eq "forkserver: child bersih dari fd/socket parent" \
     "true 0 true true" "$("$CPLUS" "$f7dir/forkserver.cp" 2>&1)"
 
 cat > "$f7dir/manager.cp" <<'EOF'
@@ -4467,7 +4591,7 @@ if __name__ == "__main__" {
   }
 }
 EOF
-expect_eq "Fase 7 Manager: 2 proses menulis dict bersama + Namespace/list/Queue" \
+expect_eq "Manager: 2 proses menulis dict bersama + Namespace/list/Queue" \
     "res 10 20 2 5 2 7 hi" "$("$CPLUS" "$f7dir/manager.cp" 2>&1)"
 
 cat > "$f7dir/array.cp" <<'EOF'
@@ -4497,10 +4621,10 @@ if __name__ == "__main__" {
   a.close()
 }
 EOF
-expect_eq "Fase 7 Array(\"i\",10): 2 proses increment, hasil akhir benar" \
+expect_eq "Array(\"i\",10): 2 proses increment, hasil akhir benar" \
     "arr 400" "$("$CPLUS" "$f7dir/array.cp" 2>&1)"
 
-expect_eq "Fase 7 Value/Array: type code numerik, index, atribut value" \
+expect_eq "Value/Array: type code numerik, index, atribut value" \
     "42 43 3 1.5 1.5" \
     "$("$CPLUS" -e 'import "multiprocessing"
 let a = multiprocessing.Array("i", 3)
@@ -4512,7 +4636,7 @@ print(a[0], a[1], len(a), v.value, v[0])
 a.close()
 v.close()' 2>&1)"
 
-expect_eq "Fase 7 shared_memory: with, size, read/write" \
+expect_eq "shared_memory: with, size, read/write" \
     "64 abc" \
     "$("$CPLUS" -e 'import "multiprocessing"
 with multiprocessing.shared_memory(64) as shm {
@@ -4520,22 +4644,22 @@ with multiprocessing.shared_memory(64) as shm {
   print(shm.size, shm.read(0, 3))
 }' 2>&1)"
 
-expect_err "Fase 7 Array: type code invalid" "requires type code" 1 \
+expect_err "Array: type code invalid" "requires type code" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.Array("x", 5)'
-expect_err "Fase 7 Value: type code invalid" "requires type code" 1 \
+expect_err "Value: type code invalid" "requires type code" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.Value("z")'
-expect_err "Fase 7 shared_memory: ukuran negatif" "non-negative" 1 \
+expect_err "shared_memory: ukuran negatif" "non-negative" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.shared_memory(-1)'
-expect_err "Fase 7 Manager: kind tidak dikenal" "requires kind" 1 \
+expect_err "Manager: kind tidak dikenal" "requires kind" 1 \
     "$CPLUS" -e 'import "multiprocessing"
 multiprocessing.manager_create(0, "bogus")'
 rm -rf "$f7dir"
 
-echo "== multiprocessing Fase 8 (stress + audit zombie/fd)"
-expect_eq "Fase 8 stress: 200 fork berurutan tanpa bocor fd/zombie" \
+echo "== multiprocessing (stress + audit zombie/fd)"
+expect_eq "stress: 200 fork berurutan tanpa bocor fd/zombie" \
     "true true true" \
     "$(timeout 60 "$CPLUS" -e 'import "multiprocessing"
 import "fs"
@@ -4552,7 +4676,7 @@ while i < 200 {
 }
 let after = len(fs.list("/proc/self/fd"))
 print(all, before == after, len(multiprocessing.active_children()) == 0)' 2>&1)"
-expect_eq "Fase 8 stress: 1000 pesan Queue lintas proses" \
+expect_eq "stress: 1000 pesan Queue lintas proses" \
     "true 499500 true 0" \
     "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
 fn prod(q) {
@@ -4576,7 +4700,7 @@ let j = p.join(10000)
 print(ok, sum, j, p.exitcode)
 p.close()
 q.close()' 2>&1)"
-expect_eq "Fase 8 stress: Pool(16) map 32 item + urutan tetap" \
+expect_eq "stress: Pool(16) map 32 item + urutan tetap" \
     "true true 992" \
     "$(timeout 30 "$CPLUS" -e 'import "multiprocessing"
 let pool = multiprocessing.Pool(16)

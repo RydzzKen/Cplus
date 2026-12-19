@@ -216,7 +216,7 @@ static void usage(FILE *out) {
 
 int main(int argc, char **argv) {
     mp_atfork_init();
-    /* Fase 7: worker internal untuk start method spawn/forkserver.
+    /* Worker internal untuk start method spawn/forkserver.
      * Format: cplus --mp-worker <fd>; job JSON dibaca dari fd. */
     if (argc >= 3 && strcmp(argv[1], "--mp-worker") == 0) {
         int fd = atoi(argv[2]);

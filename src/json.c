@@ -526,7 +526,8 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
             if (!isfinite(v.fval)) return 0;
             snprintf(num, sizeof num, "%.17g", v.fval);
             jb_add(b, num, strlen(num)); return 1;
-        case VAL_STRING: {
+        case VAL_STRING:
+        case VAL_BYTES: {
             Value q = json_quote(v.sval ? v.sval : "", v.slen);
             jb_add(b, q.sval, strlen(q.sval));
             value_free(q);
@@ -600,8 +601,8 @@ Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
             cp_report("Error line %d: json.parse() requires 1 argument\n", line);
             cp_abort();
         }
-        if (args[0].type != VAL_STRING) {
-            cp_report("Error line %d: json.parse() requires text to be a string\n", line);
+        if (args[0].type != VAL_STRING && args[0].type != VAL_BYTES) {
+            cp_report("Error line %d: json.parse() requires text to be a string or bytes\n", line);
             cp_abort();
         }
         Value parsed = value_nil();
@@ -653,8 +654,8 @@ Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
             cp_report("Error line %d: json.quote() requires 1 argument(s)\n", line);
             cp_abort();
         }
-        if (args[0].type != VAL_STRING) {
-            cp_report("Error line %d: json.quote() requires text to be a string\n", line);
+        if (args[0].type != VAL_STRING && args[0].type != VAL_BYTES) {
+            cp_report("Error line %d: json.quote() requires text to be a string or bytes\n", line);
             cp_abort();
         }
         return json_quote(args[0].sval, args[0].slen);
@@ -667,8 +668,8 @@ Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         cp_report("Error line %d: json.get() requires 2 argument(s)\n", line);
         cp_abort();
     }
-    if (args[0].type != VAL_STRING) {
-        cp_report("Error line %d: json.get() requires text to be a string\n", line);
+    if (args[0].type != VAL_STRING && args[0].type != VAL_BYTES) {
+        cp_report("Error line %d: json.get() requires text to be a string or bytes\n", line);
         cp_abort();
     }
     if (args[1].type != VAL_STRING) {

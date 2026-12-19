@@ -57,8 +57,8 @@ static void need_range(int line, const char *name, int argc, int lo, int hi) {
 }
 
 static void need_string(int line, const char *name, Value v, const char *what) {
-    if (v.type != VAL_STRING) {
-        cp_report("Error line %d: http.%s() requires %s to be a string\n", line, name, what);
+    if (v.type != VAL_STRING && v.type != VAL_BYTES) {
+        cp_report("Error line %d: http.%s() requires %s to be a string or bytes\n", line, name, what);
         cp_abort();
     }
 }
@@ -141,6 +141,7 @@ static Value make_response(int code, const char *text, int len, ResponseHeaders 
     e->native = "response";
     env_define(e, "status_code", 11, value_number(code));
     env_define(e, "text", 4, value_string(text, len));
+    env_define(e, "body", 4, value_bytes(text, len));
     env_define(e, "ok", 2, value_bool(code >= 200 && code < 300));
     env_define(e, "headers", 7, h->values);
     env_define(e, "headers_all", 11, h->all);
@@ -224,8 +225,8 @@ static int64_t opt_long(int line, const char *name, Value *v, const char *opt) {
 }
 
 static const char *opt_string(int line, const char *name, Value *v, const char *opt) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: http.%s() option '%s' must be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: http.%s() option '%s' must be a string or bytes\n",
                   line, name, opt);
         cp_abort();
     }
@@ -297,7 +298,7 @@ static int build_headers(int line, const char *name, Value options, int as_json,
                 cp_abort();
             }
             if (key_is(key, "content-type")) has_content_type = 1;
-            if (val->type == VAL_STRING) {
+            if (val->type == VAL_STRING || val->type == VAL_BYTES) {
                 if (memchr(val->sval, '\0', (size_t)val->slen)) {
                     cp_report("Error line %d: http.%s() header '%s' must not contain NUL bytes\n",
                               line, name, key);
@@ -308,7 +309,7 @@ static int build_headers(int line, const char *name, Value options, int as_json,
                 int m = value_collection_length(*val);
                 for (int j = 0; j < m; j++) {
                     Value *item = value_collection_at(*val, j);
-                    if (item->type != VAL_STRING) {
+                    if (item->type != VAL_STRING && item->type != VAL_BYTES) {
                         cp_report("Error line %d: http.%s() header '%s' must contain "
                                   "strings\n", line, name, key);
                         cp_abort();
@@ -833,9 +834,9 @@ Value http_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         if (options.type == VAL_DICT) {
             Value *b = value_dict_get(options, "body", 4);
             if (b) {
-                if (b->type != VAL_STRING) {
+                if (b->type != VAL_STRING && b->type != VAL_BYTES) {
                     cp_report("Error line %d: http.request() option 'body' must be a "
-                              "string\n", line);
+                              "string or bytes\n", line);
                     cp_abort();
                 }
                 body = b->sval;

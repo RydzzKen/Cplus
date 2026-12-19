@@ -12,6 +12,7 @@ typedef enum {
     TOK_NUMBER,     /* 123        */
     TOK_FLOAT,      /* 3.14       */
     TOK_STRING,     /* "halo"     */
+    TOK_BYTES,      /* b"..."     */
     TOK_TRUE,       /* true       */
     TOK_NIL,        /* nil        */
     TOK_FALSE,      /* false      */

@@ -73,7 +73,7 @@ void     cp_error_arm(int on);
  * Coroutine entry points use this to surface failures when their Task is awaited. */
 void     cp_error_capture_unhandled(int on);
 
-/* Fase 0 fork-safety: reset state error/TLS warisan di proses child. */
+/* Fork-safety: reset state error/TLS warisan di proses child. */
 void     cp_error_after_fork_child(void);
 
 #endif

@@ -1,4 +1,4 @@
-# Skrip kebocoran untuk `make leaks` (Fase 2: Process + Queue).
+# Skrip kebocoran untuk `make leaks` (Process + Queue).
 # Semua handle native Process/Queue dan siklus refcount facade ditutup
 # eksplisit di akhir supaya LeakSanitizer memeriksa parent tanpa sisa.
 import "multiprocessing"
@@ -70,7 +70,7 @@ p.close()
 qin.close()
 qout.close()
 
-# Fase 3a: Pipe + Pool + current_process/active_children harus bersih.
+# Pipe + Pool + current_process/active_children harus bersih.
 let pair = multiprocessing.pipe()
 let ca = pair[0]
 let cb = pair[1]
@@ -95,7 +95,7 @@ if cur.pid < 1 { error("current_process pid salah") }
 if len(multiprocessing.active_children()) != 0 { error("active_children harus kosong") }
 cur.close()
 
-# Fase 3b: sync lintas proses + start_method/get_context harus bersih.
+# Sync lintas proses + start_method/get_context harus bersih.
 let lock = multiprocessing.Lock()
 if lock.acquire(1000) == false or lock.locked() == false { error("lock acquire salah") }
 lock.release()
@@ -131,7 +131,7 @@ cl.close()
 
 if multiprocessing_native.get_context() != "fork" { error("native get_context salah") }
 
-# Fase 4: kwargs + member assignment harus bersih (termasuk hook __setattr__).
+# kwargs + member assignment harus bersih (termasuk hook __setattr__).
 fn _mp_kw_worker(q, nilai) { q.put(nilai + 1) }
 let qkw = multiprocessing.Queue()
 let pkw = multiprocessing.Process(target=_mp_kw_worker, args=[qkw, 41], name="kw")
@@ -148,7 +148,7 @@ ns_kw.x = 2
 ns_kw.y = 3
 if ns_kw.x != 2 or ns_kw.y != 3 { error("member assignment dict salah") }
 
-# Fase 5: statement with + Pool context protocol harus bersih.
+# Statement with + Pool context protocol harus bersih.
 let _mp_with_log = []
 fn _mp_with_cm(name) {
   return {
@@ -179,7 +179,7 @@ if not _mp_with_closed { error("with tidak menutup pool") }
 _mp_with_pool.close()
 _mp_with_pool.join()
 
-# Fase 7: Manager proxy, Array/Value, shared_memory harus bersih (LSAN).
+# Manager proxy, Array/Value, shared_memory harus bersih (LSAN).
 with multiprocessing.Manager() as m7 {
   let d7 = m7.dict()
   d7["a"] = 1

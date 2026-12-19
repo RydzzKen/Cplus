@@ -1,5 +1,5 @@
 # multiprocessing: Process + Queue + Pipe + Pool + sync + with + Manager +
-# shared_memory/Value/Array + start method fork/spawn/forkserver (Fase 1–7)
+# shared_memory/Value/Array + start method fork/spawn/forkserver
 #
 #   import "multiprocessing"
 #   fn kerja(nama) { ... }
@@ -11,6 +11,8 @@
 #   print(p.pid, p.exitcode, p.error())
 #
 #   let q = multiprocessing.Queue(4)      # maxsize opsional; 0 = tanpa batas
+#   # nilai marshal: nil/bool/number/float/string/array/dict saja;
+#   # bytes/tuple/set/range belum didukung
 #   q.put({"n": 1}, 1000)                 # Full bila penuh + timeout
 #   let v = q.get(1000)                   # Empty bila timeout; EOF bila ditutup
 #   q.empty(); q.qsize(); q.close()
@@ -48,15 +50,15 @@
 # (q.get) sambil child berjalan, baru p.join() setelahnya. Jangan p.join()
 # sebelum menguras queue.
 #
-# Pool mengikuti ADR-6: worker di-fork per pemanggilan map/starmap/apply,
+# Pool mem-fork worker per pemanggilan map/starmap/apply,
 # setelah target diketahui. Karena itu target boleh closure/anonim. Tidak ada
 # worker persisten maupun apply_async; overhead fork dibayar per pemanggilan.
 #
 # Primitif fork/lifecycle/queue/pipe ada di modul bawaan
 # `multiprocessing_native`. Objek Process/Queue/Connection menyimpan field
-# dinamis di dictionary `self` dan closure-nya membentuk siklus refcount
-# (ADR-5); close() memutus siklus itu. Pool sengaja memakai state dict
-# terpisah supaya tidak membentuk siklus.
+# dinamis di dictionary `self` sehingga closure yang menangkap `self`
+# membentuk siklus refcount; close() memutus siklus itu. Pool sengaja memakai
+# state dict terpisah supaya tidak membentuk siklus.
 
 import "multiprocessing_native"
 
@@ -135,7 +137,7 @@ fn Process(target, args = [], name = nil, method = nil) {
     return nil
   }
 
-  # Fase 4: p.daemon = true memanggil setter native (hanya sebelum start).
+  # p.daemon = true memanggil setter native (hanya sebelum start).
   self["__setattr__"] = fn(key, value) {
     if key == "daemon" {
       multiprocessing_native.process_set_daemon(h, value)
@@ -223,7 +225,7 @@ fn pipe() {
   return [Connection(pair[0]), Connection(pair[1])]
 }
 
-# Primitif sync lintas proses (Fase 3b). Objek tidak menangkap dirinya
+# Primitif sync lintas proses. Objek tidak menangkap dirinya
 # sendiri, jadi tidak membentuk siklus refcount seperti Process/Queue.
 fn Lock() {
   let h = multiprocessing_native.mlock_new()
@@ -600,7 +602,7 @@ fn _pool_run(state, func, items, mode) {
 }
 
 # Facade Pool dibuat tanpa variabel self di closure supaya tidak membentuk
-# siklus env -> closure -> dict (ADR-5). __enter__ mengembalikan facade baru
+# siklus env -> closure -> dict. __enter__ mengembalikan facade baru
 # yang berbagi state (tetap tanpa siklus), __exit__ menutup pool.
 fn _pool_object(processes, state) {
   return {
@@ -660,7 +662,7 @@ fn start_method(name = nil) {
 # Objek konteks: API sama dengan modul multiprocessing untuk start method
 # fork/spawn/forkserver. Process konteks meneruskan method terpilih ke native.
 # Dikembalikan sebagai dict literal tanpa variabel lokal pemegang dict supaya
-# closure tidak membentuk siklus env -> closure -> dict (ADR-5).
+# closure tidak membentuk siklus env -> closure -> dict.
 fn _context_object(method) {
   return {
     "_mp": "context",

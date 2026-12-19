@@ -5,6 +5,7 @@ const char *token_type_name(TokenType type) {
         case TOK_NUMBER:  return "TOK_NUMBER";
         case TOK_FLOAT:   return "TOK_FLOAT";
         case TOK_STRING:  return "TOK_STRING";
+        case TOK_BYTES:   return "TOK_BYTES";
         case TOK_TRUE:    return "TOK_TRUE";
         case TOK_FALSE:   return "TOK_FALSE";
         case TOK_NIL:     return "TOK_NIL";

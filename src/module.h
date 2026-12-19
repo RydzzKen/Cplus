@@ -22,14 +22,14 @@ void module_rollback(const ModMark *m);
 /* REPL: bersihkan state modul setelah error di tengah import */
 void module_reset(void);
 
-/* Fase 7 (spawn/forkserver): muat file .cp sebagai modul dan kembalikan Env
+/* Spawn/forkserver: muat file .cp sebagai modul dan kembalikan Env
  * top-level-nya. __name__ berisi nama file tanpa ekstensi dan .cp (bukan
  * "__main__"), sehingga guard if __name__ == "__main__" tidak ikut jalan.
  * Mengembalikan NULL kalau file tidak dapat dibuka. */
 Env *module_env_for_file(const char *path);
 const char *module_main_path(void);
 
-/* Fase 0 fork-safety: bersihkan flag loading warisan di proses child. */
+/* Fork-safety: bersihkan flag loading warisan di proses child. */
 void module_after_fork_child(void);
 
 #endif

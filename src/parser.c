@@ -42,7 +42,8 @@ static const char *token_desc(Token *t) {
         case TOK_FLOAT:
             snprintf(buf, sizeof buf, "number %.*s%s", n, t->start, ellipsis);
             return buf;
-        case TOK_STRING: {
+        case TOK_STRING:
+        case TOK_BYTES: {
             /* isi string multi-baris diringkas agar pesan tetap satu baris */
             char text[64];
             int k = t->length > 50 ? 50 : t->length;
@@ -320,6 +321,100 @@ static Node *parse_string_literal(Token *t) {
     return n;
 }
 
+/* Escape di literal bytes: sama seperti string, tetapi byte NUL (\0, \000,
+ * \x00, \u0000) diperbolehkan karena bytes adalah data biner. Tidak ada
+ * interpolasi ${...}. */
+static Node *parse_bytes_literal(Token *t) {
+    const char *start = t->start + 2;      /* lewati b dan kutip buka */
+    int len = t->length - 3;               /* lewati b, kutip buka & tutup */
+    if (len < 0) len = 0;
+    Node *n = new_node(NODE_BYTES, t);
+    int has_esc = 0;
+    for (int i = 0; i < len; i++) if (start[i] == '\\') { has_esc = 1; break; }
+    if (!has_esc) {
+        n->start = start;
+        n->length = len;
+        return n;
+    }
+    char *buf = malloc((size_t)len + 1);   /* sengaja tidak di-free: AST menunjuk ke sini */
+    if (!buf) {
+        cp_report("Parse error line %d: out of memory parsing bytes literal\n", t->line);
+        cp_abort();
+    }
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        if (start[i] == '\\' && i + 1 < len) {
+            char c = start[i + 1];
+            char r = 0;
+            if (c >= '0' && c <= '7') {
+                int byte = c - '0';
+                int digits = 1;
+                while (digits < 3 && i + digits + 1 < len &&
+                       start[i + digits + 1] >= '0' && start[i + digits + 1] <= '7') {
+                    byte = byte * 8 + (start[i + digits + 1] - '0');
+                    digits++;
+                }
+                if (byte > 255) {
+                    cp_report("Parse error line %d: octal escape must be at most \\377\n", t->line);
+                    cp_abort();
+                }
+                buf[o++] = (char)byte;
+                i += digits;
+                continue;
+            }
+            switch (c) {
+                case '"':  r = '"';  break;
+                case '\'': r = '\''; break;
+                case '\\': r = '\\'; break;
+                case 'n':  r = '\n'; break;
+                case 't':  r = '\t'; break;
+                case 'r':  r = '\r'; break;
+                case '$':  r = '$';  break;
+                case 'x': {
+                    int byte = read_hex(start, i + 2, len, 2);
+                    if (byte >= 0) {
+                        buf[o++] = (char)byte;
+                        i += 3;
+                        continue;
+                    }
+                    break;
+                }
+                case 'u': {
+                    int cp = read_hex(start, i + 2, len, 4);
+                    if (cp >= 0) {
+                        if (cp >= 0xD800 && cp <= 0xDBFF) {
+                            int lo = -1;
+                            if (i + 7 < len && start[i + 6] == '\\' && start[i + 7] == 'u')
+                                lo = read_hex(start, i + 8, len, 4);
+                            if (lo < 0xDC00 || lo > 0xDFFF) {
+                                cp_report("Parse error line %d: invalid \\u escape: high surrogate "
+                                          "\\u%04X must be followed by a low surrogate\n", t->line, cp);
+                                cp_abort();
+                            }
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            i += 6;
+                        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                            cp_report("Parse error line %d: invalid \\u escape: low surrogate "
+                                      "\\u%04X without a high surrogate\n", t->line, cp);
+                            cp_abort();
+                        }
+                        append_utf8(buf, &o, (unsigned)cp);
+                        i += 5;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            if (r) { buf[o++] = r; i++; continue; }
+        }
+        buf[o++] = start[i];
+    }
+    buf[o] = '\0';
+    n->start = buf;
+    n->length = o;
+    return n;
+}
+
 /* ---------- fungsi ---------- */
 static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
     Node *n = new_node(NODE_FUNC, tok);
@@ -432,6 +527,10 @@ static Node *parse_primary(Parser *p) {
         advance(p);
         return parse_string_literal(t);
     }
+    if (t->type == TOK_BYTES) {
+        advance(p);
+        return parse_bytes_literal(t);
+    }
     if (t->type == TOK_TRUE || t->type == TOK_FALSE) {
         advance(p);
         Node *n = new_node(NODE_BOOL, t);
@@ -467,9 +566,37 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_LPAREN) {
         advance(p);
-        Node *n = parse_expr(p);
-        match(p, TOK_RPAREN);
-        return n;
+        skip_newlines(p);
+        if (match(p, TOK_RPAREN)) {
+            Node *tup = new_node(NODE_TUPLE, t);
+            tup->args = NULL;
+            tup->arg_count = 0;
+            return tup;
+        }
+        Node *first = parse_expr(p);
+        skip_newlines(p);
+        if (match(p, TOK_COMMA)) {
+            Node *tup = new_node(NODE_TUPLE, t);
+            int cap = 4;
+            tup->args = malloc(sizeof(Node*) * (size_t)cap);
+            tup->arg_count = 0;
+            tup->args[tup->arg_count++] = first;
+            skip_newlines(p);
+            while (!check(p, TOK_RPAREN) && !check(p, TOK_EOF)) {
+                if (tup->arg_count >= cap) {
+                    cap *= 2;
+                    tup->args = realloc(tup->args, sizeof(Node*) * (size_t)cap);
+                }
+                tup->args[tup->arg_count++] = parse_expr(p);
+                skip_newlines(p);
+                if (!match(p, TOK_COMMA)) break;
+                skip_newlines(p);
+            }
+            expect(p, TOK_RPAREN, "')' to close tuple");
+            return tup;
+        }
+        expect(p, TOK_RPAREN, "')' to close grouped expression");
+        return first;
     }
     if (t->type == TOK_MINUS) {
         advance(p);
@@ -610,8 +737,25 @@ static Node *parse_term(Parser *p) {
 /* ---------- comparison: > < >= <= == != ---------- */
 static Node *parse_comparison(Parser *p) {
     Node *left = parse_term(p);
-    while (check(p, TOK_GT) || check(p, TOK_LT) || check(p, TOK_GE) ||
-           check(p, TOK_LE) || check(p, TOK_EQEQ) || check(p, TOK_NEQ)) {
+    while (1) {
+        if (check(p, TOK_NOT) && p->pos + 1 < p->count &&
+            p->tokens[p->pos + 1].type == TOK_IN) {
+            Token *nt = advance(p);
+            advance(p); /* in */
+            Node *in = new_node(NODE_BINARY, nt);
+            in->op = TOK_IN;
+            in->left = left;
+            in->right = parse_term(p);
+            Node *neg = new_node(NODE_UNARY, nt);
+            neg->op = TOK_NOT;
+            neg->operand = in;
+            left = neg;
+            continue;
+        }
+        if (!(check(p, TOK_GT) || check(p, TOK_LT) || check(p, TOK_GE) ||
+              check(p, TOK_LE) || check(p, TOK_EQEQ) || check(p, TOK_NEQ) ||
+              check(p, TOK_IN)))
+            break;
         Token *op = advance(p);
         Node *n = new_node(NODE_BINARY, op);
         n->op = op->type;
@@ -692,7 +836,7 @@ static Node *parse_block(Parser *p) {
 
 /* ---------- statement ---------- */
 
-/* `with` adalah contextual keyword (ADR-8): hanya statement dengan yang
+/* `with` adalah contextual keyword: hanya statement dengan yang
  * dimulai dengan ekspresi manager yang dikenali, sehingga variabel/fungsi
  * lama bernama `with` (with = ..., with.foo, with(), with[...]) tetap sah. */
 static int is_with_statement(Parser *p) {
@@ -779,28 +923,7 @@ static Node *parse_statement(Parser *p) {
         n->name = var->start;
         n->name_len = var->length;
         expect(p, TOK_IN, "'in' after the loop variable");
-        Token *r = peek(p);
-        int range_call = r->type == TOK_IDENT && r->length == 5 &&
-                         strncmp(r->start, "range", 5) == 0 &&
-                         p->pos + 1 < p->count &&
-                         p->tokens[p->pos + 1].type == TOK_LPAREN;
-        if (range_call) {
-            advance(p);
-            advance(p); /* '(' */
-            n->args = malloc(sizeof(Node*) * 3);
-            n->arg_count = 0;
-            while (1) {
-                if (n->arg_count >= 3) {
-                    cp_report("Parse error line %d: range() takes 1 to 3 arguments (stop | start, stop | start, stop, step)\n", t->line);
-                    cp_abort();
-                }
-                n->args[n->arg_count++] = parse_expr(p);
-                if (!match(p, TOK_COMMA)) break;
-            }
-            expect(p, TOK_RPAREN, "')' to close range");
-        } else {
-            n->value = parse_expr(p);
-        }
+        n->value = parse_expr(p);
         skip_newlines(p);
         if (check(p, TOK_LBRACE)) n->then_branch = parse_block(p);
         else {

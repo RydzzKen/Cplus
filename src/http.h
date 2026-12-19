@@ -46,7 +46,7 @@ void http_worker_request(CPWorkerJob *job,
                          const unsigned char *config, size_t config_len,
                          CPWorkerResult *result);
 
-/* Fase 0 fork-safety: reset state http/libcurl warisan di proses child. */
+/* Fork-safety: reset state http/libcurl warisan di proses child. */
 void http_after_fork_child(void);
 
 #endif

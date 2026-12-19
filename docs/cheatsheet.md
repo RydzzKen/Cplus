@@ -9,6 +9,7 @@ Ringkasan sintaks dan fitur C+ v1.8.0. Untuk penjelasan lebih panjang dan contoh
 - [Sintaks dasar](#sintaks-dasar)
 - [Tipe nilai](#tipe-nilai)
 - [String](#string)
+- [Bytes, tuple, set, dan range](#bytes-tuple-set-dan-range)
 - [Array dan dictionary](#array-dan-dictionary)
 - [Operator](#operator)
 - [Kondisi dan perulangan](#kondisi-dan-perulangan)
@@ -115,16 +116,21 @@ print("Halo, ${nama}!")
 | Integer 64-bit | `0`, `42`, `-7` |
 | Float 64-bit | `3.14`, `1.5e2` |
 | String | `"halo"`, `'halo'` |
+| Bytes | `b"halo\x00"`, `bytes([65, 0])` |
 | Boolean | `true`, `false` |
 | Nilai kosong | `nil` |
 | Array | `[1, "dua", true]` |
 | Dictionary | `{"nama": "Ayu", "aktif": true}` |
+| Tuple | `(1, "dua")`, `(1,)`, `()` |
+| Set | `set([1, 2, 2, 3])` |
+| Range | `range(1, 10, 2)` |
 | Fungsi | `fn(x) { return x * 2 }` |
 | Task | `let t = async fn() { return 42 }()` |
 
-Kondisi memakai truthiness: `false`, `nil`, angka nol, string kosong, dan koleksi kosong dianggap
-salah; nilai lainnya dianggap benar. `and` dan `or` melakukan short-circuit dan mengembalikan salah
-satu operand, sehingga bisa dipakai untuk nilai default:
+Kondisi memakai truthiness: `false`, `nil`, angka nol, string/bytes kosong, dan
+array/dictionary/tuple/set/range kosong dianggap salah; nilai lainnya dianggap benar. `and` dan
+`or` melakukan short-circuit dan mengembalikan salah satu operand, sehingga bisa dipakai untuk
+nilai default:
 
 ```cplus
 let nama_tampil = nama or "Anonim"
@@ -155,7 +161,8 @@ Escape yang didukung: `\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\$`, `\xNN` (satu byt
 (1–3 digit oktal, maksimum `\377`), dan `\uXXXX` (satu karakter Unicode, ditulis UTF-8; pasangan
 surrogate seperti `\uD83D\uDE00` juga jalan).
 Escape lain dibiarkan apa adanya, termasuk `\x`/`\u` yang tidak diikuti digit hex cukup.
-`\x00`, `\000`, dan `\u0000` ditolak karena string C+ tidak boleh berisi NUL.
+Literal string biasa menolak NUL (`\0`, `\x00`, `\000`, dan `\u0000`); gunakan literal `bytes`
+(`b"..."`) atau nilai `bytes` runtime untuk data biner.
 String multi-baris menyimpan baris baru apa adanya; indentasi tidak dibuang.
 
 Di dalam `${...}`, string bersarang boleh memakai kutip yang sama dengan kutip luar, mis.
@@ -167,6 +174,58 @@ Operator `+` menyambung string jika salah satu operand adalah string:
 ```cplus
 print("PORT=" + 3000)
 ```
+
+## Bytes, tuple, set, dan range
+
+```cplus
+let data = b"Halo\x00\xff"         # literal bytes, boleh berisi byte NUL
+print(type(data), len(data), data[0], data[-1])  # bytes 6 72 255
+
+let gabung = data + b"!"           # gabung bytes
+let ulang = b"ab" * 3              # b"ababab"
+let nol = bytes(4)                 # 4 byte NUL
+let dari_array = bytes([65, 0, 66, 255])
+
+let t = (1, "dua", b"tiga")        # tuple
+let satu = (1,)                    # tuple satu elemen
+let kosong_t = ()                  # tuple kosong
+let t2 = tuple([1, 2])             # tuple dari iterable
+
+let s = set([1, 2, 2, 3])          # set; duplikat diabaikan
+s.add(4)
+s.remove(2)
+s.discard(99)
+print(3 in s, 9 not in s, s.contains(4), len(s))
+
+let r = range(1, 10, 2)            # range: 1, 3, 5, 7, 9
+print(r[0], r[-1], len(r), 5 in r)
+```
+
+- Literal `bytes` memakai awalan `b` sebelum kutip (`b"..."` atau `b'...'`). Tidak ada
+  interpolasi `${...}` di dalamnya; escape string didukung dan byte NUL (`\0`, `\000`, `\x00`,
+  `\u0000`) diperbolehkan. Literal string biasa tetap menolak NUL.
+- `bytes` immutable: indeks dan iterasi menghasilkan angka byte `0..255`, `len(b)` adalah jumlah
+  byte, indeks negatif didukung, dan `b` boleh digabung (`+`) atau diulang (`*`) dengan angka.
+  `bytes(...)` menerima string/bytes (menyalin byte mentah), angka panjang (membuat sekian byte NUL),
+  atau array/tuple/set/range berisi angka `0..255`.
+- `tuple` immutable: literal `()`, `(nilai,)`, `(a, b, ...)` dan konstruktor `tuple(iterable)`.
+  Indeks, indeks negatif, dan iterasi didukung; `+` menggabungkan tuple dan `*` mengulangnya.
+- `set` mutable dan memakai semantik referensi seperti array/dictionary. Buat dengan `set()` atau
+  `set(iterable)` (tidak ada literal `{...}` untuk set). Elemen harus hashable: `nil`, boolean,
+  angka, float, string, bytes, range, atau tuple yang seluruh elemennya hashable. Metode/global:
+  `s.add(v)` / `add(s, v)`, `s.remove(v)` / `remove(s, v)` (error kalau absen),
+  `s.discard(v)` / `discard(s, v)`, dan `s.contains(v)` / `contains(s, v)`.
+- `range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` menghasilkan nilai `range`
+  kelas satu, bukan hanya sintaks `for`. `step` tidak boleh nol; `stop` eksklusif. Nilai range
+  immutable, mendukung `len`, indeks (termasuk negatif), iterasi, dan membership `in`.
+- `==`/`!=` untuk `bytes`/`tuple` membandingkan isi secara struktural; `set` membandingkan
+  keanggotaan tanpa memperhatikan urutan; `range` membandingkan `start`, `stop`, dan `step`.
+  `array`/`dictionary` tetap membandingkan identitas referensi. `bytes` dan `string` adalah tipe
+  berbeda sehingga `b"abc" == "abc"` bernilai `false`; konversi eksplisit dengan `bytes("abc")`
+  atau `str(b"abc")`.
+- `in`/`not in` bekerja untuk array, tuple, set, dictionary (key string/bytes), string/bytes
+  (substring dengan tipe yang sama), bytes (angka byte atau substring bytes), dan range (angka).
+  `for ... in` juga menerima bytes (menghasilkan angka byte), tuple/set (nilai), dan range (angka).
 
 ## Array dan dictionary
 
@@ -182,12 +241,13 @@ user["umur"] = 16                 # boleh menambah key
 user.aktif = false
 ```
 
-- Key dictionary harus berupa string. Pakai `dict["key"]` untuk semua nama key; notasi titik hanya
-  cocok untuk key yang merupakan identifier.
-- Key dictionary yang tidak ada dan indeks array di luar batas menghasilkan `nil`.
-- Assignment array hanya bisa mengganti indeks yang sudah ada.
-- `len(...)` menerima string, array, dan dictionary.
-- Array/dictionary yang disimpan ke variabel lain menunjuk koleksi yang sama; perubahan elemen
+- Key dictionary berupa string atau bytes; keduanya tipe berbeda (`"a"` bukan `b"a"`). Pakai
+  `dict["key"]` atau `dict[b"key"]` untuk semua nama key; notasi titik hanya cocok untuk key yang
+  merupakan identifier string.
+- Key dictionary yang tidak ada dan indeks array/tuple/bytes/range di luar batas menghasilkan `nil`.
+- Assignment array hanya bisa mengganti indeks yang sudah ada; bytes/tuple/range immutable.
+- `len(...)` menerima string, bytes, array, dictionary, tuple, set, dan range.
+- Array/dictionary/set yang disimpan ke variabel lain menunjuk koleksi yang sama; perubahan elemen
   terlihat melalui referensi lain tersebut.
 
 ## Operator
@@ -197,9 +257,9 @@ Prioritas dari tinggi ke rendah:
 | Operator | Arti |
 |---|---|
 | `f(...)`, `a[i]`, `a.nama`, `-x` | pemanggilan, indeks, member, negasi |
-| `*`, `/`, `%` | kali, bagi, sisa bagi |
-| `+`, `-` | tambah/gabung string, kurang |
-| `<`, `>`, `<=`, `>=`, `==`, `!=` | perbandingan |
+| `*`, `/`, `%` | kali (termasuk mengulang bytes/tuple), bagi, sisa bagi |
+| `+`, `-` | tambah/gabung string, bytes, tuple; kurang |
+| `<`, `>`, `<=`, `>=`, `==`, `!=`, `in`, `not in` | perbandingan dan membership |
 | `not` | negasi boolean |
 | `and` | AND short-circuit |
 | `or` | OR short-circuit |
@@ -209,8 +269,14 @@ Prioritas dari tinggi ke rendah:
 - Pembagian dua integer menghasilkan integer dan dibulatkan ke arah nol: `7 / 2` menghasilkan `3`;
   gunakan `7 / 2.0` untuk hasil float.
 - `%` hanya menerima integer. Pembagian atau modulo dengan nol menghasilkan error.
-- `==` dan `!=` dapat membandingkan nilai dari semua tipe. Tidak ada operator pangkat; gunakan
-  `math.pow(a, b)`.
+- `+` menyambung string jika salah satu operand string, menyambung `bytes` dengan `bytes`, dan
+  menggabungkan `tuple` dengan `tuple`; `*` mengulang `bytes`/`tuple` dengan angka.
+- `==` dan `!=` dapat membandingkan nilai dari semua tipe. `bytes`, `tuple`, `set`, dan `range`
+  dibandingkan berdasarkan isi/nilai; `array`/`dictionary` berdasarkan referensi. Tidak ada operator
+  pangkat; gunakan `math.pow(a, b)`.
+- `in`/`not in` memeriksa keanggotaan pada array, tuple, set, dictionary (key), string/bytes
+  (substring), bytes (angka byte atau substring bytes), dan range (angka). Tipe anggota yang tidak
+  cocok menghasilkan `false`, misalnya `1 in "abc"` atau `"a" in b"abc"`.
 
 ## Kondisi dan perulangan
 
@@ -249,13 +315,20 @@ for kunci in harga {              # key dictionary (urutan insertion)
 for huruf in "halo" {             # string 1-byte per iterasi
   print(huruf)
 }
+for nomor in b"AB" { print(nomor) }  # 65, 66 (angka byte)
+for nilai in (1, "dua") { print(nilai) }
+for nilai in set([1, 2]) { print(nilai) }
+let r = range(1, 10, 2)            # nilai range bisa disimpan
+print(len(r), r[0], r[-1], 5 in r) # 5 1 9 true
 ```
 
-`range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` hanya digunakan di dalam `for`;
-`stop` tidak ikut. `step` tidak boleh nol. Gunakan `break` untuk keluar dari loop dan `continue`
-untuk lanjut ke iterasi berikutnya. `for nama in array` mengiterasi setiap nilai array;
-`for nama in dictionary` mengiterasi key dalam urutan insertion (snapshot yang diambil sebelum
-loop mulai); `for nama in string` mengiterasi satu byte per langkah sebagai string 1 karakter.
+`range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` menghasilkan nilai range kelas
+satu yang bisa disimpan atau langsung dipakai di `for`; `stop` tidak ikut dan `step` tidak boleh
+nol. Gunakan `break` untuk keluar dari loop dan `continue` untuk lanjut ke iterasi berikutnya.
+`for nama in array` mengiterasi setiap nilai array; `for nama in dictionary` mengiterasi key dalam
+urutan insertion (snapshot yang diambil sebelum loop mulai); `for nama in string` mengiterasi satu
+byte per langkah sebagai string 1 karakter; `for nama in bytes` menghasilkan angka byte `0..255`;
+`for nama in tuple`/`set` menghasilkan nilai elemen; `for nama in range` menghasilkan angka.
 
 ## Fungsi dan closure
 
@@ -349,19 +422,24 @@ try {
 
 | Fungsi | Kegunaan |
 |---|---|
-| `print(a, b, ...)` | Cetak nilai dipisah spasi, lalu baris baru |
+| `print(a, b, ...)` | Cetak nilai dipisah spasi, lalu baris baru; bytes ditulis sebagai byte mentah |
 | `input()` / `input(prompt)` | Baca satu baris string; `nil` jika input berakhir |
 | `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
 | `float(x)` | Ubah angka/string desimal ke float; `nil` jika tidak bisa |
-| `str(x)` | Ubah nilai ke string |
-| `type(x)` | Nama tipe: `number`, `float`, `string`, `boolean`, `nil`, `array`, `dictionary`, `function`, `task`, atau `module` |
+| `str(x)` | Ubah nilai ke string; untuk bytes menyalin byte mentah apa adanya |
+| `type(x)` | Nama tipe: `number`, `float`, `string`, `bytes`, `boolean`, `nil`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, atau `module` |
 | `spawn(fn, ...)` | Jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
-| `len(x)` | Panjang string/array/dictionary |
-| `substr(s, mulai, jumlah)` | Ambil potongan string; indeks mulai dari 0 |
+| `len(x)` | Panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, atau jumlah angka range |
+| `substr(s, mulai, jumlah)` | Ambil potongan string atau bytes; indeks mulai dari 0 |
 | `push(array, nilai)` | Tambah `nilai` di akhir array |
-| `keys(dictionary)` | Array berisi nama-nama key |
+| `keys(dictionary)` | Array berisi nama-nama key (string atau bytes) |
 | `chr(n)` | Satu byte `n` (0..255) sebagai string; `chr(0)` adalah byte NUL |
-| `ord(s)` | Nilai byte pertama `s` (0..255); `nil` jika kosong/bukan string |
+| `ord(s)` | Nilai byte pertama `s` (0..255); `nil` jika kosong/bukan string/bytes |
+| `bytes([nilai])` | Buat bytes dari string/bytes, angka panjang, atau iterable angka `0..255` |
+| `tuple([iterable])` | Buat tuple dari iterable |
+| `set([iterable])` | Buat set unik dari elemen hashable |
+| `range(...)` | Nilai range: `range(stop)`, `range(start, stop)`, atau `range(start, stop, step)` |
+| `add(set, v)` / `remove(set, v)` / `discard(set, v)` / `contains(koleksi, v)` | Mutasi set dan cek membership (`in`) |
 | `argc()` | Jumlah argumen skrip |
 | `arg(i)` | Argumen ke-`i` sebagai string; indeks mulai dari 0, `nil` jika tidak ada |
 | `exit([code])` | Akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan, `catch` tidak menangkapnya |
@@ -457,6 +535,8 @@ print(p.exists())
   `write_text()`, `read_bytes()`, `write_bytes()`, `iterdir()`, `glob()`, `rglob()`, `match()`,
   `mkdir(parents, exist_ok)`, `rmdir()`, `unlink(missing_ok)`, `rename()`, `replace()`, dan
   `touch(exist_ok)`.
+- `read_text()` mengembalikan isi file sebagai string; `read_bytes()` mengembalikan `bytes`.
+  `write_text(data)` mewajibkan string, sedangkan `write_bytes(data)` menerima `bytes` atau string.
 - `glob`/`rglob` mendukung `*`, `?`, `[...]`, dan `**`. Penelusuran `**` tidak menuruni symlink
   direktori agar tidak berputar. Hasil `iterdir`, `glob`, dan `rglob` diurutkan.
 - `resolve()` menyelesaikan symlink melalui filesystem; bila path belum ada dan `strict` bernilai
@@ -572,8 +652,9 @@ process.write_err("pesan error\n")
 process.flush()
 ```
 
-Fungsi: `write(teks)` menulis byte `teks` ke stdout tanpa newline lalu flush, `write_err(teks)` sama
-untuk stderr, dan `flush()` mem-flush keduanya. `teks` harus string dan boleh berisi byte NUL.
+Fungsi: `write(data)` menulis string/bytes ke stdout tanpa newline lalu flush, `write_err(data)` sama
+untuk stderr, dan `flush()` mem-flush keduanya. `data` boleh string atau bytes dan boleh berisi byte
+NUL.
 Gunakan modul ini untuk animasi ketik per karakter; untuk output biasa tetap pakai `print`.
 
 ## Web server dengan net dan harbor
@@ -586,7 +667,7 @@ import "net"
 
 let server = net.listen(8080)         # 127.0.0.1; net.listen(8080, "0.0.0.0") untuk semua interface
 let client = net.accept(server)       # blocking, satu koneksi
-let data = net.read(client, 4096)     # string, atau nil saat koneksi ditutup
+let data = net.read(client, 4096)     # bytes, atau nil saat koneksi ditutup
 net.write(client, "HTTP/1.1 200 OK\r\n\r\nHalo")
 net.close(client)
 net.close(server)
@@ -596,6 +677,8 @@ net.close(server)
   `"0.0.0.0"` membuka semua interface. Port `0` memilih port bebas; baca dengan `net.port(fd)`.
 - `net.connect(host, port)`, `net.accept(server)`, `net.read(fd [, max])`, `net.write(fd, data)`,
   `net.timeout(fd, ms)`, dan `net.close(fd)` melengkapi API. Socket berupa nomor fd (number).
+  `net.read`, `net.recvfrom`, dan pembacaan TLS mengembalikan `bytes`; `net.write`, `net.sendto`,
+  dan penulisan TLS menerima string maupun bytes, termasuk byte NUL.
 - `net.select(read_fds, write_fds, timeout_ms)` menunggu fd siap dan mengembalikan dictionary
   `{"read": [...], "write": [...], "error": [...]}`. Gunakan ini untuk event loop banyak koneksi
   tanpa thread; `timeout_ms` `0` = langsung kembali, `nil` tidak berlaku. Selama menunggu, run
@@ -629,8 +712,8 @@ net.close(server)
   Client memverifikasi sertifikat dan hostname secara default; mode server wajib `cert_file` +
   `key_file`. Setelah dibungkus, `net.read`/`net.write`/`net.close` otomatis memakai TLS; handshake
   melepas run token dan kegagalan mengembalikan `nil` (`tls_error`/`tls_verify`) dengan detail dari
-  `net.tls_last_error()`. String C+ menyimpan panjang eksplisit, jadi byte `\x00` aman dikirim lewat
-  `net.write` dan dibaca lewat `net.read`.
+  `net.tls_last_error()`. String/bytes menyimpan panjang eksplisit, jadi byte `\x00` aman dikirim
+  lewat `net.write` dan dibaca lewat `net.read` (hasil baca berupa `bytes`).
 
 Untuk routing, query, JSON, dan header, pakai `harbor`:
 
@@ -674,8 +757,10 @@ db.close()
 ```
 
 `db.query(sql[, params])` menghasilkan array dictionary; `db.exec(sql[, params])` menghasilkan
-dictionary `changes` dan `last_id`. Parameter diikat ke placeholder `?`; dukungan transaksi tersedia
-melalui `db.begin()`, `db.commit()`, dan `db.rollback()`. Paket memerlukan runtime `libsqlite3` dan
+dictionary `changes` dan `last_id`. Parameter diikat ke placeholder `?`; nilai `bytes` diikat sebagai
+BLOB dan kolom `BLOB` dikembalikan sebagai `bytes`, sedangkan kolom `TEXT` boleh berisi byte NUL dan
+dikembalikan sebagai string. Dukungan transaksi tersedia melalui `db.begin()`, `db.commit()`, dan
+`db.rollback()`. Paket memerlukan runtime `libsqlite3` dan
 driver `sqlite_native` dari interpreter. Source-nya ada di
 [`cplus-registry/packages/sqlite`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/sqlite).
 Pasang dengan `cplus install sqlite`.
@@ -701,14 +786,16 @@ let api = http.get("https://example.com/api", {
 
 - `http.get(url[, options])`, `http.post(url, data[, options])`, dan
   `http.post_json(url, body[, options])` menghasilkan objek respons dengan `.status_code`,
-  `.text`, `.ok`, `.headers`, `.headers_all`, dan `.cookies`.
+  `.text` (string), `.body` (bytes mentah), `.ok`, `.headers`, `.headers_all`, dan `.cookies`.
 - `http.request(method, url[, options])` mengirim method apa pun (`GET`, `POST`, `PUT`, ...);
   body diambil dari `options.body` (`"json": true` menambah `Content-Type: application/json`).
 - `options` adalah dictionary opsional: `headers`, `timeout` (detik, default 30),
   `connect_timeout`, `max_redirects` (default 10; `0` = jangan ikuti), `follow_redirects`,
   `proxy` (mis. `"http://127.0.0.1:8080"`), dan `user_agent`.
-- `options.headers` memetakan nama header ke string, atau array string untuk header berulang.
-  Nama header dipertahankan apa adanya; nilai yang mengandung CR/LF ditolak.
+- `options.headers` memetakan nama header ke string/bytes, atau array string/bytes untuk header
+  berulang. Nama header dipertahankan apa adanya; nilai yang mengandung CR/LF ditolak.
+- Data body (argumen `post` atau `options.body`) boleh string atau bytes; byte NUL dipertahankan di
+  `.body`.
 - `res.headers` adalah dictionary dengan nama key huruf kecil, misalnya
   `res.headers["content-type"]`. Jika ada header duplikat, nilai terakhir dipakai.
 - `res.headers_all["set-cookie"]` berisi array semua nilai (termasuk duplikat), dan
@@ -745,9 +832,11 @@ print(json.stringify(data))               # {"nama":"Ayu","aktif":true}
   `nil`). Untuk `json.get`, objek/array tetap berupa teks JSON mentah; `parse`/`read` mengembalikan
   dictionary/array. Angka bulat di luar rentang 64-bit menjadi string.
 - Path tidak ada atau JSON tidak valid menghasilkan `nil`.
-- `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
-- `json.stringify(nilai)` mengubah nilai C+ (string, number, float, boolean, `nil`, array, dictionary)
-  menjadi teks JSON.
+- `json.parse`, `json.get`, dan `json.quote` menerima string maupun bytes; `json.read`/`json.write`
+  memakai path string. `json.quote(teks)` mengubah teks menjadi literal string JSON yang aman.
+- `json.stringify(nilai)` mengubah nilai C+ (string, bytes, number, float, boolean, `nil`, array,
+  dictionary) menjadi teks JSON. Nilai `bytes` dan kunci dictionary `bytes` ditulis sebagai string
+  JSON dengan byte NUL dan karakter kontrol di-escape; hasil parsing tetap berupa string C+.
 - `json.write(path, nilai)` menulis nilai C+ yang dapat diserialisasi ke file dan menghasilkan `true`
   bila berhasil.
 
@@ -763,24 +852,27 @@ print(fs.exists("data.txt"), fs.is_file("data.txt"), fs.is_dir("."))
 ```
 
 - `fs.read`, `fs.write`, dan `fs.append` mengelola file (maksimum 64 MiB untuk baca) dan
-  mempertahankan byte NUL. Operasi gagal menghasilkan error.
+  mempertahankan byte NUL. `fs.read` selalu mengembalikan `bytes`; `fs.write`/`fs.append` menerima
+  string atau bytes. Operasi gagal menghasilkan error.
 - `fs.mkdir(path)` membuat satu direktori. `fs.list(path)` menghasilkan array nama isi direktori.
 - `fs.rename(from, to)` memindahkan/mengganti nama path; `fs.remove(path)` menghapus file atau
   direktori kosong (tidak rekursif).
 - `fs.size(path)` dan `fs.mtime(path)` memberi ukuran (byte) dan waktu modifikasi file biasa.
-  `fs.read_range(path, offset, length)` membaca potongan file; `length` dipotong di akhir file.
+  `fs.read_range(path, offset, length)` membaca potongan file sebagai `bytes`; `length` dipotong di
+  akhir file.
 - `fs.realpath(path)` mengembalikan path absolut setelah symlink diselesaikan, atau `nil` bila
   path tidak dapat diselesaikan. `fs.is_symlink(path)` memeriksa symlink tanpa mengikuti target.
 - `fs.stat(path)` mengembalikan dictionary `{mode, size, mtime, is_file, is_dir, is_symlink}`.
   Operasi stat mengikuti symlink untuk `size`/`mtime`, sedangkan `is_symlink` menandai path itu
   sendiri.
 - `fs.truncate(path, size)` memotong atau memperpanjang file ke `size` byte; `fs.chmod(path, mode)`
-  mengubah permission (`0..07777`). `fs.write_atomic(path, text)` menulis ke file sementara di
+  mengubah permission (`0..07777`). `fs.write_atomic(path, data)` menulis string/bytes ke file sementara di
   direktori yang sama lalu me-`rename`-nya, sehingga file lama tetap utuh bila penulisan gagal.
   Mode file lama dipertahankan, symlink ditulis ke targetnya, dan hard link ke inode lama tidak
   ikut berubah.
-- Path relatif dihitung dari direktori kerja dan tidak boleh berisi NUL. Validasi path yang berasal
-  dari request sebelum menggunakannya; modul `fs` tidak membatasi akses ke folder tertentu.
+- Path boleh string atau bytes (relatif dihitung dari direktori kerja) dan tidak boleh berisi NUL.
+  Validasi path yang berasal dari request sebelum menggunakannya; modul `fs` tidak membatasi akses
+  ke folder tertentu.
 
 ## Modul regex
 
@@ -806,7 +898,8 @@ dictionary berisi `text`, `index`, `length`, dan `groups` (`groups[0]` = seluruh
 `flag` berupa string: `"i"` case-insensitive, `"m"` multiline, atau `"im"`. Pada `replace`,
 `$0`–`$9` diganti isi grup dan `$$` menjadi tanda dolar. Modul ini memakai POSIX ERE, jadi tidak ada
 lazy quantifier, lookaround, named group, atau `\d` (gunakan `[0-9]`/`[[:digit:]]`). Pola/teks tidak
-boleh mengandung byte NUL dan eksekusi tidak punya batas waktu.
+boleh mengandung byte NUL; pola dan teks boleh string maupun bytes, dan eksekusi tidak punya batas
+waktu.
 
 ## Modul crypto
 
@@ -831,15 +924,17 @@ let binary = crypto.base64_decode("AAECAw==")
 print(len(binary))                             # 4, termasuk byte NUL
 ```
 
-- `base64_encode/decode`, `base64url_encode/decode`, dan `hex_encode/decode` mengubah byte; fungsi
-  decode mengembalikan `nil` untuk input invalid.
-- `xor(data, key)` melakukan XOR byte dengan `key` yang diulang. Hasil boleh berisi NUL dan
-  panjangnya sama dengan `data`; `key` kosong menghasilkan error.
-- `url_encode/decode` memakai percent-encoding; decode juga mengubah `+` menjadi spasi.
-- `random_bytes(n)` menghasilkan 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan `2n`
-  karakter. `random_int(min, max)` memakai batas inklusif. `random_repr(n)` menghasilkan repr ala
-  Python (`b'6\xab@.'`) yang selalu ASCII; `repr(s)` melakukan hal yang sama untuk byte string apa pun.
-- `hmac_sha256(key, data)` menghasilkan HMAC-SHA256 dalam hex. `pbkdf2(password, salt, iterations, len)`
+- Fungsi yang memproses data biner menerima string maupun bytes. `base64_encode/decode`,
+  `base64url_encode/decode`, dan `hex_encode/decode` mengubah byte; fungsi decode mengembalikan
+  `bytes`, atau `nil` untuk input invalid.
+- `xor(data, key)` melakukan XOR byte dengan `key` yang diulang. Hasil berupa `bytes`, boleh berisi
+  NUL, dan panjangnya sama dengan `data`; `key` kosong menghasilkan error.
+- `url_encode/decode` memakai percent-encoding; decode mengembalikan `bytes` dan juga mengubah `+`
+  menjadi spasi.
+- `random_bytes(n)` menghasilkan `bytes` 0–1 MiB dari `/dev/urandom`; `random_hex(n)` menghasilkan
+  `2n` karakter string. `random_int(min, max)` memakai batas inklusif. `random_repr(n)` menghasilkan
+  repr ala Python (`b'6\xab@.'`) yang selalu ASCII; `repr(s)` melakukan hal yang sama untuk byte
+  string apa pun.- `hmac_sha256(key, data)` menghasilkan HMAC-SHA256 dalam hex. `pbkdf2(password, salt, iterations, len)`
   menghasilkan PBKDF2-HMAC-SHA256 (`len`: 1–1 MiB byte) dalam hex; keduanya memerlukan OpenSSL.
   PBKDF2 berjalan sinkron dan dapat menahan evaluator selama perhitungan.
 - `password_hash(password [, options])` menghasilkan string PHC yang sudah memuat algoritma, parameter,
@@ -853,8 +948,9 @@ print(len(binary))                             # 4, termasuk byte NUL
   build OpenSSL dengan dukungan scrypt.
 - `aes_gcm_encrypt(key, nonce, plaintext [, aad])` melakukan enkripsi terautentikasi AES-256-GCM:
   `key` 32 byte dan `nonce` 12 byte dalam hex (nonce harus unik per kunci), hasil berupa dictionary
-  `{ciphertext, tag}` dalam hex (tag 16 byte). `aes_gcm_decrypt(key, nonce, ciphertext, tag [, aad])`
-  mengembalikan plaintext, atau `nil` bila autentikasi gagal.
+  `{ciphertext, tag}` dalam hex (tag 16 byte). Plaintext dan AAD boleh string atau bytes.
+  `aes_gcm_decrypt(key, nonce, ciphertext, tag [, aad])` mengembalikan plaintext sebagai `bytes`,
+  atau `nil` bila autentikasi gagal.
 - `ed25519_keygen()` membuat pasangan kunci Ed25519 baru sebagai `{private, public}` dalam hex;
   `ed25519_public_key(private)` menurunkan kunci publik dari seed privat; `ed25519_sign(private, data)`
   menghasilkan tanda tangan hex 64 byte; `ed25519_verify(public, data, signature)` mengembalikan
@@ -883,7 +979,7 @@ print(uuid.zero())                 # 00000000-0000-0000-0000-000000000000
 let info = uuid.parse(id)
 print(info.version, info.variant, info.canonical == id)
 
-let raw = uuid.to_bytes(id)        # 16 byte biner (boleh berisi NUL)
+let raw = uuid.to_bytes(id)        # 16 byte bytes (boleh berisi NUL)
 print(uuid.from_bytes(raw) == id)  # true
 ```
 
@@ -892,9 +988,10 @@ print(uuid.from_bytes(raw) == id)  # true
 - `is_valid(s)` dan `parse(s)` menerima bentuk kanonik 8-4-4-4-12 maupun 32 karakter hex, huruf besar
   atau kecil, serta awalan `urn:uuid:` dan kurung kurawal opsional. Teks tidak valid menghasilkan
   `false`/`nil`; tipe atau jumlah argumen yang salah tetap error.
-- `parse(s)` mengembalikan dictionary `canonical`, `hex`, `bytes` (16 byte), `version` (0–15),
-  `variant` (`"ncs"`, `"rfc4122"`, `"microsoft"`, `"future"`), dan `is_nil`.
-- `to_bytes(s)` mengembalikan 16 byte biner, `from_bytes(s)` kebalikannya (wajib tepat 16 byte).
+- `parse(s)` mengembalikan dictionary `canonical`, `hex`, `bytes` (16 byte `bytes`), `version`
+  (0–15), `variant` (`"ncs"`, `"rfc4122"`, `"microsoft"`, `"future"`), dan `is_nil`.
+- `to_bytes(s)` mengembalikan 16 byte `bytes`, `from_bytes(s)` kebalikannya (menerima string atau
+  bytes yang wajib tepat 16 byte).
   Modul ini tidak menyimpan state, jadi aman dipakai dari beberapa coroutine.
 
 ## Modul binary
@@ -911,11 +1008,13 @@ print(binary.unpack("<h", crypto.hex_decode("feff")))  # [-2]
 ```
 
 - Kode: `b/B`, `h/H`, `i/I`, `q/Q` (int/uint 8–64 bit), `f`/`d` (float32/64),
-  `c` (1 byte string), `s` (string dengan panjang, mis. `4s`), dan `x` (padding).
+  `c` (1 byte), `s` (bytes dengan panjang, mis. `4s`), dan `x` (padding).
 - Awalan `<` little-endian, `>` big-endian, `=` native, `!` network; default big-endian.
   Angka sebelum kode berarti pengulangan (`>2I`).
 - `unpack` tidak mewajibkan data habis dan menerima `offset`; `unpack_one` mewajibkan
   format menghasilkan tepat satu nilai.
+- Format, data, dan nilai `c`/`s` menerima string maupun bytes. `pack` dan nilai `c`/`s` dari
+  `unpack` selalu berupa `bytes`.
 - Nilai integer di luar rentang, format tidak dikenal, dan data terlalu pendek menjadi error.
 
 ## Modul csv
@@ -930,7 +1029,9 @@ print(objects[1]["name"])                 # Budi
 print(csv.stringify([["a", "b c"]]))      # a,b c
 ```
 
-- `parse`/`parse_objects`/`stringify`/`read`/`read_objects`/`write`.
+- `parse`/`parse_objects`/`stringify`/`read`/`read_objects`/`write`. `parse`/`parse_objects`
+  menerima string atau bytes; field hasil parse tetap string. Saat `stringify`, field `bytes`
+  ditulis mentah.
 - Opsi: `delimiter`, `quote`, `newline` (`"\n"`/`"\r\n"`), `quote_all`, `columns`,
   dan `header` (boolean atau array nama kolom).
 - Mendukung field berkuot berisi delimiter/newline, escape `""`, BOM UTF-8, dan baris
@@ -946,11 +1047,14 @@ membungkusnya dengan nama yang lebih ramah.
 import "compression_native"
 
 let gz = compression_native.gzip_compress("hello hello")
-print(compression_native.gzip_decompress(gz))   # hello hello
+let out = compression_native.gzip_decompress(gz)
+print(out == bytes("hello hello"))             # true
+print(str(out))                                # hello hello
 print(compression_native.crc32("abc"))          # 891568578
 ```
 
-- Pasangan `gzip_*`, `zlib_*`, dan `deflate_*` (raw deflate), plus `crc32`/`adler32`.
+- Pasangan `gzip_*`, `zlib_*`, dan `deflate_*` (raw deflate), plus `crc32`/`adler32`. Fungsi
+  kompresi/dekompresi menerima string maupun bytes dan mengembalikan `bytes`.
 - `level` -1..9. Data tidak valid mengembalikan `nil` dan mengisi `last_error()`.
 - Input maksimum 64 MiB; hasil dekompresi maksimum 256 MiB.
 
@@ -1054,9 +1158,10 @@ arr.close(); v.close()
 - `Process(target, args [, name [, method]])`: `start`, `join`, `is_alive`, `terminate`, `kill`,
   `close`, `pid`, `exitcode`, `error()`, `daemon`, `name`. Target boleh closure pada `fork`.
 - `Queue([maxsize])`: `put(v [, timeout_ms])`, `get([timeout_ms])`, `empty()`, `qsize()`, `close()`.
-  Nilai harus JSON-marshallable. `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
+  Nilai harus JSON-marshallable; `bytes`, `tuple`, `set`, dan `range` belum didukung marshal.
+  `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
 - `Pool(n)`: `map`, `starmap`, `apply`, `close`, `join`, `terminate`, `with`. Worker di-fork per
-  pemanggilan map/starmap/apply (ADR-6), jadi target boleh closure dan tidak ada worker persisten.
+  pemanggilan map/starmap/apply, jadi target boleh closure dan tidak ada worker persisten.
 - Sync lintas proses: `Lock()`, `Event()`, `Semaphore(n)`, `Barrier(n)`; semua timeout dalam milidetik.
 - `Manager()`: `Namespace()`, `dict()`, `list()`, `Queue()`, `close()`, dan `with`; server proses
   fork + RPC JSON. Proxy mendukung `d["k"]`, `ns.x = v`, `len(d)`, `keys(d)`, `push(l, v)`, `q.get(ms)`.
@@ -1068,8 +1173,10 @@ arr.close(); v.close()
   `get_context([nama])`. `spawn`/`forkserver` memuat ulang file skrip: bungkus top-level code
   dengan `if __name__ == "__main__"` dan pakai target fungsi top-level dengan argumen JSON-marshallable.
   `forkserver` saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten.
+  Marshal multiprocessing (Queue/Pipe/Pool/Manager) belum mendukung `bytes`, `tuple`, `set`, atau
+  `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`.
 - `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda,
-  atau supervisor aktif); pelanggaran adalah error keras. `class`/subclassing `Process` (Fase 6)
+  atau supervisor aktif); pelanggaran adalah error keras. `class`/subclassing `Process`
   belum tersedia. Builtin `spawn(fn, ...)` adalah scheduler coroutine, bukan start method.
 
 ## Threading
@@ -1230,6 +1337,7 @@ setelah nama file, argumen diteruskan ke skrip.
 - Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
 - Fungsi modul native seperti `json.parse` belum dapat dipakai sebagai nilai fungsi.
 - Modul `regex` memakai POSIX ERE: tanpa lazy quantifier, lookaround, named group, atau `\d`;
-  pola/teks tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.
+  pola/teks (string atau bytes) tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.
+- Literal string menolak byte NUL; gunakan literal `bytes` (`b"..."`) atau nilai `bytes` runtime.
 - Tidak ada operator pangkat; gunakan `math.pow`.
 - C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.

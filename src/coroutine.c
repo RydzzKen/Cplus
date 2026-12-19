@@ -714,7 +714,7 @@ CpCoWaitQueue *cp_co_wait_queue_new(void) {
     return queue;
 }
 
-/* Fase 0: child tidak boleh menyentuh coroutine parent yang tercatat di
+/* Fork-safety: child tidak boleh menyentuh coroutine parent yang tercatat di
  * antrian; cukup buang seluruh isi antrian (pemanggil ada di child satu thread). */
 void cp_co_wait_queue_reset(CpCoWaitQueue *queue) {
     if (!queue) return;
@@ -871,7 +871,7 @@ int cp_co_park(CpCoWaitQueue *queue, int timeout_ms) {
     return CP_CO_PARK_CANCELLED;
 }
 
-/* Fase 2: hapus coroutine yang sudah di-ready-kan dari ready queue (dipakai
+/* Hapus coroutine yang sudah di-ready-kan dari ready queue (dipakai
  * ketika shutdown membatalkan penunggu fd sebelum ia sempat dapat token). */
 static void ready_remove_locked(CpCo *co) {
     CpCo *prev = NULL;
@@ -885,7 +885,7 @@ static void ready_remove_locked(CpCo *co) {
     }
 }
 
-/* Fase 2: varian park untuk menunggu fd. Coroutine melepas run token,
+/* Varian park untuk menunggu fd. Coroutine melepas run token,
  * memblokir thread-nya di poll() (bukan tidur irisan tetap seperti park),
  * lalu mengambil kembali token. Saat fd siap, poll langsung bangun tanpa
  * perlu dibangunkan coroutine lain; saat shutdown, irisan 25ms memeriksa
@@ -1201,7 +1201,7 @@ void cp_co_shutdown(void) {
     pthread_mutex_unlock(&g_mu);
 }
 
-/* Fase 0: setelah fork di child, hanya coroutine aktif (tls_co) yang
+/* Fork-safety: setelah fork di child, hanya coroutine aktif (tls_co) yang
  * diwarisi maknanya. Pointer coroutine lain sengaja dibuang (bukan
  * di-free) karena pthread-nya tidak ada di child dan child berumur pendek. */
 void cp_co_after_fork_child(void) {

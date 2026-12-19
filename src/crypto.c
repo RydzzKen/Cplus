@@ -48,8 +48,8 @@ static void need_count(int line, const char *name, int argc, int want) {
 
 static const char *need_string(int line, const char *name, Value v,
                                int *len, const char *what) {
-    if (v.type != VAL_STRING) {
-        cp_report("Error line %d: crypto.%s() requires %s to be a string\n",
+    if (v.type != VAL_STRING && v.type != VAL_BYTES) {
+        cp_report("Error line %d: crypto.%s() requires %s to be a string or bytes\n",
                   line, name, what);
         cp_abort();
     }
@@ -176,7 +176,7 @@ static Value crypto_random_bytes(int line, Value *args, int argc) {
         cp_abort();
     }
     random_fill(line, buf, (size_t)n);
-    Value out = value_string((const char *)buf, n);
+    Value out = value_bytes((const char *)buf, n);
     free(buf);
     return out;
 }
@@ -435,7 +435,7 @@ static Value base64_decode(const char *s, int len, int url) {
         out[o++] = (unsigned char)(((b & 15) << 4) | (c >> 2));
     }
 
-    Value result = value_string((const char *)out, (int)o);
+    Value result = value_bytes((const char *)out, (int)o);
     free(clean);
     free(out);
     return result;
@@ -488,7 +488,7 @@ static Value hex_decode(const char *s, int len) {
         }
         out[i] = (unsigned char)((hi << 4) | lo);
     }
-    Value result = value_string((const char *)out, outlen);
+    Value result = value_bytes((const char *)out, outlen);
     free(out);
     return result;
 }
@@ -514,7 +514,7 @@ static Value crypto_xor(int line, Value *args, int argc) {
     }
     for (int i = 0; i < data_len; i++)
         out[i] = (char)((unsigned char)data[i] ^ (unsigned char)key[i % key_len]);
-    Value result = value_string(out, data_len);
+    Value result = value_bytes(out, data_len);
     free(out);
     return result;
 }
@@ -575,7 +575,7 @@ static Value url_decode(const char *s, int len) {
             out[o++] = (char)c;
         }
     }
-    Value result = value_string(out, (int)o);
+    Value result = value_bytes(out, (int)o);
     free(out);
     return result;
 }
@@ -583,7 +583,7 @@ static Value url_decode(const char *s, int len) {
 /* ---------------------------------------------------------------- utility */
 
 static Value hash_shape(Value v, int want) {
-    if (v.type != VAL_STRING) return value_bool(0);
+    if (v.type != VAL_STRING && v.type != VAL_BYTES) return value_bool(0);
     if (v.slen != want) return value_bool(0);
     for (int i = 0; i < v.slen; i++)
         if (hex_value((unsigned char)v.sval[i]) < 0) return value_bool(0);
@@ -800,8 +800,8 @@ static const char *pw_opt_string(int line, Value opts, const char *fn,
                                  const char *name) {
     Value *v = pw_opt(opts, name);
     if (!v) return NULL;
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: crypto.%s() option '%s' must be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: crypto.%s() option '%s' must be a string or bytes\n",
                   line, fn, name);
         cp_abort();
     }
@@ -1004,7 +1004,7 @@ static int pw_b64_decode(const char *s, int len, unsigned char *out,
                          int cap, int *out_len) {
     if (len < 0 || (size_t)len > ((size_t)cap + 2) / 3 * 4) return 0;
     Value v = base64_decode(s, len, 0);
-    if (v.type != VAL_STRING) return 0;
+    if (v.type != VAL_BYTES) return 0;
     int ok = v.slen <= cap;
     if (ok) {
         memcpy(out, v.sval, (size_t)v.slen);
@@ -1493,7 +1493,7 @@ static Value crypto_aes_gcm_decrypt(int line, Value *args, int argc) {
         free(out);
         return value_nil();
     }
-    Value result = value_string((const char *)out, ct_len);
+    Value result = value_bytes((const char *)out, ct_len);
     free(out);
     return result;
 #else

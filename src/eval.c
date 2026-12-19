@@ -38,7 +38,13 @@ enum { SIG_NONE = 0, SIG_BREAK, SIG_CONTINUE, SIG_RETURN };
 #define CP_NOINLINE
 #endif
 
+#if defined(__SANITIZE_ADDRESS__)
+/* Frame ASan jauh lebih besar; batas lebih rendah mencegah stack overflow
+ * sebelum error rekursi sempat dilaporkan. */
+#define MAX_DEPTH 1500
+#else
 #define MAX_DEPTH 2000
+#endif
 
 static CP_TLS Value g_ret;        /* nilai return yang sedang "terbang" */
 static CP_TLS int   g_depth = 0;  /* kedalaman panggilan fungsi */
@@ -53,6 +59,14 @@ static Value builtin_ord(Node *call, Env *env);
 static Value builtin_spawn(Node *call, Env *env);
 static Value builtin_exit(Node *call, Env *env);
 static Value builtin_error(Node *call, Env *env);
+static Value builtin_bytes(Node *call, Env *env);
+static Value builtin_tuple(Node *call, Env *env);
+static Value builtin_set(Node *call, Env *env);
+static Value builtin_range(Node *call, Env *env);
+static Value builtin_set_add_fn(Node *call, Env *env, const char *name);
+static Value builtin_set_remove_fn(Node *call, Env *env, const char *name);
+static Value builtin_set_discard_fn(Node *call, Env *env, const char *name);
+static Value builtin_contains_fn(Node *call, Env *env);
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -117,7 +131,8 @@ static char *to_text(Value v, int *out_len) {
         case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%" PRId64, v.ival); t = tmp; break;
         case VAL_FLOAT:  snprintf(tmp, sizeof tmp, "%.15g", v.fval); t = tmp; break;
         case VAL_BOOL:   t = v.ival ? "true" : "false"; break;
-        case VAL_STRING: t = v.sval ? v.sval : ""; len = v.slen; break;
+        case VAL_STRING:
+        case VAL_BYTES:  t = v.sval ? v.sval : ""; len = v.slen; break;
         case VAL_FUNC:   t = "<fn>"; break;
         case VAL_BUILTIN: t = "<fn>"; break;
         case VAL_TASK:   t = "<task>"; break;
@@ -129,8 +144,12 @@ static char *to_text(Value v, int *out_len) {
         }
         case VAL_ARRAY: t = "<array>"; break;
         case VAL_DICT: t = "<dictionary>"; break;
+        case VAL_TUPLE: t = "<tuple>"; break;
+        case VAL_SET: t = "<set>"; break;
+        case VAL_RANGE: t = "<range>"; break;
     }
-    if (v.type != VAL_STRING && !(v.type == VAL_MODULE && value_response_text(v)))
+    if (v.type != VAL_STRING && v.type != VAL_BYTES &&
+        !(v.type == VAL_MODULE && value_response_text(v)))
         len = (int)strlen(t);
     char *r = malloc((size_t)len + 1);
     memcpy(r, t, (size_t)len);
@@ -140,31 +159,7 @@ static char *to_text(Value v, int *out_len) {
 }
 
 static int values_equal(Value a, Value b) {
-    /* Dua integer dibandingkan eksak sebagai int64 (lewat double akan
-     * menyamakan angka berbeda di atas 2^53). Campuran int/float tetap
-     * lewat double, seperti kebanyakan bahasa dinamis. */
-    if (a.type == VAL_NUMBER && b.type == VAL_NUMBER)
-        return a.ival == b.ival;
-    if ((a.type == VAL_NUMBER || a.type == VAL_FLOAT) &&
-        (b.type == VAL_NUMBER || b.type == VAL_FLOAT)) {
-        double x = a.type == VAL_FLOAT ? a.fval : a.ival;
-        double y = b.type == VAL_FLOAT ? b.fval : b.ival;
-        return x == y;
-    }
-    if (a.type != b.type) return 0;
-    switch (a.type) {
-        case VAL_NIL:    return 1;
-        case VAL_NUMBER:
-        case VAL_BOOL:   return a.ival == b.ival;
-        case VAL_FLOAT:  return a.fval == b.fval;
-        case VAL_STRING: return a.slen == b.slen && memcmp(a.sval, b.sval, (size_t)a.slen) == 0;
-        case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
-        case VAL_BUILTIN: return a.ival == b.ival;
-        case VAL_TASK:   return a.ival == b.ival;
-        case VAL_MODULE: return a.env == b.env;
-        case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
-    }
-    return 0;
+    return value_equals(a, b);
 }
 
 /* nama tipe yang dipakai di pesan error dan type() */
@@ -181,6 +176,10 @@ static const char *value_type_name(Value v) {
         case VAL_MODULE: return "module";
         case VAL_ARRAY:  return "array";
         case VAL_DICT:   return "dictionary";
+        case VAL_BYTES:  return "bytes";
+        case VAL_TUPLE:  return "tuple";
+        case VAL_SET:    return "set";
+        case VAL_RANGE:  return "range";
         default:         return "unknown";
     }
 }
@@ -202,6 +201,7 @@ static const char *op_symbol(TokenType op) {
         case TOK_AND:     return "and";
         case TOK_OR:      return "or";
         case TOK_NOT:     return "not";
+        case TOK_IN:      return "in";
         default:          return "?";
     }
 }
@@ -236,6 +236,99 @@ static void overflow_abort(Node *n) {
     cp_abort();
 }
 
+static int membership_check(Node *n, Value container, Value item) {
+    switch (container.type) {
+        case VAL_SET:
+            return value_set_contains(container, item);
+        case VAL_ARRAY:
+        case VAL_TUPLE: {
+            int count = value_collection_length(container);
+            for (int i = 0; i < count; i++) {
+                Value *v = value_collection_at(container, i);
+                if (v && value_equals(*v, item)) return 1;
+            }
+            return 0;
+        }
+        case VAL_DICT: {
+            if (item.type == VAL_STRING)
+                return value_dict_get(container, item.sval, item.slen) != NULL;
+            if (item.type == VAL_BYTES)
+                return value_dict_get_bytes(container, item.sval, item.slen) != NULL;
+            return 0;
+        }
+        case VAL_STRING: {
+            if (item.type != VAL_STRING) return 0;
+            if (item.slen == 0) return 1;
+            if (item.slen > container.slen) return 0;
+            for (int i = 0; i + item.slen <= container.slen; i++)
+                if (memcmp(container.sval + i, item.sval, (size_t)item.slen) == 0)
+                    return 1;
+            return 0;
+        }
+        case VAL_BYTES: {
+            if (item.type == VAL_NUMBER) {
+                if (item.ival < 0 || item.ival > 255) return 0;
+                return memchr(container.sval, (int)item.ival, (size_t)container.slen) != NULL;
+            }
+            if (item.type != VAL_BYTES) return 0;
+            if (item.slen == 0) return 1;
+            if (item.slen > container.slen) return 0;
+            for (int i = 0; i + item.slen <= container.slen; i++)
+                if (memcmp(container.sval + i, item.sval, (size_t)item.slen) == 0)
+                    return 1;
+            return 0;
+        }
+        case VAL_RANGE: {
+            if (item.type != VAL_NUMBER) return 0;
+            __int128 start = container.rstart, stop = container.rstop,
+                     step = container.rstep, x = item.ival;
+            if (step > 0) return x >= start && x < stop && (x - start) % step == 0;
+            return x <= start && x > stop && (start - x) % (-step) == 0;
+        }
+        default:
+            err_node_pos(n);
+            cp_report("Error line %d: operator 'in' requires an array, dictionary, string, "
+                      "bytes, tuple, set, or range on the right, got %s\n",
+                      n->line, value_type_name(container));
+            cp_abort();
+            return 0;
+    }
+}
+
+static Value repeat_bytes_or_tuple(Node *n, Value seq, int64_t count) {
+    if (count <= 0) return seq.type == VAL_BYTES ? value_bytes("", 0)
+                                                 : value_collection(VAL_TUPLE);
+    int len = seq.type == VAL_BYTES ? seq.slen : value_collection_length(seq);
+    if (len == 0) return seq.type == VAL_BYTES ? value_bytes("", 0)
+                                               : value_collection(VAL_TUPLE);
+    if (count > INT_MAX / len) {
+        err_node_pos(n);
+        cp_report("Error line %d: repetition result is too large\n", n->line);
+        cp_abort();
+    }
+    int total = len * (int)count;
+    if (seq.type == VAL_BYTES) {
+        char *buf = malloc((size_t)total + 1);
+        if (!buf) {
+            err_node_pos(n);
+            cp_report("Error line %d: out of memory in bytes repetition\n", n->line);
+            cp_abort();
+        }
+        for (int i = 0; i < (int)count; i++)
+            memcpy(buf + (size_t)i * len, seq.sval, (size_t)len);
+        Value out = value_bytes(buf, total);
+        free(buf);
+        return out;
+    }
+    Value out = value_collection(VAL_TUPLE);
+    for (int i = 0; i < (int)count; i++)
+        for (int j = 0; j < len; j++) {
+            Value *item = value_collection_at(seq, j);
+            value_array_push(&out, item ? value_copy(*item) : value_nil());
+        }
+    return out;
+}
+
 /* Terapkan operator biner pada dua nilai yang sudah dievaluasi.
  * Pemanggil tetap memiliki l/r dan harus membebaskannya. */
 static Value binary_values(Node *n, Value l, Value r) {
@@ -244,6 +337,53 @@ static Value binary_values(Node *n, Value l, Value r) {
     if (n->op == TOK_EQEQ || n->op == TOK_NEQ) {          /* == dan != untuk semua tipe */
         int eq = values_equal(l, r);
         out = value_bool(n->op == TOK_EQEQ ? eq : !eq);
+    } else if (n->op == TOK_IN) {
+        out = value_bool(membership_check(n, r, l));
+    } else if (n->op == TOK_PLUS && l.type == VAL_BYTES && r.type == VAL_BYTES) {
+        if (l.slen > INT_MAX - r.slen) {
+            err_node_pos(n);
+            cp_report("Error line %d: bytes concatenation is too large\n", n->line);
+            cp_abort();
+        }
+        int total = l.slen + r.slen;
+        char *buf = malloc((size_t)total + 1);
+        if (!buf) {
+            err_node_pos(n);
+            cp_report("Error line %d: out of memory in bytes concatenation\n", n->line);
+            cp_abort();
+        }
+        if (l.slen) memcpy(buf, l.sval, (size_t)l.slen);
+        if (r.slen) memcpy(buf + l.slen, r.sval, (size_t)r.slen);
+        out = value_bytes(buf, total);
+        free(buf);
+    } else if (n->op == TOK_PLUS && l.type == VAL_TUPLE && r.type == VAL_TUPLE) {
+        int ln = value_collection_length(l), rn = value_collection_length(r);
+        if (ln > INT_MAX - rn) {
+            err_node_pos(n);
+            cp_report("Error line %d: tuple concatenation is too large\n", n->line);
+            cp_abort();
+        }
+        out = value_collection(VAL_TUPLE);
+        for (int i = 0; i < ln; i++) {
+            Value *item = value_collection_at(l, i);
+            value_array_push(&out, item ? value_copy(*item) : value_nil());
+        }
+        for (int i = 0; i < rn; i++) {
+            Value *item = value_collection_at(r, i);
+            value_array_push(&out, item ? value_copy(*item) : value_nil());
+        }
+    } else if (n->op == TOK_STAR &&
+               ((l.type == VAL_BYTES && r.type == VAL_NUMBER) ||
+                (l.type == VAL_NUMBER && r.type == VAL_BYTES))) {
+        out = l.type == VAL_BYTES
+            ? repeat_bytes_or_tuple(n, l, r.ival)
+            : repeat_bytes_or_tuple(n, r, l.ival);
+    } else if (n->op == TOK_STAR &&
+               ((l.type == VAL_TUPLE && r.type == VAL_NUMBER) ||
+                (l.type == VAL_NUMBER && r.type == VAL_TUPLE))) {
+        out = l.type == VAL_TUPLE
+            ? repeat_bytes_or_tuple(n, l, r.ival)
+            : repeat_bytes_or_tuple(n, r, l.ival);
     } else if (n->op == TOK_PLUS && (l.type == VAL_STRING || r.type == VAL_STRING)) {
         int lx = 0, ly = 0;
         char *x = to_text(l, &lx), *y = to_text(r, &ly);     /* string + apa saja = gabung */
@@ -678,7 +818,9 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
 static int builtin_id_for_name(const char *name, int len) {
     static const char *const names[CP_BI_COUNT] = {
         "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
-        "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error"
+        "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error",
+        "bytes", "tuple", "set", "range", "add", "remove", "discard", "contains",
+        "set_add", "set_remove", "set_discard", "set_contains"
     };
     for (int i = 0; i < CP_BI_COUNT; i++)
         if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
@@ -733,7 +875,7 @@ static Value builtin_int(Node *call, Env *env) {
          * atas harus `< 2^63` agar cast ke int64 tidak UB. */
         if (v.fval >= -9223372036854775808.0 && v.fval < 9223372036854775808.0)
             out = value_number((int64_t)v.fval);
-    } else if (v.type == VAL_STRING) {
+    } else if (v.type == VAL_STRING || v.type == VAL_BYTES) {
         const char *s = v.sval;
         const char *end = v.sval + v.slen;
         while (s < end && (*s == ' ' || *s == '\t')) s++;
@@ -796,7 +938,7 @@ static Value builtin_float(Node *call, Env *env) {
         out = value_float(v.fval);
     } else if (v.type == VAL_NUMBER || v.type == VAL_BOOL) {
         out = value_float((double)v.ival);
-    } else if (v.type == VAL_STRING) {
+    } else if (v.type == VAL_STRING || v.type == VAL_BYTES) {
         const char *s = v.sval;
         const char *end = v.sval + v.slen;
         while (s < end && ascii_space(*s)) s++;
@@ -848,16 +990,33 @@ static Value builtin_len(Node *call, Env *env) {
             return res;
         }
     }
-    if (v.type != VAL_STRING && v.type != VAL_ARRAY && v.type != VAL_DICT) {
-        const char *got = value_type_name(v);
+    if (v.type == VAL_STRING || v.type == VAL_BYTES) {
+        Value out = value_number(v.slen);
         value_free(v);
-        cp_report("Error line %d: len() requires a string, array, or dictionary, got %s\n",
-                  call->line, got);
-        cp_abort();
+        return out;
     }
-    Value out = value_number(v.type == VAL_STRING ? v.slen : value_collection_length(v));
+    if (v.type == VAL_ARRAY || v.type == VAL_DICT ||
+        v.type == VAL_TUPLE || v.type == VAL_SET) {
+        Value out = value_number(value_collection_length(v));
+        value_free(v);
+        return out;
+    }
+    if (v.type == VAL_RANGE) {
+        int64_t n = 0;
+        if (!value_range_length(v, &n)) {
+            value_free(v);
+            cp_report("Error line %d: len() range is too large\n", call->line);
+            cp_abort();
+        }
+        value_free(v);
+        return value_number(n);
+    }
+    const char *got = value_type_name(v);
     value_free(v);
-    return out;
+    cp_report("Error line %d: len() requires a string, array, or dictionary (or bytes, tuple, set, range), got %s\n",
+              call->line, got);
+    cp_abort();
+    return value_nil();
 }
 
 /* argc() -> jumlah argumen skrip */
@@ -931,16 +1090,292 @@ static Value builtin_error(Node *call, Env *env) {
     return value_nil();              /* unreachable */
 }
 
+static void append_iter_values(Node *call, Value src, const char *fn,
+                               Value *out, int as_set) {
+    #define APPEND_ONE(val) do { \
+        Value _iv = (val); \
+        if (as_set) { \
+            if (!value_hashable(_iv)) { \
+                const char *_it = value_type_name(_iv); \
+                value_free(_iv); value_free(*out); \
+                cp_report("Error line %d: %s() elements must be hashable, got %s\n", \
+                          call->line, fn, _it); \
+                cp_abort(); \
+            } \
+            int _r = value_set_add(out, _iv); \
+            if (_r < 0) { value_free(*out); \
+                cp_report("Error line %d: %s() cannot add element\n", call->line, fn); \
+                cp_abort(); } \
+        } else { \
+            value_array_push(out, _iv); \
+        } \
+    } while (0)
+
+    switch (src.type) {
+        case VAL_STRING:
+            for (int i = 0; i < src.slen; i++) {
+                APPEND_ONE(value_string(src.sval ? src.sval + i : "", 1));
+            }
+            break;
+        case VAL_BYTES:
+            for (int i = 0; i < src.slen; i++) {
+                unsigned char c = src.sval ? (unsigned char)src.sval[i] : 0;
+                APPEND_ONE(value_number(c));
+            }
+            break;
+        case VAL_ARRAY:
+        case VAL_TUPLE:
+        case VAL_SET: {
+            int n = value_collection_length(src);
+            for (int i = 0; i < n; i++) {
+                Value *v = value_collection_at(src, i);
+                if (v) APPEND_ONE(value_copy(*v));
+            }
+            break;
+        }
+        case VAL_DICT: {
+            int n = value_collection_length(src);
+            for (int i = 0; i < n; i++) {
+                const char *k = value_collection_key(src, i);
+                int kl = value_collection_key_length(src, i);
+                if (value_collection_key_is_bytes(src, i))
+                    APPEND_ONE(value_bytes(k, kl));
+                else
+                    APPEND_ONE(value_string(k, kl));
+            }
+            break;
+        }
+        case VAL_RANGE: {
+            int64_t len = 0;
+            if (!value_range_length(src, &len) || len > INT_MAX) {
+                cp_report("Error line %d: %s() range is too large\n", call->line, fn);
+                cp_abort();
+            }
+            __int128 i = src.rstart, stop = src.rstop, step = src.rstep;
+            for (; step > 0 ? i < stop : i > stop; i += step)
+                APPEND_ONE(value_number((int64_t)i));
+            break;
+        }
+        default: {
+            const char *got = value_type_name(src);
+            cp_report("Error line %d: %s() requires an iterable value, got %s\n",
+                      call->line, fn, got);
+            cp_abort();
+        }
+    }
+    #undef APPEND_ONE
+}
+
+static Value builtin_bytes(Node *call, Env *env) {
+    if (call->arg_count > 1) {
+        cp_report("Error line %d: bytes() takes at most 1 argument\n", call->line);
+        cp_abort();
+    }
+    if (call->arg_count == 0) return value_bytes("", 0);
+    Value v = eval_expr(call->args[0], env);
+    if (v.type == VAL_STRING || v.type == VAL_BYTES) {
+        Value out = value_bytes(v.sval ? v.sval : "", v.slen);
+        value_free(v);
+        return out;
+    }
+    if (v.type == VAL_NUMBER) {
+        if (v.ival < 0 || v.ival > INT_MAX - 1) {
+            cp_report("Error line %d: bytes() length must be a non-negative integer\n",
+                      call->line);
+            value_free(v);
+            cp_abort();
+        }
+        int n = (int)v.ival;
+        char *buf = n ? calloc((size_t)n, 1) : NULL;
+        if (n && !buf) {
+            value_free(v);
+            cp_report("Error line %d: bytes() out of memory\n", call->line);
+            cp_abort();
+        }
+        Value out = value_bytes(buf ? buf : "", n);
+        free(buf);
+        value_free(v);
+        return out;
+    }
+    if (v.type == VAL_ARRAY || v.type == VAL_TUPLE || v.type == VAL_SET ||
+        v.type == VAL_RANGE) {
+        Value items = value_collection(VAL_ARRAY);
+        append_iter_values(call, v, "bytes", &items, 0);
+        int n = value_collection_length(items);
+        char *buf = n ? malloc((size_t)n) : NULL;
+        if (n && !buf) {
+            value_free(items); value_free(v);
+            cp_report("Error line %d: bytes() out of memory\n", call->line);
+            cp_abort();
+        }
+        for (int i = 0; i < n; i++) {
+            Value *item = value_collection_at(items, i);
+            if (!item || item->type != VAL_NUMBER ||
+                item->ival < 0 || item->ival > 255) {
+                const char *got = item ? value_type_name(*item) : "nil";
+                if (item && item->type == VAL_NUMBER && (item->ival < 0 || item->ival > 255))
+                    got = "number outside 0..255";
+                free(buf); value_free(items); value_free(v);
+                cp_report("Error line %d: bytes() requires byte values 0..255, got %s\n",
+                          call->line, got);
+                cp_abort();
+            }
+            buf[i] = (char)item->ival;
+        }
+        Value out = value_bytes(buf ? buf : "", n);
+        free(buf);
+        value_free(items); value_free(v);
+        return out;
+    }
+    const char *got = value_type_name(v);
+    value_free(v);
+    cp_report("Error line %d: bytes() requires a string, bytes, number, or iterable of bytes, got %s\n",
+              call->line, got);
+    cp_abort();
+    return value_nil();
+}
+
+static Value builtin_tuple(Node *call, Env *env) {
+    if (call->arg_count > 1) {
+        cp_report("Error line %d: tuple() takes at most 1 argument\n", call->line);
+        cp_abort();
+    }
+    Value out = value_collection(VAL_TUPLE);
+    if (call->arg_count == 0) return out;
+    Value v = eval_expr(call->args[0], env);
+    append_iter_values(call, v, "tuple", &out, 0);
+    value_free(v);
+    return out;
+}
+
+static Value builtin_set(Node *call, Env *env) {
+    if (call->arg_count > 1) {
+        cp_report("Error line %d: set() takes at most 1 argument\n", call->line);
+        cp_abort();
+    }
+    Value out = value_collection(VAL_SET);
+    if (call->arg_count == 0) return out;
+    Value v = eval_expr(call->args[0], env);
+    append_iter_values(call, v, "set", &out, 1);
+    value_free(v);
+    return out;
+}
+
+static Value builtin_range(Node *call, Env *env) {
+    if (call->arg_count < 1 || call->arg_count > 3) {
+        cp_report("Error line %d: range() takes 1 to 3 arguments (stop | start, stop | start, step)\n",
+                  call->line);
+        cp_abort();
+    }
+    int64_t vals[3] = {0, 0, 1};
+    for (int i = 0; i < call->arg_count; i++) {
+        Value a = eval_expr(call->args[i], env);
+        if (a.type != VAL_NUMBER) {
+            const char *got = value_type_name(a);
+            value_free(a);
+            cp_report("Error line %d: range() argument %d must be a number, got %s\n",
+                      call->line, i + 1, got);
+            cp_abort();
+        }
+        vals[i] = a.ival;
+    }
+    int64_t start = 0, stop = 0, step = 1;
+    if (call->arg_count == 1) stop = vals[0];
+    else if (call->arg_count == 2) { start = vals[0]; stop = vals[1]; }
+    else { start = vals[0]; stop = vals[1]; step = vals[2]; }
+    if (step == 0) {
+        cp_report("Error line %d: range() step cannot be 0\n", call->line);
+        cp_abort();
+    }
+    return value_range(start, stop, step);
+}
+
+static Value builtin_set_add_fn(Node *call, Env *env, const char *name) {
+    need_args(call, name, 2);
+    Value s = eval_expr(call->args[0], env);
+    if (s.type != VAL_SET) {
+        const char *got = value_type_name(s);
+        value_free(s);
+        cp_report("Error line %d: %s() requires a set as first argument, got %s\n",
+                  call->line, name, got);
+        cp_abort();
+    }
+    Value v = eval_expr(call->args[1], env);
+    if (!value_hashable(v)) {
+        const char *got = value_type_name(v);
+        value_free(v); value_free(s);
+        cp_report("Error line %d: %s() element must be hashable, got %s\n",
+                  call->line, name, got);
+        cp_abort();
+    }
+    int r = value_set_add(&s, v);
+    value_free(s);
+    if (r < 0) {
+        cp_report("Error line %d: %s() cannot add element\n", call->line, name);
+        cp_abort();
+    }
+    return value_nil();
+}
+
+static Value builtin_set_remove_fn(Node *call, Env *env, const char *name) {
+    need_args(call, name, 2);
+    Value s = eval_expr(call->args[0], env);
+    if (s.type != VAL_SET) {
+        const char *got = value_type_name(s);
+        value_free(s);
+        cp_report("Error line %d: %s() requires a set as first argument, got %s\n",
+                  call->line, name, got);
+        cp_abort();
+    }
+    Value v = eval_expr(call->args[1], env);
+    int removed = value_set_contains(s, v) ? value_set_remove(s, v) : 0;
+    value_free(v);
+    value_free(s);
+    if (!removed) {
+        cp_report("Error line %d: %s(): value not found in set\n", call->line, name);
+        cp_abort();
+    }
+    return value_nil();
+}
+
+static Value builtin_set_discard_fn(Node *call, Env *env, const char *name) {
+    need_args(call, name, 2);
+    Value s = eval_expr(call->args[0], env);
+    if (s.type != VAL_SET) {
+        const char *got = value_type_name(s);
+        value_free(s);
+        cp_report("Error line %d: %s() requires a set as first argument, got %s\n",
+                  call->line, name, got);
+        cp_abort();
+    }
+    Value v = eval_expr(call->args[1], env);
+    if (value_set_contains(s, v)) value_set_remove(s, v);
+    value_free(v);
+    value_free(s);
+    return value_nil();
+}
+
+static Value builtin_contains_fn(Node *call, Env *env) {
+    need_args(call, "contains", 2);
+    Value container = eval_expr(call->args[0], env);
+    Value item = eval_expr(call->args[1], env);
+    int found = membership_check(call, container, item);
+    value_free(item);
+    value_free(container);
+    return value_bool(found);
+}
+
 /* substr(s, start, count) -> potongan string (indeks mulai dari 0) */
 static Value builtin_substr(Node *call, Env *env) {
     need_args(call, "substr", 3);
     Value s = eval_expr(call->args[0], env);
     Value a = eval_expr(call->args[1], env);
     Value c = eval_expr(call->args[2], env);
-    if (s.type != VAL_STRING || a.type != VAL_NUMBER || c.type != VAL_NUMBER) {
+    if ((s.type != VAL_STRING && s.type != VAL_BYTES) ||
+        a.type != VAL_NUMBER || c.type != VAL_NUMBER) {
         const char *st = value_type_name(s), *at = value_type_name(a), *ct = value_type_name(c);
         value_free(s); value_free(a); value_free(c);
-        cp_report("Error line %d: substr() requires (string, number, number), got (%s, %s, %s)\n",
+        cp_report("Error line %d: substr() requires (string/bytes, number, number), got (%s, %s, %s)\n",
                   call->line, st, at, ct);
         cp_abort();
     }
@@ -948,7 +1383,9 @@ static Value builtin_substr(Node *call, Env *env) {
     int start = a.ival < 0 ? 0 : (a.ival > len ? len : (int)a.ival);
     int64_t count = c.ival < 0 ? 0 : c.ival;
     if (count > len - start) count = len - start;
-    Value out = value_string(s.sval + start, (int)count);
+    Value out = s.type == VAL_BYTES
+        ? value_bytes(s.sval ? s.sval + start : "", (int)count)
+        : value_string(s.sval ? s.sval + start : "", (int)count);
     value_free(s); value_free(a); value_free(c);
     return out;
 }
@@ -996,7 +1433,11 @@ static Value builtin_keys(Node *call, Env *env) {
     Value out = value_collection(VAL_ARRAY);
     for (int i = 0; i < n; i++) {
         const char *k = value_collection_key(d, i);
-        value_array_push(&out, value_string(k, value_collection_key_length(d, i)));
+        int kl = value_collection_key_length(d, i);
+        if (value_collection_key_is_bytes(d, i))
+            value_array_push(&out, value_bytes(k, kl));
+        else
+            value_array_push(&out, value_string(k, kl));
     }
     value_free(d);
     return out;
@@ -1029,7 +1470,7 @@ static Value builtin_ord(Node *call, Env *env) {
     need_args(call, "ord", 1);
     Value v = eval_expr(call->args[0], env);
     Value out = value_nil();
-    if (v.type == VAL_STRING && v.slen > 0)
+    if ((v.type == VAL_STRING || v.type == VAL_BYTES) && v.slen > 0)
         out = value_number((unsigned char)v.sval[0]);
     value_free(v);
     return out;
@@ -1071,7 +1512,7 @@ static Value member_of(Node *n, Value o) {
     if (o.type == VAL_DICT) {
         Value *v = value_dict_get(o, n->name, n->name_len);
         if (v) return value_copy(*v);
-        /* Fase 7: proxy Manager memakai closure __getattr__ untuk ns.x. */
+        /* Proxy Manager memakai closure __getattr__ untuk ns.x. */
         Value *hook = value_dict_get(o, "__getattr__", 11);
         if (hook && hook->type == VAL_FUNC) {
             Value key = value_string(n->name, n->name_len);
@@ -1106,9 +1547,36 @@ static Value index_of(Node *n, Env *env) {
     }
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
         int64_t i = key.ival;
-        Value *v = (i >= 0 && i <= INT_MAX)
+        int64_t len = value_collection_length(obj);
+        if (i < 0) i += len;
+        Value *v = (i >= 0 && i < len && i <= INT_MAX)
             ? value_collection_at(obj, (int)i) : NULL;
-        if (i >= 0 && v) out = value_copy(*v);
+        if (v) out = value_copy(*v);
+    } else if (obj.type == VAL_TUPLE && key.type == VAL_NUMBER) {
+        int64_t i = key.ival;
+        int64_t len = value_collection_length(obj);
+        if (i < 0) i += len;
+        Value *v = (i >= 0 && i < len && i <= INT_MAX)
+            ? value_collection_at(obj, (int)i) : NULL;
+        if (v) out = value_copy(*v);
+    } else if (obj.type == VAL_BYTES && key.type == VAL_NUMBER) {
+        int64_t i = key.ival;
+        if (i < 0) i += obj.slen;
+        if (i >= 0 && i < obj.slen)
+            out = value_number((unsigned char)obj.sval[i]);
+    } else if (obj.type == VAL_RANGE && key.type == VAL_NUMBER) {
+        int64_t len = 0;
+        if (!value_range_length(obj, &len)) {
+            value_free(obj); value_free(key);
+            cp_report("Error line %d: range is too large to index\n", n->line);
+            cp_abort();
+        }
+        int64_t idx = key.ival;
+        if (idx < 0) idx += len;
+        if (idx >= 0 && idx < len) {
+            __int128 val = (__int128)obj.rstart + (__int128)idx * obj.rstep;
+            out = value_number((int64_t)val);
+        }
     } else if (obj.type == VAL_DICT) {
         Value *hook = value_dict_get(obj, "__getindex__", 12);
         if (hook && hook->type == VAL_FUNC) {
@@ -1117,17 +1585,22 @@ static Value index_of(Node *n, Env *env) {
         } else if (key.type == VAL_STRING) {
             Value *v = value_dict_get(obj, key.sval, key.slen);
             if (v) out = value_copy(*v);
+        } else if (key.type == VAL_BYTES) {
+            Value *v = value_dict_get_bytes(obj, key.sval, key.slen);
+            if (v) out = value_copy(*v);
         } else {
             const char *ot = value_type_name(obj), *kt = value_type_name(key);
             value_free(obj); value_free(key);
-            cp_report("Error line %d: index requires array[number] or dictionary[string], got %s[%s]\n",
+            cp_report("Error line %d: index requires array[number] or dictionary[string] "
+                      "(also tuple/bytes/range[number], dictionary[bytes]), got %s[%s]\n",
                       n->line, ot, kt);
             cp_abort();
         }
     } else {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(obj); value_free(key);
-        cp_report("Error line %d: index requires array[number] or dictionary[string], got %s[%s]\n",
+        cp_report("Error line %d: index requires array[number] or dictionary[string] "
+                  "(also tuple/bytes/range[number], dictionary[bytes]), got %s[%s]\n",
                   n->line, ot, kt);
         cp_abort();
     }
@@ -1139,9 +1612,7 @@ static int assign_index(Node *n, Env *env) {
     Value obj = eval_expr(n->left->left, env);
     Value key;
     if (n->left->type == NODE_INDEX) key = eval_expr(n->left->right, env);
-    else {
-        key = value_string(n->left->name, n->left->name_len);
-    }
+    else key = value_string(n->left->name, n->left->name_len);
     Value rhs = eval_expr(n->value, env);
     if (mp_native_index_set(obj, key, rhs)) {
         value_free(rhs);
@@ -1149,11 +1620,20 @@ static int assign_index(Node *n, Env *env) {
         value_free(obj);
         return SIG_NONE;
     }
+    if (obj.type == VAL_BYTES || obj.type == VAL_TUPLE || obj.type == VAL_RANGE) {
+        const char *ot = value_type_name(obj);
+        value_free(rhs); value_free(key); value_free(obj);
+        cp_report("Error line %d: cannot assign to %s (immutable)\n", n->line, ot);
+        cp_abort();
+    }
     int ok = 0;
-    if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER)
-        ok = key.ival >= 0 && key.ival <= INT_MAX &&
-             value_array_set(obj, (int)key.ival, rhs);
-    else if (obj.type == VAL_DICT) {
+    if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
+        int64_t i = key.ival;
+        int64_t len = value_collection_length(obj);
+        if (i < 0) i += len;
+        ok = i >= 0 && i < len && i <= INT_MAX &&
+             value_array_set(obj, (int)i, rhs);
+    } else if (obj.type == VAL_DICT) {
         Value *hook = value_dict_get(obj, "__setindex__", 12);
         if (hook && hook->type == VAL_FUNC) {
             Value args[2] = { key, rhs };
@@ -1164,20 +1644,23 @@ static int assign_index(Node *n, Env *env) {
             value_free(obj);
             return SIG_NONE;
         }
-        if (key.type != VAL_STRING) {
+        if (key.type != VAL_STRING && key.type != VAL_BYTES) {
             const char *ot = value_type_name(obj), *kt = value_type_name(key);
             value_free(rhs); value_free(key); value_free(obj);
-            cp_report("Error line %d: assignment requires array[number] or dictionary[string], "
-                      "got %s[%s]\n", n->line, ot, kt);
+            cp_report("Error line %d: assignment requires array[number] or dictionary[string] "
+                      "(also dictionary[bytes]), got %s[%s]\n", n->line, ot, kt);
             cp_abort();
         }
-        value_dict_set(&obj, key.sval, key.slen, rhs);
+        if (key.type == VAL_BYTES)
+            value_dict_set_bytes(&obj, key.sval, key.slen, rhs);
+        else
+            value_dict_set(&obj, key.sval, key.slen, rhs);
         ok = 1;
     } else {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(rhs); value_free(key); value_free(obj);
-        cp_report("Error line %d: assignment requires array[number] or dictionary[string], "
-                  "got %s[%s]\n", n->line, ot, kt);
+        cp_report("Error line %d: assignment requires array[number] or dictionary[string] "
+                  "(also dictionary[bytes]), got %s[%s]\n", n->line, ot, kt);
         cp_abort();
     }
     value_free(key);
@@ -1305,6 +1788,14 @@ static int assign_compound(Node *n, Env *env) {
         return SIG_NONE;
     }
 
+    if (obj.type == VAL_BYTES || obj.type == VAL_TUPLE || obj.type == VAL_RANGE) {
+        const char *ot = value_type_name(obj);
+        value_free(key);
+        value_free(obj);
+        cp_report("Error line %d: cannot assign to %s (immutable)\n", n->line, ot);
+        cp_abort();
+    }
+
     if (obj.type == VAL_DICT) {
         Value *gethook = value_dict_get(obj, "__getindex__", 12);
         Value *sethook = value_dict_get(obj, "__setindex__", 12);
@@ -1326,24 +1817,30 @@ static int assign_compound(Node *n, Env *env) {
         }
     }
     int is_array = obj.type == VAL_ARRAY && key.type == VAL_NUMBER;
-    int is_dict = obj.type == VAL_DICT && key.type == VAL_STRING;
+    int is_dict = obj.type == VAL_DICT &&
+                  (key.type == VAL_STRING || key.type == VAL_BYTES);
     if (!is_array && !is_dict) {
         const char *ot = value_type_name(obj), *kt = value_type_name(key);
         value_free(key);
         value_free(obj);
-        cp_report("Error line %d: compound assignment requires array[number] or dictionary[string], "
-                  "got %s[%s]\n", n->line, ot, kt);
+        cp_report("Error line %d: compound assignment requires array[number] or dictionary[string] "
+                  "(also dictionary[bytes]), got %s[%s]\n", n->line, ot, kt);
         cp_abort();
     }
 
     Value cur = value_nil();
+    int64_t ai = key.ival;
     if (is_array) {
-        if (key.ival >= 0 && key.ival <= INT_MAX) {
-            Value *v = value_collection_at(obj, (int)key.ival);
+        int64_t alen = value_collection_length(obj);
+        if (ai < 0) ai += alen;
+        if (ai >= 0 && ai < alen && ai <= INT_MAX) {
+            Value *v = value_collection_at(obj, (int)ai);
             if (v) cur = value_copy(*v);
         }
     } else {
-        Value *v = value_dict_get(obj, key.sval, key.slen);
+        Value *v = key.type == VAL_BYTES
+            ? value_dict_get_bytes(obj, key.sval, key.slen)
+            : value_dict_get(obj, key.sval, key.slen);
         if (v) cur = value_copy(*v);
     }
 
@@ -1354,10 +1851,13 @@ static int assign_compound(Node *n, Env *env) {
 
     int ok = 0;
     if (is_array)
-        ok = key.ival >= 0 && key.ival <= INT_MAX &&
-             value_array_set(obj, (int)key.ival, out);
+        ok = ai >= 0 && ai <= INT_MAX &&
+             value_array_set(obj, (int)ai, out);
     else {
-        value_dict_set(&obj, key.sval, key.slen, out);
+        if (key.type == VAL_BYTES)
+            value_dict_set_bytes(&obj, key.sval, key.slen, out);
+        else
+            value_dict_set(&obj, key.sval, key.slen, out);
         ok = 1;
     }
     value_free(key);
@@ -1455,6 +1955,18 @@ static Value call_builtin_value(int id, Node *call, Env *env) {
         case CP_BI_SPAWN:  return builtin_spawn(call, env);
         case CP_BI_EXIT:   return builtin_exit(call, env);
         case CP_BI_ERROR:  return builtin_error(call, env);
+        case CP_BI_BYTES:  return builtin_bytes(call, env);
+        case CP_BI_TUPLE:  return builtin_tuple(call, env);
+        case CP_BI_SET:    return builtin_set(call, env);
+        case CP_BI_RANGE:  return builtin_range(call, env);
+        case CP_BI_ADD:
+        case CP_BI_SET_ADD: return builtin_set_add_fn(call, env, "add");
+        case CP_BI_REMOVE:
+        case CP_BI_SET_REMOVE: return builtin_set_remove_fn(call, env, "remove");
+        case CP_BI_DISCARD:
+        case CP_BI_SET_DISCARD: return builtin_set_discard_fn(call, env, "discard");
+        case CP_BI_CONTAINS:
+        case CP_BI_SET_CONTAINS: return builtin_contains_fn(call, env);
         default:           break;
     }
     cp_report("Error line %d: unknown builtin function\n", call->line);
@@ -1462,13 +1974,79 @@ static Value call_builtin_value(int id, Node *call, Env *env) {
     return value_nil();
 }
 
+static int name_is(const char *s, int len, const char *lit) {
+    return len == (int)strlen(lit) && strncmp(s, lit, (size_t)len) == 0;
+}
+
+static Value call_set_method(Node *n, Env *env, Value set) {
+    if (call_has_kwargs(n)) {
+        err_node_pos(n->left);
+        cp_report("Error line %d: set method does not accept keyword arguments\n", n->line);
+        cp_abort();
+    }
+    Node *m = n->left;
+    int is_add = name_is(m->name, m->name_len, "add");
+    int is_remove = name_is(m->name, m->name_len, "remove");
+    int is_discard = name_is(m->name, m->name_len, "discard");
+    int is_contains = name_is(m->name, m->name_len, "contains");
+    if (!is_add && !is_remove && !is_discard && !is_contains) {
+        err_node_pos(m);
+        cp_report("Error line %d: set has no method '%.*s'\n",
+                  m->line, m->name_len, m->name);
+        cp_abort();
+    }
+    if (n->arg_count != 1) {
+        err_node_pos(m);
+        cp_report("Error line %d: set.%.*s() requires 1 argument\n",
+                  n->line, m->name_len, m->name);
+        cp_abort();
+    }
+    Value v = eval_expr(n->args[0], env);
+    if (is_contains) {
+        int found = value_set_contains(set, v);
+        value_free(v);
+        return value_bool(found);
+    }
+    if (is_add) {
+        if (!value_hashable(v)) {
+            const char *got = value_type_name(v);
+            value_free(v);
+            err_node_pos(m);
+            cp_report("Error line %d: set.add() element must be hashable, got %s\n",
+                      n->line, got);
+            cp_abort();
+        }
+        value_set_add(&set, v); /* mengambil kepemilikan v */
+        return value_nil();
+    }
+    if (is_remove) {
+        int found = value_set_contains(set, v);
+        if (found) value_set_remove(set, v);
+        value_free(v);
+        if (!found) {
+            err_node_pos(m);
+            cp_report("Error line %d: set.remove(): value not found in set\n", n->line);
+            cp_abort();
+        }
+        return value_nil();
+    }
+    if (value_set_contains(set, v)) value_set_remove(set, v);
+    value_free(v);
+    return value_nil();
+}
+
 static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
         Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
+        if (o.type == VAL_SET) {
+            Value r = call_set_method(n, env, o);
+            value_free(o);
+            return r;
+        }
         if (o.type == VAL_MODULE && o.env->native &&
             strcmp(o.env->native, "response") != 0) {
-            /* Fase 7: objek native ber-instance (mp_array/mp_value/mp_lock)
+            /* Objek native ber-instance (mp_array/mp_value/mp_lock)
              * menerima receiver; modul native biasa tetap lewat call_native. */
             if (strncmp(o.env->native, "mp_", 3) == 0) {
                 if (call_has_kwargs(n)) {
@@ -1556,6 +2134,7 @@ static Value eval_expr(Node *n, Env *env) {
         case NODE_NUMBER: return value_number(n->ival);
         case NODE_FLOAT:  return value_float(n->fval);
         case NODE_STRING: return value_string(n->start, n->length);
+        case NODE_BYTES:  return value_bytes(n->start, n->length);
         case NODE_INTERP: return eval_interp(n, env);
         case NODE_BOOL:   return value_bool((int)n->ival);
         case NODE_NIL:    return value_nil();
@@ -1585,17 +2164,26 @@ static Value eval_expr(Node *n, Env *env) {
                 value_array_push(&a, eval_expr(n->args[i], env));
             return a;
         }
+        case NODE_TUPLE: {
+            Value tup = value_collection(VAL_TUPLE);
+            for (int i = 0; i < n->arg_count; i++)
+                value_array_push(&tup, eval_expr(n->args[i], env));
+            return tup;
+        }
         case NODE_DICT: {
             Value d = value_collection(VAL_DICT);
             for (int i = 0; i + 1 < n->arg_count; i += 2) {
                 Value k = eval_expr(n->args[i], env);
-                if (k.type != VAL_STRING) {
+                if (k.type != VAL_STRING && k.type != VAL_BYTES) {
                     value_free(k); value_free(d);
-                    cp_report("Error line %d: dictionary keys must be strings\n", n->line);
+                    cp_report("Error line %d: dictionary keys must be strings or bytes\n", n->line);
                     cp_abort();
                 }
                 Value v = eval_expr(n->args[i + 1], env);
-                value_dict_set(&d, k.sval, k.slen, v);
+                if (k.type == VAL_BYTES)
+                    value_dict_set_bytes(&d, k.sval, k.slen, v);
+                else
+                    value_dict_set(&d, k.sval, k.slen, v);
                 value_free(k);
             }
             return d;
@@ -1645,8 +2233,16 @@ static int is_truthy(Value c) {
         case VAL_BOOL:
         case VAL_NUMBER: t = c.ival != 0; break;
         case VAL_FLOAT: t = c.fval != 0; break;
-        case VAL_STRING: t = c.slen > 0; break;
-        case VAL_ARRAY: case VAL_DICT: t = value_collection_length(c) != 0; break;
+        case VAL_STRING:
+        case VAL_BYTES: t = c.slen > 0; break;
+        case VAL_ARRAY: case VAL_DICT:
+        case VAL_TUPLE: case VAL_SET:
+            t = value_collection_length(c) != 0; break;
+        case VAL_RANGE: {
+            int64_t n = 0;
+            t = value_range_length(c, &n) ? n > 0 : 1;
+            break;
+        }
         default: break;
     }
     value_free(c);
@@ -1857,6 +2453,121 @@ static CP_NOINLINE int eval_with(Node *n, Env *env) {
     return eval_with_item(n, 0, env);
 }
 
+static int eval_for_iterable(Node *n, Env *env, Value items) {
+    if (items.type == VAL_DICT) {
+        int count = value_collection_length(items);
+        Value *keys = calloc((size_t)(count ? count : 1), sizeof(Value));
+        for (int i = 0; i < count; i++) {
+            const char *k = value_collection_key(items, i);
+            int kl = value_collection_key_length(items, i);
+            keys[i] = value_collection_key_is_bytes(items, i)
+                ? value_bytes(k, kl) : value_string(k, kl);
+        }
+        int result = SIG_NONE;
+        for (int i = 0; i < count; i++) {
+            cp_co_sigint_check();
+            Env *iter = eval_scope_new(env);
+            env_define(iter, n->name, n->name_len, value_copy(keys[i]));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { result = sig; break; }
+        }
+        for (int i = 0; i < count; i++) value_free(keys[i]);
+        free(keys);
+        value_free(items);
+        return result;
+    }
+    if (items.type == VAL_STRING) {
+        int len = items.slen;
+        for (int i = 0; i < len; i++) {
+            cp_co_sigint_check();
+            Env *iter = eval_scope_new(env);
+            env_define(iter, n->name, n->name_len,
+                       value_string(items.sval ? items.sval + i : "", 1));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { value_free(items); return sig; }
+        }
+        value_free(items);
+        return SIG_NONE;
+    }
+    if (items.type == VAL_BYTES) {
+        int len = items.slen;
+        for (int i = 0; i < len; i++) {
+            cp_co_sigint_check();
+            Env *iter = eval_scope_new(env);
+            unsigned char c = items.sval ? (unsigned char)items.sval[i] : 0;
+            env_define(iter, n->name, n->name_len, value_number(c));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { value_free(items); return sig; }
+        }
+        value_free(items);
+        return SIG_NONE;
+    }
+    if (items.type == VAL_ARRAY || items.type == VAL_TUPLE) {
+        int count = value_collection_length(items);
+        for (int i = 0; i < count; i++) {
+            cp_co_sigint_check();
+            Value *item = value_collection_at(items, i);
+            if (!item) break;
+            Env *iter = eval_scope_new(env);
+            env_define(iter, n->name, n->name_len, value_copy(*item));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { value_free(items); return sig; }
+        }
+        value_free(items);
+        return SIG_NONE;
+    }
+    if (items.type == VAL_SET) {
+        int count = value_collection_length(items);
+        Value *snap = calloc((size_t)(count ? count : 1), sizeof(Value));
+        for (int i = 0; i < count; i++) {
+            Value *item = value_collection_at(items, i);
+            snap[i] = item ? value_copy(*item) : value_nil();
+        }
+        int result = SIG_NONE;
+        for (int i = 0; i < count; i++) {
+            cp_co_sigint_check();
+            Env *iter = eval_scope_new(env);
+            env_define(iter, n->name, n->name_len, value_copy(snap[i]));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { result = sig; break; }
+        }
+        for (int i = 0; i < count; i++) value_free(snap[i]);
+        free(snap);
+        value_free(items);
+        return result;
+    }
+    if (items.type == VAL_RANGE) {
+        __int128 i = items.rstart, stop = items.rstop, step = items.rstep;
+        for (; step > 0 ? i < stop : i > stop; i += step) {
+            cp_co_sigint_check();
+            Env *iter = eval_scope_new(env);
+            env_define(iter, n->name, n->name_len, value_number((int64_t)i));
+            int sig = eval_block(n->then_branch, iter);
+            eval_scope_release(iter);
+            if (sig == SIG_BREAK) break;
+            if (sig == SIG_RETURN) { value_free(items); return sig; }
+        }
+        value_free(items);
+        return SIG_NONE;
+    }
+    const char *got = value_type_name(items);
+    value_free(items);
+    cp_report("Error line %d: for-in requires an array, dictionary, or string (or bytes, tuple, set, range), got %s\n",
+              n->line, got);
+    cp_abort();
+    return SIG_NONE;
+}
+
 static int eval_stmt(Node *n, Env *env) {
     use_node_source(n);
     switch (n->type) {
@@ -1882,7 +2593,6 @@ static int eval_stmt(Node *n, Env *env) {
         case NODE_COMPOUND_ASSIGN:
             return assign_compound(n, env);
         case NODE_FUNC: {
-            /* fn nama(...) { } -> daftarkan sebagai variabel */
             if (n->name) {
                 env_define(env, n->name, n->name_len, value_func(n, env));
             }
@@ -1908,120 +2618,13 @@ static int eval_stmt(Node *n, Env *env) {
                 int sig = eval_block(n->then_branch, env);
                 if (sig == SIG_BREAK) break;
                 if (sig == SIG_RETURN) return sig;
-                /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
             }
             return SIG_NONE;
         }
         case NODE_FOR: {
-            if (n->value) {
-                Value items = eval_expr(n->value, env);
-                if (items.type == VAL_DICT) {
-                    /* Variabel loop berisi key, urutan insertion-order,
-                     * seperti keys(d). Key disalin dulu (snapshot) supaya
-                     * menambah/mengubah entri di badan loop tidak
-                     * mengganggu iterasi yang sedang berjalan. */
-                    int count = value_collection_length(items);
-                    Value *keys = calloc((size_t)(count ? count : 1), sizeof(Value));
-                    for (int i = 0; i < count; i++)
-                        keys[i] = value_string(value_collection_key(items, i),
-                                               value_collection_key_length(items, i));
-                    int result = SIG_NONE;
-                    for (int i = 0; i < count; i++) {
-                        cp_co_sigint_check();
-                        Env *iter = eval_scope_new(env);
-                        env_define(iter, n->name, n->name_len, value_copy(keys[i]));
-                        int sig = eval_block(n->then_branch, iter);
-                        eval_scope_release(iter);
-                        if (sig == SIG_BREAK) break;
-                        if (sig == SIG_RETURN) { result = sig; break; }
-                        /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
-                    }
-                    for (int i = 0; i < count; i++) value_free(keys[i]);
-                    free(keys);
-                    value_free(items);
-                    return result;
-                }
-                if (items.type == VAL_STRING) {
-                    /* Satu byte per iterasi sebagai string 1 karakter,
-                     * konsisten dengan len/substr yang berbasis byte. */
-                    int len = items.slen;
-                    int result = SIG_NONE;
-                    for (int i = 0; i < len; i++) {
-                        cp_co_sigint_check();
-                        Env *iter = eval_scope_new(env);
-                        env_define(iter, n->name, n->name_len,
-                                   value_string(items.sval + i, 1));
-                        int sig = eval_block(n->then_branch, iter);
-                        eval_scope_release(iter);
-                        if (sig == SIG_BREAK) break;
-                        if (sig == SIG_RETURN) { result = sig; break; }
-                        /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
-                    }
-                    value_free(items);
-                    return result;
-                }
-                if (items.type != VAL_ARRAY) {
-                    const char *got = value_type_name(items);
-                    value_free(items);
-                    cp_report("Error line %d: for-in requires an array, dictionary, or string, got %s\n",
-                              n->line, got);
-                    cp_abort();
-                }
-                int count = value_collection_length(items);
-                for (int i = 0; i < count; i++) {
-                    cp_co_sigint_check();
-                    Value *item = value_collection_at(items, i);
-                    if (!item) break;
-                    Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
-                    env_define(iter, n->name, n->name_len, value_copy(*item));
-                    int sig = eval_block(n->then_branch, iter);
-                    eval_scope_release(iter);
-                    if (sig == SIG_BREAK) break;
-                    if (sig == SIG_RETURN) {
-                        value_free(items);
-                        return sig;
-                    }
-                    /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
-                }
-                value_free(items);
-                return SIG_NONE;
-            }
-            /* range(stop) | range(start, stop) | range(start, stop, step) */
-            int64_t v[3] = {0, 0, 1};
-            int k = n->arg_count;
-            for (int i = 0; i < k; i++) {
-                Value a = eval_expr(n->args[i], env);
-                if (a.type != VAL_NUMBER) {
-                    const char *got = value_type_name(a);
-                    value_free(a);
-                    cp_report("Error line %d: range() argument %d must be a number, got %s\n",
-                              n->line, i + 1, got);
-                    cp_abort();
-                }
-                v[i] = a.ival;
-            }
-            int64_t start = 0, stop, step = 1;
-            if (k == 1)      { stop = v[0]; }
-            else if (k == 2) { start = v[0]; stop = v[1]; }
-            else             { start = v[0]; stop = v[1]; step = v[2]; }
-            if (step == 0) {
-                cp_report("Error line %d: range() step cannot be 0\n", n->line);
-                cp_abort();
-            }
-            /* Kursor __int128 supaya i += step tidak overflow di tepi
-             * INT64_MIN/INT64_MAX; nilai di badan loop selalu dalam
-             * rentang int64 karena dibatasi start/stop. */
-            for (__int128 i = start; step > 0 ? i < stop : i > stop; i += step) {
-                cp_co_sigint_check();
-                Env *iter = eval_scope_new(env);   /* scope baru tiap iterasi (closure aman) */
-                env_define(iter, n->name, n->name_len, value_number((int64_t)i));
-                int sig = eval_block(n->then_branch, iter);
-                eval_scope_release(iter);
-                if (sig == SIG_BREAK) break;
-                if (sig == SIG_RETURN) return sig;
-                /* SIG_CONTINUE: lanjut ke iterasi berikutnya */
-            }
-            return SIG_NONE;
+            if (!n->value) return SIG_NONE;
+            Value items = eval_expr(n->value, env);
+            return eval_for_iterable(n, env, items);
         }
         case NODE_TRY:      return eval_try(n, env);
         case NODE_WITH:     return eval_with(n, env);
@@ -2071,7 +2674,7 @@ static void exec_top(Node *stmt, Env *env, int echo) {
  * lengkap; sumber semu seperti "<repl>" dibiarkan apa adanya. Modul punya
  * env sendiri, jadi nilai ini mengikuti file tempat kode ditulis. */
 static void bind_file_constant(Env *env) {
-    /* Fase 7: __name__ = "__main__" untuk skrip langsung/-e/REPL; modul
+    /* __name__ = "__main__" untuk skrip langsung/-e/REPL; modul
      * mengisi __name__ sendiri sebelum eval_program. */
     if (!env_get_local(env, "__name__", 8))
         env_define(env, "__name__", 8, value_string("__main__", 8));
@@ -2108,7 +2711,7 @@ void eval_reset(void) {
     env_thread_cleanup();
 }
 
-/* Fase 0: nilai return yang "terbang" dan kedalaman panggilan milik parent
+/* Fork-safety: nilai return yang "terbang" dan kedalaman panggilan milik parent
  * tidak boleh diwarisi child. */
 void eval_after_fork_child(void) {
     g_depth = 0;

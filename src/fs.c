@@ -21,8 +21,8 @@ static void need_count(int line, const char *name, int argc, int want) {
 
 static const char *need_string(int line, const char *name, Value value,
                                const char *what) {
-    if (value.type != VAL_STRING) {
-        cp_report("Error line %d: fs.%s() requires %s to be a string\n",
+    if (value.type != VAL_STRING && value.type != VAL_BYTES) {
+        cp_report("Error line %d: fs.%s() requires %s to be a string or bytes\n",
                   line, name, what);
         cp_abort();
     }
@@ -76,8 +76,8 @@ static Value read_result(int line, const char *name, const char *path,
                          CPIORequest *request) {
     CPIOResult result;
     execute_or_abort(line, name, path, request, &result);
-    Value value = value_string(result.data ? (const char *)result.data : "",
-                               (int)result.data_len);
+    Value value = value_bytes(result.data ? (const char *)result.data : "",
+                              (int)result.data_len);
     cp_io_result_clear(&result);
     return value;
 }

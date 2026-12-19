@@ -1260,7 +1260,7 @@ Value threading_call(int line, const char *fn, int fnlen, Value *args, int argc)
     cp_abort();
 }
 
-/* Fase 0: handle sinkronisasi tetap dapat dipakai di child, tetapi state
+/* Fork-safety: handle sinkronisasi tetap dapat dipakai di child, tetapi state
  * transiennya harus bersih: lock yang dipegang parent dianggap unlocked,
  * antrian park tidak boleh menunjuk coroutine yang pthread-nya tak ada. */
 void threading_after_fork_child(void) {

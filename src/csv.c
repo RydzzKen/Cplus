@@ -43,8 +43,8 @@ static void want_count(int line, const char *fn, int argc, int min, int max) {
 
 static const char *need_string(int line, const char *fn, const Value *v,
                                const char *what, int *len) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: csv.%s() requires %s to be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: csv.%s() requires %s to be a string or bytes\n",
                   line, fn, what);
         cp_abort();
     }
@@ -344,6 +344,7 @@ static void value_to_text(Buf *b, Value v, int line, const char *fn) {
     char tmp[64];
     switch (v.type) {
         case VAL_STRING:
+        case VAL_BYTES:
             buf_put(b, v.sval, (size_t)v.slen);
             break;
         case VAL_NUMBER: {

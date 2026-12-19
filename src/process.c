@@ -19,8 +19,8 @@ static void want_count(int line, const char *name, int argc, int want) {
 static void write_stream(int line, const char *name, FILE *stream,
                          Value *args, int argc) {
     want_count(line, name, argc, 1);
-    if (args[0].type != VAL_STRING) {
-        cp_report("Error line %d: process.%s() requires text to be a string\n",
+    if (args[0].type != VAL_STRING && args[0].type != VAL_BYTES) {
+        cp_report("Error line %d: process.%s() requires text to be a string or bytes\n",
                   line, name);
         cp_abort();
     }

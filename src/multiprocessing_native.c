@@ -132,6 +132,10 @@ static const char *mp_type_name(Value v) {
         case VAL_MODULE:   return "module";
         case VAL_ARRAY:    return "array";
         case VAL_DICT:     return "dictionary";
+        case VAL_BYTES:    return "bytes";
+        case VAL_TUPLE:    return "tuple";
+        case VAL_SET:      return "set";
+        case VAL_RANGE:    return "range";
         case VAL_BUILTIN:  return "builtin function";
     }
     return "value";
@@ -622,7 +626,7 @@ static void mp_process_init(void) {
     (void)pthread_once(&g_proc_once, mp_process_init_once);
 }
 
-/* Fase 3a: di child, tabel warisan berisi child milik parent. Tandai
+/* Di child, tabel warisan berisi child milik parent. Tandai
  * kepemilikan lewat pid global; entri lama tetap punya owner pid parent
  * sehingga tidak pernah di-join/reap oleh child. */
 static void mp_process_after_fork_child(void) {
@@ -883,7 +887,7 @@ static Value mp_active_children(int line, Value *args, int argc) {
     return out;
 }
 
-/* ---------------------------------------------------------- Queue (Fase 2) */
+/* ------------------------------------------------------------------ Queue */
 
 /* Frame: [u32 LE panjang][payload JSON UTF-8]. Panjang 0 sah (bukan EOF);
  * EOF hanya saat read() mengembalikan 0. Header Queue diletakkan di mmap
@@ -1543,7 +1547,7 @@ static Value mp_queue_close(int line, Value *args, int argc) {
     return value_bool(1);
 }
 
-/* ------------------------------------------------------- Pipe (Fase 3a) */
+/* ------------------------------------------------------------------- Pipe */
 
 /* Dua pipe satu arah: endpoint 0 menulis ke endpoint 1, endpoint 1 menulis
  * ke endpoint 0. Header mmap bersama menyediakan wlock/rlock per arah supaya
@@ -2457,7 +2461,7 @@ static Value mp_mbarrier_close(int line, Value *args, int argc) {
 }
 
 
-/* ---------------------------------------------- Fase 7: shared memory */
+/* ------------------------------------------------------------ shared memory */
 /* shared_memory + Value/Array: blok mmap MAP_SHARED (warisan fork) dengan
  * type code numerik ala binary: b B h H i I q Q f d. Hanya numerik; objek
  * Value/Array adalah modul native khusus yang di-hook oleh evaluator. */
@@ -2967,7 +2971,7 @@ Value mp_native_object_call(int line, Value obj, const char *fn, int fnlen,
 }
 
 
-/* ------------------------------------------------ Fase 7: Manager RPC */
+/* -------------------------------------------------------------- Manager RPC */
 /* Satu proses server per Manager (fork). Proxy di parent/anak mengirim
  * request JSON lewat pipe dengan lock semaphore proses-bersama di mmap.
  * Server memegang dict/list/namespace; nilainya JSON-marshallable. */
@@ -3596,7 +3600,7 @@ static void mp_manager_shutdown_impl(void) {
     g_manager_cap = 0;
 }
 
-/* ------------------------------------- Fase 7: spawn/forkserver worker */
+/* ------------------------------------------------- spawn/forkserver worker */
 
 static void mp_close_extra_fds(int keep) {
     DIR *d = opendir("/proc/self/fd");
@@ -3843,7 +3847,7 @@ static Value mp_cpu_count(int line, Value *args, int argc) {
     return value_number((int64_t)n);
 }
 
-/* Hook tes Fase 0: fork diam lalu jalankan closure target di child; parent
+/* Hook tes fork-safety: fork diam lalu jalankan closure target di child; parent
  * menunggu child dan mengembalikan true bila child keluar dengan kode 0. */
 static Value mp_fork_test(int line, Value *args, int argc) {
     if (argc != 1) {

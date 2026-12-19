@@ -24,8 +24,8 @@ static void need_argc(int line, const char *fn, int argc, int min, int max) {
 /* String C+ boleh berisi NUL, tetapi regexec berhenti di NUL. Tolak dengan
  * pesan jelas daripada mencocokkan sebagian teks secara diam-diam. */
 static void need_text(int line, const char *fn, const Value *v, const char *what) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: regex.%s() requires %s to be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: regex.%s() requires %s to be a string or bytes\n",
                   line, fn, what);
         cp_abort();
     }

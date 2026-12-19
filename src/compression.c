@@ -46,8 +46,8 @@ static void want_count(int line, const char *fn, int argc, int min, int max) {
 
 static const char *need_string(int line, const char *fn, const Value *v,
                                const char *what, int *len) {
-    if (v->type != VAL_STRING) {
-        cp_report("Error line %d: compression_native.%s() requires %s to be a string\n",
+    if (v->type != VAL_STRING && v->type != VAL_BYTES) {
+        cp_report("Error line %d: compression_native.%s() requires %s to be a string or bytes\n",
                   line, fn, what);
         cp_abort();
     }
@@ -146,7 +146,7 @@ static Value do_compress(int line, const char *fn, Value *args, int argc,
     }
 
     deflateEnd(&zs);
-    Value result = value_string((const char *)out, (int)produced);
+    Value result = value_bytes((const char *)out, (int)produced);
     free(out);
     return result;
 }
@@ -219,7 +219,7 @@ static Value do_decompress(int line, const char *fn, Value *args, int argc,
     }
 
     inflateEnd(&zs);
-    Value result = value_string((const char *)out, (int)produced);
+    Value result = value_bytes((const char *)out, (int)produced);
     free(out);
     return result;
 }

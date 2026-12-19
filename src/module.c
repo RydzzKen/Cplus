@@ -208,7 +208,7 @@ static int module_load_resolved(const char *path, int line) {
     g_mods[idx].env = env_new(NULL);
     g_mods[idx].loading = 1;
 
-    /* Fase 7: __name__ modul = nama file tanpa .cp; guard __main__ tidak jalan. */
+    /* __name__ modul = nama file tanpa .cp; guard __main__ tidak jalan. */
     const char *base = NULL;
     int blen = module_base_name(path, &base);
     env_define(g_mods[idx].env, "__name__", 8, value_string(base, blen));
@@ -287,12 +287,12 @@ void module_reset(void) {
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_script_dir);
 }
 
-/* Fase 7 (spawn): path absolut skrip utama; NULL bila tidak ada (-e/REPL). */
+/* Spawn: path absolut skrip utama; NULL bila tidak ada (-e/REPL). */
 const char *module_main_path(void) {
     return g_main_path[0] ? g_main_path : NULL;
 }
 
-/* Fase 0: fork bisa terjadi saat import sedang berjalan; flag loading
+/* Fork-safety: fork bisa terjadi saat import sedang berjalan; flag loading
  * warisan harus dibersihkan agar import di child tidak dianggap melingkar. */
 void module_after_fork_child(void) {
     for (int i = 0; i < g_mod_count; i++)

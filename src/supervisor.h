@@ -32,7 +32,7 @@
  * thread daemon lainnya. */
 Value supervisor_call(int line, const char *fn, int fnlen, Value *args, int argc);
 
-/* Fase 0 fork-safety (lihat plan §8.1). */
+/* Fork-safety: reset state supervisor di proses child. */
 void supervisor_after_fork_child(void);
 int  supervisor_count(void);          /* jumlah supervisor yang sedang aktif */
 void supervisor_fork_lock(void);
