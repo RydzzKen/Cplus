@@ -860,6 +860,23 @@ static int is_with_statement(Parser *p) {
     }
 }
 
+/* `from` adalah contextual keyword: `from "spec" use NAMA [as ALIAS]`.
+ * Hanya dikenali kalau diikuti string, sehingga variabel lama bernama `from`
+ * (from = ..., from.foo, from()) tetap sah. */
+static int is_from_statement(Parser *p) {
+    Token *t = peek(p);
+    if (t->type != TOK_IDENT || t->length != 4 ||
+        memcmp(t->start, "from", 4) != 0) return 0;
+    if (p->pos + 1 >= p->count) return 0;
+    return p->tokens[p->pos + 1].type == TOK_STRING;
+}
+
+static int is_contextual(Token *t, const char *word) {
+    int len = (int)strlen(word);
+    return t->type == TOK_IDENT && t->length == len &&
+           memcmp(t->start, word, (size_t)len) == 0;
+}
+
 /* operator assignment majemuk (+=, -=, ...) -> operator biner dasarnya */
 static int compound_base_op(TokenType t, TokenType *op) {
     switch (t) {
@@ -1015,6 +1032,45 @@ static Node *parse_statement(Parser *p) {
         Node *n = new_node(NODE_RETURN, t);
         if (!check(p, TOK_NEWLINE) && !check(p, TOK_RBRACE) && !check(p, TOK_EOF))
             n->value = parse_expr(p);
+        return n;
+    }
+
+    if (is_from_statement(p)) {
+        advance(p); /* contextual 'from' */
+        Token *s = advance(p); /* string */
+        Token *use = peek(p);
+        if (!is_contextual(use, "use")) {
+            cp_report("Parse error line %d: expected 'use' after from \"...\", found %s "
+                      "(e.g. from \"rich.panel\" use Panel)\n",
+                      use->line, token_desc(use));
+            cp_abort();
+        }
+        advance(p); /* contextual 'use' */
+        Token *sym = peek(p);
+        if (sym->type != TOK_IDENT) {
+            cp_report("Parse error line %d: 'use' requires a symbol name, found %s "
+                      "(e.g. from \"rich.panel\" use Panel)\n",
+                      sym->line, token_desc(sym));
+            cp_abort();
+        }
+        advance(p);
+        Node *n = new_node(NODE_IMPORT, t);
+        n->start = s->start + 1;
+        n->length = s->length - 2;
+        n->symbol = sym->start;
+        n->symbol_len = sym->length;
+        if (is_contextual(peek(p), "as")) {
+            advance(p); /* contextual 'as' */
+            Token *alias = peek(p);
+            if (alias->type != TOK_IDENT) {
+                cp_report("Parse error line %d: alias after 'as' requires a name, found %s\n",
+                          alias->line, token_desc(alias));
+                cp_abort();
+            }
+            advance(p);
+            n->alias = alias->start;
+            n->alias_len = alias->length;
+        }
         return n;
     }
 

@@ -107,51 +107,140 @@ static const char *NATIVE_NAMES[] = {
 #define NATIVE_COUNT ((int)(sizeof NATIVE_NAMES / sizeof NATIVE_NAMES[0]))
 static Env *g_native_envs[NATIVE_COUNT];
 
-/* return 1 kalau spec adalah modul bawaan dan sudah didaftarkan ke `into` */
-static int import_native(const char *spec, Env *into) {
+/* return env modul bawaan untuk spec, atau NULL kalau bukan modul bawaan */
+static Env *native_env_for(const char *spec) {
     for (int i = 0; i < NATIVE_COUNT; i++) {
         if (strcmp(spec, NATIVE_NAMES[i]) != 0) continue;
         if (!g_native_envs[i]) {
             g_native_envs[i] = env_new(NULL);
             g_native_envs[i]->native = NATIVE_NAMES[i];
         }
-        env_define(into, spec, (int)strlen(spec), value_module(g_native_envs[i]));
-        return 1;
+        return g_native_envs[i];
     }
-    return 0;
+    return NULL;
+}
+
+/* return 1 kalau spec adalah modul bawaan dan sudah didaftarkan ke `into` */
+static int import_native(const char *spec, Env *into) {
+    Env *native = native_env_for(spec);
+    if (!native) return 0;
+    env_define(into, spec, (int)strlen(spec), value_module(native));
+    return 1;
 }
 
 /* return: 1 ketemu (path absolut di out), 0 tidak ketemu, -1 path terlarang */
-static int resolve(const char *spec, char *out) {
-    char cand[2 * PATH_MAX + 64];
-    size_t sl = strlen(spec);
-    const char *ext = (sl > 3 && strcmp(spec + sl - 3, ".cp") == 0) ? "" : ".cp";
+static int has_cp_suffix(const char *s) {
+    size_t n = strlen(s);
+    return n > 3 && strcmp(s + n - 3, ".cp") == 0;
+}
 
-    /* tahap 2: path relatif ke file yang sedang jalan */
+/* Spec non-relatif tidak boleh absolut atau keluar folder. Segmen kosong,
+ * "." dan ".." ditolak supaya path tidak bisa dipakai untuk traversal. */
+static int valid_plain_spec(const char *spec) {
+    if (!spec[0] || spec[0] == '/') return 0;
+    const char *part = spec;
+    for (const char *p = spec;; p++) {
+        if (*p && *p != '/') continue;
+        size_t len = (size_t)(p - part);
+        if (len == 0 || (len == 1 && part[0] == '.') ||
+            (len == 2 && part[0] == '.' && part[1] == '.'))
+            return 0;
+        if (!*p) break;
+        part = p + 1;
+    }
+    return 1;
+}
+
+static int try_candidate(const char *root, const char *rel, char *out) {
+    char cand[2 * PATH_MAX + 64];
+    int n = snprintf(cand, sizeof cand, "%s/%s", root, rel);
+    if (n < 0 || n >= (int)sizeof cand) return 0;
+    return realpath(cand, out) != NULL;
+}
+
+/* Cari satu spec di satu root. Urutan:
+ *   1. path bertitik (rich.panel -> rich/panel.cp lalu rich/panel/__init__.cp)
+ *   2. file datar (rich.panel.cp) dan paket datar (rich.panel/__init__.cp)
+ *      untuk kompatibilitas modul satu-file lama.
+ */
+static int resolve_in_root(const char *root, const char *rel, char *out) {
+    char mapped[PATH_MAX];
+    int mapped_ok = 0;
+
+    if (!strchr(rel, '/') && strchr(rel, '.') && !has_cp_suffix(rel)) {
+        if (strlen(rel) >= sizeof mapped) return 0;
+        size_t j = 0;
+        int bad = 0;
+        for (size_t i = 0; rel[i]; i++) {
+            if (rel[i] == '.') {
+                if (i == 0 || rel[i + 1] == '.' || rel[i + 1] == '\0') {
+                    bad = 1;
+                    break;
+                }
+                mapped[j++] = '/';
+            } else {
+                mapped[j++] = rel[i];
+            }
+        }
+        if (!bad) {
+            mapped[j] = '\0';
+            mapped_ok = 1;
+            char cand[PATH_MAX + 16];
+            if (snprintf(cand, sizeof cand, "%s.cp", mapped) < (int)sizeof cand &&
+                try_candidate(root, cand, out))
+                return 1;
+            if (snprintf(cand, sizeof cand, "%s/__init__.cp", mapped) < (int)sizeof cand &&
+                try_candidate(root, cand, out))
+                return 1;
+        }
+    }
+
+    if (!has_cp_suffix(rel)) {
+        char cand[PATH_MAX + 16];
+        if (snprintf(cand, sizeof cand, "%s.cp", rel) < (int)sizeof cand &&
+            try_candidate(root, cand, out))
+            return 1;
+        if (snprintf(cand, sizeof cand, "%s/__init__.cp", rel) < (int)sizeof cand &&
+            try_candidate(root, cand, out))
+            return 1;
+    } else if (try_candidate(root, rel, out)) {
+        return 1;
+    }
+    (void)mapped_ok;
+    return 0;
+}
+
+static int resolve(const char *spec, char *out) {
+    if (!spec[0]) return -1;
+
+    /* path relatif ke file yang sedang jalan */
     if (strncmp(spec, "./", 2) == 0 || strncmp(spec, "../", 3) == 0) {
-        snprintf(cand, sizeof(cand), "%s/%s%s", g_cur_dir, spec, ext);
-        return realpath(cand, out) != NULL;
+        const char *rel = spec;
+        if (strncmp(rel, "./", 2) == 0) rel += 2;
+        return resolve_in_root(g_cur_dir, rel, out);
     }
 
     /* nama polos: tidak boleh absolut / naik folder */
-    if (spec[0] == '/' || strstr(spec, "..")) return -1;
+    if (!valid_plain_spec(spec)) return -1;
 
     /* tahap 1: library standar dulu (lihat daftar g_lib_dirs) */
     for (int i = 0; i < LIB_DIRS; i++) {
         if (!g_lib_dirs[i][0]) continue;
-        snprintf(cand, sizeof(cand), "%s/%s%s", g_lib_dirs[i], spec, ext);
-        if (realpath(cand, out)) return 1;
+        if (resolve_in_root(g_lib_dirs[i], spec, out)) return 1;
     }
 
     /* tahap 2: modul proyek (modules/ di folder script utama) */
-    snprintf(cand, sizeof(cand), "%s/modules/%s%s", g_script_dir, spec, ext);
-    if (realpath(cand, out)) return 1;
+    {
+        char root[PATH_MAX + 32];
+        if (snprintf(root, sizeof root, "%s/modules", g_script_dir) <
+                (int)sizeof root &&
+            resolve_in_root(root, spec, out))
+            return 1;
+    }
 
     /* tahap 3: modul yang dipasang untuk pengguna ini */
-    if (g_user_modules[0]) {
-        snprintf(cand, sizeof(cand), "%s/%s%s", g_user_modules, spec, ext);
-        if (realpath(cand, out)) return 1;
-    }
+    if (g_user_modules[0] && resolve_in_root(g_user_modules, spec, out))
+        return 1;
     return 0;
 }
 
@@ -173,12 +262,22 @@ static void module_checkpoint_resume(void *unused) {
     cp_co_checkpoint_resume();
 }
 
-/* nama modul = basename file tanpa folder & ekstensi ".cp" */
+/* nama modul = basename file tanpa folder & ekstensi ".cp".
+ * Untuk paket, entry `__init__.cp` memakai nama folder induknya. */
 static int module_base_name(const char *path, const char **base) {
     const char *slash = strrchr(path, '/');
     const char *b = slash ? slash + 1 : path;
     int blen = (int)strlen(b);
     if (blen > 3 && strcmp(b + blen - 3, ".cp") == 0) blen -= 3;
+    if (blen == 8 && memcmp(b, "__init__", 8) == 0 && slash) {
+        const char *end = slash;
+        const char *start = end;
+        while (start > path && start[-1] != '/') start--;
+        if (end > start) {
+            *base = start;
+            return (int)(end - start);
+        }
+    }
     *base = b;
     return blen;
 }
@@ -235,26 +334,67 @@ static int module_load_resolved(const char *path, int line) {
     return idx;
 }
 
+static int module_spec(Node *n, char *spec, size_t cap) {
+    int len = n->length < (int)cap - 1 ? n->length : (int)cap - 1;
+    memcpy(spec, n->start, (size_t)len);
+    spec[len] = '\0';
+    return len > 0;
+}
+
+/* Resolve spec ke path absolut; cetak error yang jelas bila gagal. */
+static int module_resolve_or_die(Node *n, const char *spec, char *path) {
+    int r = resolve(spec, path);
+    if (r < 0) {
+        cp_report("Error line %d: invalid import \"%s\" "
+                  "(absolute paths and '..' path segments are not allowed)\n",
+                  n->line, spec);
+        cp_abort();
+    }
+    if (r == 0) {
+        cp_report("Error line %d: module \"%s\" not found "
+                  "(searched lib/, modules/, and the user modules directory; "
+                  "packages use name/__init__.cp)\n", n->line, spec);
+        cp_abort();
+    }
+    return 1;
+}
+
+static Env *module_env_resolved(Node *n, const char *spec) {
+    Env *native = native_env_for(spec);
+    if (native) return native;
+    char path[PATH_MAX];
+    module_resolve_or_die(n, spec, path);
+    int idx = module_load_resolved(path, n->line);
+    return g_mods[idx].env;
+}
+
 void module_import(Node *n, Env *into) {
     cur_dir_ensure();
     char spec[PATH_MAX];
-    int len = n->length < (int)sizeof(spec) - 1 ? n->length : (int)sizeof(spec) - 1;
-    memcpy(spec, n->start, len);
-    spec[len] = '\0';
+    if (!module_spec(n, spec, sizeof spec)) {
+        cp_report("Error line %d: import requires a non-empty module name\n", n->line);
+        cp_abort();
+    }
+
+    if (n->symbol) {
+        /* from "spec" use SYMBOL [as ALIAS]: hanya simbol yang diikat. */
+        Env *mod = module_env_resolved(n, spec);
+        Value *v = env_get(mod, n->symbol, n->symbol_len);
+        if (!v) {
+            cp_report("Error line %d: module \"%s\" has no symbol \"%.*s\"\n",
+                      n->line, spec, n->symbol_len, n->symbol);
+            cp_abort();
+        }
+        const char *bind = n->alias ? n->alias : n->symbol;
+        int bind_len = n->alias ? n->alias_len : n->symbol_len;
+        env_define(into, bind, bind_len, value_copy(*v));
+        return;
+    }
 
     if (import_native(spec, into)) return;   /* modul bawaan didahulukan */
 
     char path[PATH_MAX];
-    int r = resolve(spec, path);
-    if (r < 0) {
-        cp_report("Error line %d: invalid import \"%s\" (absolute paths and '..' are not allowed)\n", n->line, spec);
-        cp_abort();
-    }
-    if (r == 0) {
-        cp_report("Error line %d: module \"%s\" not found (searched in lib/, modules/, and relative path)\n", n->line, spec);
-        cp_abort();
-    }
-
+    module_resolve_or_die(n, spec, path);
     int idx = module_load_resolved(path, n->line);
 
     const char *base = NULL;

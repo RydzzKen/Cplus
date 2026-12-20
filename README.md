@@ -563,7 +563,28 @@ import "./helper.cp"        # path relatif terhadap file yang meng-import
 print(geometri.luas_persegi(5))
 ```
 
-Dimuat sekali walau di-import berkali-kali. Path absolut, `..`, dan import melingkar ditolak.
+Untuk modul yang lebih besar, gunakan paket (folder) dengan entry `__init__.cp`:
+
+```
+modules/
+  textkit/
+    __init__.cp
+    case.cp
+    slug.cp
+```
+
+```cplus
+import "textkit"                 # modules/textkit/__init__.cp
+import "textkit.case"            # modules/textkit/case.cp (submodul, tanpa auto-load parent)
+
+from "textkit.case" use title_case   # ambil satu simbol saja
+from "textkit.slug" use slugify as s
+from "./helper.cp" use hitung         # path relatif juga didukung
+```
+
+`import "name"` tetap kompatibel dengan modul satu file (`name.cp`). Pencarian modul juga mencakup library standar, folder `modules/` di samping skrip utama, dan `~/.local/share/cplus/modules/`.
+
+Dimuat sekali walau di-import berkali-kali. Path absolut, segmen `..`, dan import melingkar ditolak. Jika simbol yang diminta `from ... use ...` tidak ada, C+ memberi error jelas seperti `module "textkit.case" has no symbol "title_case"`.
 
 ### Modul eksternal
 
@@ -581,8 +602,11 @@ cplus list --available
 cplus search kata
 ```
 
-Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang file entry `.cp` ke
-`~/.local/share/cplus/modules/`. Setelah terpasang, gunakan `import "nama_modul"` seperti modul lain.
+Installer mengambil alamat Git dan commit yang dipatok dari registry, lalu memasang modul ke
+`~/.local/share/cplus/modules/`. Modul satu file dipasang sebagai `<nama>.cp`; paket multi-file
+(opsional) dipasang sebagai folder `<nama>/` dengan entry `__init__.cp` dan file pendamping yang
+terdaftar di manifest/registry. Setelah terpasang, gunakan `import "nama_modul"` atau
+`from "nama_modul.submodul" use Simbol` seperti modul lain.
 Perintah ini menerima satu atau lebih nama; setiap modul dicoba dipasang dan perintah mengembalikan
 error jika ada yang gagal.
 
@@ -615,9 +639,11 @@ masih launcher buatan C+ (ditandai `# cplus-app-launcher: <nama>`). File dengan 
 buatan C+ tidak pernah ditimpa. Pastikan `~/.local/bin` ada di `PATH`; installer memberi peringatan
 bila belum. Di Termux launcher otomatis dipasang di `$PREFIX/bin`, yang sudah ada di `PATH`.
 Direktori launcher bisa ditimpa lewat `CPLUS_BIN_DIR`.
-Git harus tersedia di sistem. Untuk saat ini paket registry berupa satu file `.cp`; file pendamping dari
-repo paket tidak ikut disalin. Registry saat ini menyediakan `float_utils`, dengan fungsi pembulatan,
-clamp, interpolasi, dan perbandingan float dengan toleransi.
+Git harus tersedia di sistem. Paket registry bisa berupa satu file `.cp` (format lama, tetap didukung)
+atau paket multi-file dengan `__init__.cp` dan field `files` di registry. Paket multi-file hanya
+menyalin file yang terdaftar di `files` (path relatif aman, tanpa symlink/traversal). Registry saat ini
+menyediakan `float_utils`, dengan fungsi pembulatan, clamp, interpolasi, dan perbandingan float dengan
+toleransi.
 Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file sementara dibuat di
 `$HOME/.cache/cplus/tmp` agar tidak bergantung pada akses ke `/tmp`.
 
@@ -625,11 +651,12 @@ Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file 
 registry yang tercatat di manifest instalasi. Versi lama dan baru ditampilkan lalu C+ meminta konfirmasi;
 `-y`/`--yes` melewati konfirmasi. `cplus install` membuat manifest untuk pemasangan berikutnya.
 Jika file modul berubah sejak instalasi, update melewatinya dengan pesan
-`Skipped MODUL (local modifications detected; use --force to overwrite)`. Gunakan `--force` untuk
+`Skipped MODUL (local modifications detected; use --force to overwrite)`. Untuk paket multi-file,
+perubahan dideteksi dari checksum setiap file yang terdaftar di manifest. Gunakan `--force` untuk
 menimpa perubahan lokal. Instalasi lama tanpa metadata juga dilewati dengan instruksi memakai `--force`.
 
-`cplus uninstall MODUL...` menghapus modul terpasang: file modul dan entri manifest-nya
-dihapus (bila manifest gagal disimpan, file modul dikembalikan). Modul lama/lokal tanpa
+`cplus uninstall MODUL...` menghapus modul terpasang: file/direktori modul dan entri manifest-nya
+dihapus secara aman (bila manifest gagal disimpan, modul dikembalikan). Modul lama/lokal tanpa
 entri manifest filenya saja yang dihapus, sedangkan entri manifest yang filenya sudah tidak
 ada dibersihkan dari manifest. Seperti `cplus update`, perintah menampilkan daftar modul dan
 meminta konfirmasi di terminal; `-y`/`--yes` melewati konfirmasi (wajib bila bukan terminal).
@@ -648,10 +675,10 @@ file di disk, sama seperti `cplus list`.
 
 `cplus show MODUL...` menampilkan detail modul terpasang **tanpa jaringan**: versi,
 status (termasuk manifest basi atau file lokal yang tidak tercatat di manifest), lokasi
-file, tipe modul/app beserta launcher, entry, sumber Git, commit, checksum, status
+file/direktori paket, tipe modul/app beserta launcher, entry, sumber Git, commit, checksum, status
 perubahan lokal, serta metadata `Author`, `Author-email`, `License`, dan `Description`
 bila tersedia. Metadata registry disimpan ke manifest lokal saat `install`/`update`,
-jadi `cplus show` tetap cepat dan offline; manifest v1 lama tetap terbaca dan menampilkan
+jadi `cplus show` tetap cepat dan offline; manifest v1/v2 lama tetap terbaca dan menampilkan
 petunjuk menjalankan `cplus update MODUL` untuk mengisi metadata.
 
 ```sh

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.8.5] - 2026-12-20
 
 ### Added
 
@@ -9,6 +9,15 @@
   `Author`, `Author-email`, `License`, `Description`). `install`/`update` now store optional
   registry metadata (`description`, `author`, `author_email`, `license`) in a v2 module
   manifest; v1 manifests remain readable.
+- Multi-file C+ module packages: `import "name"` resolves `name.cp` or `name/__init__.cp`,
+  dotted submodules like `import "textkit.case"` resolve to `textkit/case.cp` or
+  `textkit/case/__init__.cp`, and direct submodule imports do not implicitly execute the parent
+  package `__init__.cp`.
+- Selective imports: `from "spec" use Symbol [as Alias]` binds only the requested symbol
+  (including relative file specs). `from`, `use`, and `as` are contextual keywords.
+- Module installer supports optional multi-file registry packages (`files` list), installs them
+  as `<name>/` directories, stores per-file checksums in manifest v3 (v1/v2 remain readable),
+  and handles safe atomic update/uninstall for package directories.
 - `argparse.set_help(p, fn)` customizes help output for both `argparse.usage(p)` and
   `-h`/`--help`; `fn(p)` returns the text to print, `nil` keeps the default template, and
   `set_help(p, nil)` resets it.

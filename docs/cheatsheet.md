@@ -458,8 +458,33 @@ print(math.sqrt(25))
 ```
 
 Satu file `.cp` adalah satu modul. Deklarasi `let` dan `fn` di tingkat atas dapat diakses melalui
-nama modul. Modul dimuat satu kali walaupun di-import berkali-kali. Import absolut, path yang berisi
-`..`, dan import melingkar ditolak.
+nama modul.
+
+Paket multi-file (opsional) memakai folder dengan entry `__init__.cp`:
+
+```text
+modules/
+  textkit/
+    __init__.cp
+    case.cp
+    slug.cp
+```
+
+```cplus
+import "textkit"                 # modules/textkit/__init__.cp
+import "textkit.case"            # modules/textkit/case.cp (submodul)
+
+from "textkit.case" use title_case
+from "textkit.slug" use slugify as s
+from "./helper.cp" use hitung
+```
+
+`from "spec" use Nama [as Alias]` hanya mengikat simbol yang diminta. Jika simbol tidak ada, error-nya
+jelas, mis. `module "textkit.case" has no symbol "title_case"`. `from`, `use`, dan `as` adalah keyword
+kontekstual (nama variabel biasa tetap bisa dipakai).
+
+Modul dimuat satu kali walaupun di-import berkali-kali. Import submodul tidak otomatis mengeksekusi
+`__init__.cp` parent. Import absolut, segmen path `..`, dan import melingkar ditolak.
 
 Library standar dicari di `$CPLUS_HOME/lib`, `lib/` di samping binary, lalu
 `<PREFIX>/share/cplus/lib`. Modul proyek dicari di folder `modules/` di samping skrip utama; modul
@@ -473,7 +498,7 @@ cplus install modul1 modul2 modul3
 ```
 
 Satu perintah dapat menerima beberapa nama modul. Setelah dipasang, pakai seperti modul lain:
-`import "float_utils"`.
+`import "float_utils"` atau `from "pkg.sub" use Nama`.
 
 Paket dengan `"app": true` di registry juga mendapat launcher di `~/.local/bin/<nama>`:
 
