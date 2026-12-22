@@ -20,7 +20,8 @@ typedef enum {
     VAL_TUPLE,
     VAL_SET,
     VAL_RANGE,
-    VAL_BUILTIN
+    VAL_BUILTIN,
+    VAL_VM_FUNC
 } ValueType;
 
 /* Id fungsi bawaan global yang bisa dipakai sebagai nilai (mis. `let f = len`).
@@ -69,6 +70,7 @@ typedef struct {
     char *sval;          /* string/bytes (owned; NUL-terminated, may contain NUL) */
     int   slen;          /* panjang string/bytes dalam byte */
     struct Node *fn;     /* VAL_FUNC: node fungsi (AST) */
+    void *vmfn;          /* VAL_VM_FUNC: closure bytecode (dimiliki VM) */
     struct Env  *env;    /* VAL_FUNC: closure, VAL_MODULE: isi modul */
     struct Collection *collection;
     int64_t rstart;      /* VAL_RANGE: start (inklusif) */

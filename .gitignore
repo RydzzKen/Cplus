@@ -4,6 +4,8 @@
 /cplus-ubsan
 /cplus-tsan
 /cplus-coroutine-test
+/cplus-vm-bridge-test
+/cplus-asan-vm-bridge-test
 /cplus-asan-coroutine-test
 /cplus-ubsan-coroutine-test
 /cplus-tsan-coroutine-test

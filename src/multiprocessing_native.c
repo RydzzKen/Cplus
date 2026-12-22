@@ -128,6 +128,7 @@ static const char *mp_type_name(Value v) {
         case VAL_STRING:   return "string";
         case VAL_BOOL:     return "boolean";
         case VAL_FUNC:     return "function";
+        case VAL_VM_FUNC:  return "function";
         case VAL_TASK:     return "task";
         case VAL_MODULE:   return "module";
         case VAL_ARRAY:    return "array";

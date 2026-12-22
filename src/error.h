@@ -14,6 +14,7 @@ void cp_error_source_set(const char *path, const char *text);
 /* Posisi (baris+kolom) node/token yang sedang diproses; dipakai renderer
  * untuk menaruh caret di bawah titik error. Direset oleh cp_error_source_set. */
 void cp_error_pos_set(int line, int col);
+void cp_error_pos_get(int *line, int *col);
 void cp_error_source_get(CPErrorSource *source);
 void cp_error_source_restore(const CPErrorSource *source);
 

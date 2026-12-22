@@ -18,7 +18,7 @@ struct Collection {
 static Value base(ValueType t) {
     Value x;
     x.type = t; x.ival = 0; x.fval = 0; x.sval = NULL; x.slen = 0;
-    x.fn = NULL; x.env = NULL; x.collection = NULL;
+    x.fn = NULL; x.vmfn = NULL; x.env = NULL; x.collection = NULL;
     x.rstart = 0; x.rstop = 0; x.rstep = 1;
     return x;
 }
@@ -264,6 +264,7 @@ int value_equals(Value a, Value b) {
             return a.sval && b.sval &&
                    memcmp(a.sval, b.sval, (size_t)a.slen) == 0;
         case VAL_FUNC:   return a.fn == b.fn && a.env == b.env;
+        case VAL_VM_FUNC: return a.vmfn == b.vmfn;
         case VAL_BUILTIN: return a.ival == b.ival;
         case VAL_TASK:   return a.ival == b.ival;
         case VAL_MODULE: return a.env == b.env;
@@ -345,6 +346,9 @@ int value_range_length(Value v, int64_t *out) {
 
 /* String diduplikasi; array/dictionary berbagi storage dengan reference count.
  * Function dan module memegang referensi ke Env-nya (lihat env_capture). */
+void cp_vm_closure_retain(void *vmfn);
+void cp_vm_closure_release(void *vmfn);
+
 Value value_copy(Value v) {
     if (v.type == VAL_STRING)
         return value_string(v.sval ? v.sval : "", v.slen);
@@ -357,6 +361,8 @@ Value value_copy(Value v) {
     }
     if ((v.type == VAL_FUNC || v.type == VAL_MODULE) && v.env)
         env_capture(v.env);
+    if (v.type == VAL_VM_FUNC && v.vmfn)
+        cp_vm_closure_retain(v.vmfn);
     return v;
 }
 
@@ -409,6 +415,8 @@ void value_free(Value v) {
     if ((v.type == VAL_STRING || v.type == VAL_BYTES) && v.sval) free(v.sval);
     if ((v.type == VAL_FUNC || v.type == VAL_MODULE) && v.env)
         env_uncapture(v.env);
+    if (v.type == VAL_VM_FUNC && v.vmfn)
+        cp_vm_closure_release(v.vmfn);
     if ((v.type == VAL_ARRAY || v.type == VAL_DICT ||
          v.type == VAL_TUPLE || v.type == VAL_SET) && v.collection &&
         --v.collection->refs == 0) {
@@ -446,6 +454,7 @@ void value_print(Value v) {
         case VAL_STRING:
         case VAL_BYTES:  if (v.sval) fwrite(v.sval, 1, (size_t)v.slen, stdout); break;
         case VAL_FUNC:   printf("<fn>"); break;
+        case VAL_VM_FUNC: printf("<fn>"); break;
         case VAL_BUILTIN: printf("<fn>"); break;
         case VAL_TASK:   printf("<task>"); break;
         case VAL_MODULE: {

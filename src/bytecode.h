@@ -1,0 +1,146 @@
+#ifndef CPLUS_BYTECODE_H
+#define CPLUS_BYTECODE_H
+
+#include "env.h"
+#include <stdio.h>
+
+/* Opcode v0 untuk spike Fase 0. Nama dan susunan operand sengaja kecil;
+ * opcode khusus/optimasi menyusul setelah paritas semantik tercapai. */
+typedef enum {
+    OP_NIL,
+    OP_TRUE,
+    OP_FALSE,
+    OP_CONST,          /* a = index constant pool */
+    OP_POP,
+    OP_DUP,
+    OP_GET_LOCAL,      /* a = slot lokal */
+    OP_SET_LOCAL,      /* a = slot lokal; pop nilai */
+    OP_GET_UPVALUE,    /* a = index upvalue */
+    OP_SET_UPVALUE,    /* a = index upvalue; pop nilai */
+    OP_UPVALUE_READY,  /* a = index upvalue; push bool sudah dideklarasikan */
+    OP_GET_GLOBAL,     /* a = index konstanta nama */
+    OP_GET_COMPOUND_GLOBAL, /* a = nama; seperti GET_GLOBAL tapi pesan assign majemuk */
+    OP_SET_GLOBAL,     /* a = index konstanta nama; pop nilai */
+    OP_DEFINE_GLOBAL,  /* a = index konstanta nama; pop nilai */
+    OP_MAKE_CLOSURE,   /* a = index proto di Program */
+    OP_CLOSE,          /* a = slot lokal; tutup upvalue terbuka untuk slot itu */
+    OP_CLEAR,          /* a = slot lokal; bebaskan nilainya, isi nil */
+    OP_GET_BUILTIN,    /* a = CP_BI_* id */
+    OP_ADD,
+    OP_SUB,
+    OP_MUL,
+    OP_DIV,
+    OP_MOD,
+    OP_NEG,
+    OP_NOT,
+    OP_EQ,
+    OP_NEQ,
+    OP_LT,
+    OP_LE,
+    OP_GT,
+    OP_GE,
+    OP_IN,
+    OP_JUMP,           /* a = target ip absolut */
+    OP_JUMP_IF_FALSE,  /* a = target ip absolut; pop kondisi */
+    OP_JUMP_IF_TRUE,   /* a = target ip absolut; pop kondisi */
+    OP_CALL,           /* a = jumlah argumen; callee di bawah argumen */
+    OP_CALL_KW,        /* a = argc, b = indeks CallSpec (argumen keyword) */
+    OP_CALL_METHOD,    /* a = argc, b = indeks konstanta nama member,
+                          c = indeks CallSpec atau -1 */
+    OP_ARRAY,          /* a = jumlah elemen */
+    OP_TUPLE,          /* a = jumlah elemen */
+    OP_DICT,           /* a = jumlah pasangan key/value */
+    OP_DICT_KEY,       /* key di puncak stack; validasi string/bytes */
+    OP_INTERP,         /* a = jumlah bagian interpolasi */
+    OP_GET_INDEX,      /* pop key, obj -> push nilai */
+    OP_SET_INDEX,      /* pop rhs, key, obj */
+    OP_COMPOUND_INDEX, /* a = op biner (TokenType); pop rhs, key, obj */
+    OP_COMPOUND_GET,   /* peek obj,key; baca nilai lama sebelum RHS dievaluasi */
+    OP_COMPOUND_SET,   /* pop rhs, key, obj; tulis hasil compound */
+    OP_GET_MEMBER,     /* a = konstanta nama; pop obj -> push nilai */
+    OP_SET_MEMBER,     /* a = konstanta nama; pop rhs, obj */
+    OP_PROVIDED,       /* a = slot parameter; push bool apakah argumen diberikan */
+    OP_RETURN,
+    OP_ITER_INIT,      /* a = slot iterable, b = slot index, c = slot count */
+    OP_ITER_NEXT,      /* a = slot iterable, b = slot index, c = slot var, d = slot count; push bool */
+    OP_RUNTIME_ERROR,  /* a = jenis error (0 return, 1 break/continue), b = baris pesan */
+    OP_OP_COUNT
+} VmOp;
+
+typedef struct {
+    uint8_t op;
+    int32_t a;
+    int32_t b;
+    int32_t c;
+    int32_t d;
+    int line;
+    int col;
+} Instr;
+
+typedef struct {
+    uint8_t is_local;  /* 1: tangkap slot parent; 0: teruskan upvalue parent */
+    int32_t index;
+} UpvalueDesc;
+
+typedef struct {
+    int arg_count;
+    int *name_consts;  /* indeks konstanta string nama keyword, -1 = posisional */
+} CallSpec;
+
+typedef struct Proto {
+    Instr *code;
+    int code_len;
+    int code_cap;
+
+    Value *consts;
+    int const_count;
+    int const_cap;
+
+    int arity;
+    int max_slots;
+    int is_script;
+
+    UpvalueDesc *upvalues;
+    int upvalue_count;
+    int upvalue_cap;
+
+    char *name;
+    int name_len;
+
+    /* Metadata parameter untuk binding keyword/default di VM. */
+    char **param_names;
+    int *param_name_lens;
+    int param_count;
+    int required_params;
+
+    /* Spesifikasi argumen keyword per call site. */
+    CallSpec *call_specs;
+    int call_spec_count;
+    int call_spec_cap;
+} Proto;
+
+typedef struct Program {
+    Proto **protos;
+    int count;
+    int cap;
+    void *vm_alloc;   /* kepala daftar closure hidup milik Program */
+} Program;
+
+/* Kerangka format .cpc (serialisasi lengkap dikerjakan di Fase 4). */
+#define CPC_MAGIC "CPC"
+#define CPC_FORMAT_VERSION 1u
+
+Program *program_new(void);
+void program_free(Program *program);
+void vm_program_cleanup(Program *program);
+Proto *program_add_proto(Program *program, int *out_index, const char *name);
+int proto_add_const(Proto *proto, Value value);
+int proto_emit(Proto *proto, VmOp op, int32_t a, int32_t b, int32_t c,
+               int32_t d, int line, int col);
+int proto_add_call_spec(Proto *proto, int arg_count);
+void proto_set_call_arg_name(Proto *proto, int spec_index, int arg_index,
+                             int const_index);
+const char *vm_op_name(VmOp op);
+void program_disassemble(const Program *program, FILE *out);
+
+#endif

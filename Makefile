@@ -5,7 +5,7 @@ VERSION ?= $(shell cat VERSION 2>/dev/null || echo 0.0.0)
 # terpisah antar coroutine/thread (lihat src/context.h).
 CFLAGS  = -Wall -Wextra -std=c11 -g -pthread -DCPLUS_PREFIX=\"$(PREFIX)\" \
           -DCPLUS_VERSION=\"$(VERSION)\"
-SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/uuid.c src/binary.c src/csv.c src/compression.c src/secret.c src/inquirer_native.c src/sqlite.c src/threading.c src/supervisor.c src/regexp.c src/process.c src/multiprocessing_native.c src/argparse.c src/error.c src/main.c src/sha256.c src/sysutil.c src/download.c src/version.c src/upgrade.c
+SRC     = src/token.c src/lexer.c src/parser.c src/env.c src/eval.c src/bytecode.c src/compiler.c src/vm.c src/coroutine.c src/worker_pool.c src/async_io.c src/module.c src/package.c src/http.c src/datetime.c src/json.c src/dotenv.c src/shell.c src/net.c src/fs.c src/crypto.c src/uuid.c src/binary.c src/csv.c src/compression.c src/secret.c src/inquirer_native.c src/sqlite.c src/threading.c src/supervisor.c src/regexp.c src/process.c src/multiprocessing_native.c src/argparse.c src/error.c src/main.c src/sha256.c src/sysutil.c src/download.c src/version.c src/upgrade.c
 CORE_SRC = $(filter-out src/main.c,$(SRC))
 TARGET  = cplus
 UPGRADE_UNIT = cplus-upgrade-unit
@@ -99,6 +99,34 @@ test: $(TARGET) cplus-coroutine-test $(UPGRADE_UNIT)
 	./$(UPGRADE_UNIT)
 	CPLUS_CO_TEST=./cplus-coroutine-test sh tests/run.sh ./$(TARGET)
 
+# Benchmark AST baseline (Fase 0). `native` memakai modul json dan belum
+# didukung spike VM; pakai `make bench-vm` untuk subset VM.
+bench: $(TARGET)
+	python3 tests/bench/run.py ./$(TARGET) --runs 5 --warmup 1
+
+bench-vm: $(TARGET)
+	python3 tests/bench/run.py ./$(TARGET) --vm --runs 5 --warmup 1 \
+		--skip native
+
+# Uji diferensial bahasa inti AST vs --vm (Fase 1).
+vm-phase1: $(TARGET) cplus-vm-bridge-test
+	python3 tests/vm_diff.py
+vm-phase0: vm-phase1
+
+# Seperti vm-phase1 dengan ASan/UBSan/LSan. Leak AST pra-Fase 1 dimatikan
+# khusus proses AST lewat VM_DIFF_AST_NO_LEAK; proses VM tetap diperiksa LSan.
+vm-phase1-asan: cplus-asan cplus-asan-vm-bridge-test
+	VM_DIFF_AST_NO_LEAK=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+	LSAN_OPTIONS=print_suppressions=0:suppressions=tests/lsan.supp \
+	CPLUS_VM_BRIDGE=./cplus-asan-vm-bridge-test \
+		python3 tests/vm_diff.py ./cplus-asan
+
+cplus-vm-bridge-test: tests/vm_bridge_harness.c $(CORE_SRC) .prefix
+	$(CC) $(CFLAGS) -Isrc tests/vm_bridge_harness.c $(CORE_SRC) -o $@ $(LDLIBS)
+
+cplus-asan-vm-bridge-test: tests/vm_bridge_harness.c $(CORE_SRC) .prefix
+	$(CC) $(CFLAGS) -Isrc $(SAN_ASAN) tests/vm_bridge_harness.c $(CORE_SRC) -o $@ $(LDLIBS)
+
 $(UPGRADE_UNIT): tests/upgrade_unit.c src/sha256.c src/version.c
 	$(CC) $(CFLAGS) -Isrc tests/upgrade_unit.c src/sha256.c src/version.c -o $@
 
@@ -169,7 +197,8 @@ tsan: cplus-tsan-coroutine-test
 clean:
 	rm -f $(TARGET) cplus-asan cplus-ubsan cplus-tsan cplus-coroutine-test \
 		cplus-asan-coroutine-test cplus-ubsan-coroutine-test cplus-tsan-coroutine-test \
+		cplus-vm-bridge-test cplus-asan-vm-bridge-test \
 		$(UPGRADE_UNIT) cplus-asan-upgrade-unit .prefix
 
 FORCE:
-.PHONY: all install uninstall test asan leaks ubsan tsan clean FORCE
+.PHONY: all install uninstall test bench bench-vm vm-phase0 vm-phase1 vm-phase1-asan asan leaks ubsan tsan clean FORCE

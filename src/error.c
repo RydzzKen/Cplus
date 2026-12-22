@@ -71,6 +71,11 @@ void cp_error_pos_set(int line, int col) {
     g_err_col = col;
 }
 
+void cp_error_pos_get(int *line, int *col) {
+    if (line) *line = g_err_line;
+    if (col) *col = g_err_col;
+}
+
 void cp_error_source_get(CPErrorSource *source) {
     snprintf(source->path, sizeof source->path, "%s", g_source_path);
     source->text = g_source_text;

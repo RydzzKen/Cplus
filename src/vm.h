@@ -1,0 +1,18 @@
+#ifndef CPLUS_VM_H
+#define CPLUS_VM_H
+
+#include "bytecode.h"
+#include "env.h"
+
+/* Jalankan program bytecode (Fase 1). Env `globals` dipakai untuk
+ * binding top-level; kepemilikan Env tetap milik pemanggil.
+ * Mengembalikan nilai hasil eksekusi script (biasanya nil). */
+Value vm_run_program(Program *program, Env *globals);
+
+/* Panggil closure bytecode secara sinkron. Argumen `args` dipinjam
+ * (pemanggil tetap memilikinya); nama keyword `names[i]` NULL untuk
+ * argumen posisional. Mengembalikan Value milik pemanggil. */
+Value vm_call_function(Value fn_value, Value *args, const char *const *names,
+                       const int *lens, int nargs, int line, int col);
+
+#endif

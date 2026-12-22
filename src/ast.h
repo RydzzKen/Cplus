@@ -37,7 +37,8 @@ typedef enum {
     NODE_BREAK,
     NODE_CONTINUE,
     NODE_BLOCK,
-    NODE_PROGRAM
+    NODE_PROGRAM,
+    NODE_PREVAL          /* internal: argumen sudah dievaluasi (jembatan VM/AST) */
 } NodeType;
 
 typedef struct Node Node;
@@ -51,6 +52,7 @@ struct Node {
     int line;
     int col;            /* kolom token pembentuk node (1-based); buat caret error */
     NodeSource *source;
+    void *preval;        /* NODE_PREVAL: pointer ke Value yang sudah dievaluasi */
 
     /* literals */
     int64_t ival;

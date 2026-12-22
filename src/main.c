@@ -11,6 +11,8 @@
 #include "coroutine.h"
 #include "async_io.h"
 #include "multiprocessing_native.h"
+#include "compiler.h"
+#include "vm.h"
 #include <errno.h>
 
 #ifndef CPLUS_VERSION
@@ -201,6 +203,7 @@ static void usage(FILE *out) {
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "  cplus --check FILE         check syntax without running the script\n"
         "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
+        "  cplus --vm FILE [ARGS...]  experimental bytecode VM backend\n"
         "\n"
         "Options:\n"
         "  -y, --yes         skip confirmation (update/uninstall)\n"
@@ -376,6 +379,7 @@ int main(int argc, char **argv) {
     const char *code = NULL;
     const char *check_path = NULL;
     int check_from_stdin = 0;
+    int use_vm = 0;
     int i = 1;
 
     while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
@@ -394,6 +398,10 @@ int main(int argc, char **argv) {
             code = argv[i + 1];
             i += 2;
             break;
+        } else if (!strcmp(a, "--vm")) {
+            use_vm = 1;
+            i++;
+            continue;
         } else if (!strcmp(a, "--check") || !strcmp(a, "--check-stdin")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "cplus: option '%s' requires a file name\n", a);
@@ -430,12 +438,20 @@ int main(int argc, char **argv) {
         eval_set_args(argc - i, argv + i);
         Env *env = env_new(NULL);
         Node *prog = parse(code);
-        eval_program(prog, env);
+        Program *bc = NULL;
+        if (use_vm) {
+            bc = compile_program(prog);
+            Value r = vm_run_program(bc, env);
+            value_free(r);
+        } else {
+            eval_program(prog, env);
+        }
         cp_co_shutdown();
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
         env_force_free(env);
+        if (bc) program_free(bc);
         env_thread_cleanup();
         return 0;
     }
@@ -448,12 +464,20 @@ int main(int argc, char **argv) {
         cp_error_source_set(path, src);
         Env *env = env_new(NULL);
         Node *prog = parse(src);
-        eval_program(prog, env);
+        Program *bc = NULL;
+        if (use_vm) {
+            bc = compile_program(prog);
+            Value r = vm_run_program(bc, env);
+            value_free(r);
+        } else {
+            eval_program(prog, env);
+        }
         cp_co_shutdown();
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
         env_force_free(env);
+        if (bc) program_free(bc);
         env_thread_cleanup();
         free(src);
         return 0;
