@@ -38,12 +38,18 @@ const char *cp_builtin_name(int id);
 Value cp_builtin_core(int id, Value *args, int argc, int line);
 Value cp_set_method_core(Value set, const char *name, int len,
                          Value *args, int argc, int line, int has_kwargs);
+void cp_set_method_validate(const char *name, int len, int argc,
+                            int line, int has_kwargs);
 
 /* ---------- jembatan fungsi AST/VM ---------- */
 Value cp_call_ast_values(Value fn, Value *args, const char *const *names,
                          const int *lens, int nargs, int line, int col);
+void cp_ast_validate_call(Value fn, const char *const *names,
+                          const int *lens, int nargs, int line, int col);
 int eval_depth_enter(int line);
 void eval_depth_leave(void);
+int eval_depth_get(void);
+void eval_depth_set(int depth);
 void eval_bind_file_constant(Env *env);
 
 /* Fork-safety: reset TLS evaluator di proses child. */

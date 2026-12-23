@@ -43,6 +43,8 @@ static const char *const g_op_names[OP_OP_COUNT] = {
     [OP_CALL] = "CALL",
     [OP_CALL_KW] = "CALL_KW",
     [OP_CALL_METHOD] = "CALL_METHOD",
+    [OP_CALL_PREP] = "CALL_PREP",
+    [OP_MEMBER_PREP] = "MEMBER_PREP",
     [OP_ARRAY] = "ARRAY",
     [OP_TUPLE] = "TUPLE",
     [OP_DICT] = "DICT",
@@ -60,6 +62,17 @@ static const char *const g_op_names[OP_OP_COUNT] = {
     [OP_ITER_INIT] = "ITER_INIT",
     [OP_ITER_NEXT] = "ITER_NEXT",
     [OP_RUNTIME_ERROR] = "RUNTIME_ERROR",
+    [OP_TRY_BEGIN] = "TRY_BEGIN",
+    [OP_TRY_FINISH] = "TRY_FINISH",
+    [OP_FINALLY_END] = "FINALLY_END",
+    [OP_WITH_PREPARE] = "WITH_PREPARE",
+    [OP_WITH_PUSH] = "WITH_PUSH",
+    [OP_WITH_NORMAL] = "WITH_NORMAL",
+    [OP_WITH_EXIT_ARG] = "WITH_EXIT_ARG",
+    [OP_WITH_EXIT_END] = "WITH_EXIT_END",
+    [OP_UNWIND_JUMP] = "UNWIND_JUMP",
+    [OP_BREAK_OUTSIDE] = "BREAK_OUTSIDE",
+    [OP_FINALLY_VIOLATION] = "FINALLY_VIOLATION",
 };
 
 const char *vm_op_name(VmOp op) {

@@ -14,8 +14,15 @@ typedef struct {
     int active;
 } Local;
 
+typedef struct FinallyCtx {
+    int line;
+    struct FinallyCtx *parent;
+} FinallyCtx;
+
 typedef struct LoopCtx {
     int local_mark;
+    int handler_depth;
+    int finally_depth;
     int *break_patches;
     int break_count;
     int break_cap;
@@ -36,6 +43,9 @@ typedef struct FnCompiler {
     int local_cap;
     int next_slot;
     LoopCtx *loop;
+    int handler_depth;
+    int finally_depth;
+    FinallyCtx *finally_ctx;
     /* Baris statement level-teratas yang sedang dikompilasi (script/body
      * fungsi); dipakai pesan error runtime break/continue/return. */
     int top_stmt_line;
@@ -463,11 +473,15 @@ static void compile_call(FnCompiler *fc, Node *n) {
 
     if (callee->type == NODE_MEMBER) {
         Node *m = callee;
-        compile_expr(fc, m->left);
-        for (int i = 0; i < n->arg_count; i++)
-            compile_expr(fc, n->args[i]);
         int spec = has_kw ? emit_call_spec(fc, n) : -1;
         int name_const = add_name_const(fc, m->name, m->name_len);
+        compile_expr(fc, m->left);
+        /* Validasi/ resolusi member sebelum argumen dievaluasi agar urutan
+         * efek samping dan error sama dengan AST. */
+        emit_at(fc, OP_MEMBER_PREP, n->arg_count, name_const, spec, 0,
+                n->line, m->col);
+        for (int i = 0; i < n->arg_count; i++)
+            compile_expr(fc, n->args[i]);
         emit_at(fc, OP_CALL_METHOD, n->arg_count, name_const, spec, 0,
                 n->line, m->col);
         return;
@@ -480,10 +494,12 @@ static void compile_call(FnCompiler *fc, Node *n) {
     } else {
         compile_expr(fc, callee);
     }
+    int spec = has_kw ? emit_call_spec(fc, n) : -1;
+    emit_at(fc, OP_CALL_PREP, n->arg_count, spec, ident_const, 0,
+            n->line, callee->col);
     for (int i = 0; i < n->arg_count; i++)
         compile_expr(fc, n->args[i]);
     if (has_kw) {
-        int spec = emit_call_spec(fc, n);
         emit_at(fc, OP_CALL_KW, n->arg_count, spec, ident_const, 0,
                 n->line, callee->col);
     } else {
@@ -637,6 +653,8 @@ static void compile_while(FnCompiler *fc, Node *n) {
     memset(&loop, 0, sizeof loop);
     loop.parent = fc->loop;
     loop.local_mark = fc->local_count;
+    loop.handler_depth = fc->handler_depth;
+    loop.finally_depth = fc->finally_depth;
     fc->loop = &loop;
 
     int loop_start = fc->proto->code_len;
@@ -673,6 +691,8 @@ static void compile_for(FnCompiler *fc, Node *n) {
     memset(&loop, 0, sizeof loop);
     loop.parent = fc->loop;
     loop.local_mark = outer_mark;
+    loop.handler_depth = fc->handler_depth;
+    loop.finally_depth = fc->finally_depth;
     fc->loop = &loop;
 
     begin_scope(fc);
@@ -703,6 +723,104 @@ static void compile_for(FnCompiler *fc, Node *n) {
     fc->loop = loop.parent;
     free(loop.break_patches);
     free(loop.continue_patches);
+}
+
+static void compile_try(FnCompiler *fc, Node *n) {
+    int base_depth = fc->handler_depth;
+    int slot_mark = fc->next_slot;
+    int try_ip = emit(fc, OP_TRY_BEGIN, -1, -1, -1, slot_mark, n);
+
+    fc->handler_depth = base_depth + 1;
+    if (n->then_branch) compile_block(fc, n->then_branch);
+    emit(fc, OP_TRY_FINISH, 0, 0, 0, 0, n);
+
+    int catch_ip = -1;
+    int has_finally = n->finally_branch != NULL;
+    if (n->else_branch) {
+        catch_ip = fc->proto->code_len;
+        int mark = fc->local_count;
+        begin_scope(fc);
+        int catch_slot = declare_local(fc, n->name, n->name_len, n);
+        /* Pesan error sudah didorong VM ke operand stack saat lompat ke catch. */
+        emit(fc, OP_SET_LOCAL, catch_slot, 0, 0, 0, n);
+        fc->handler_depth = has_finally ? base_depth + 1 : base_depth;
+        compile_block(fc, n->else_branch);
+        end_scope(fc, mark, n->else_branch);
+        if (has_finally) emit(fc, OP_TRY_FINISH, 0, 0, 0, 0, n);
+    }
+
+    int finally_ip = -1;
+    if (has_finally) {
+        finally_ip = fc->proto->code_len;
+        fc->handler_depth = base_depth + 1;
+        FinallyCtx fctx = { .line = n->finally_branch->line,
+                            .parent = fc->finally_ctx };
+        fc->finally_ctx = &fctx;
+        fc->finally_depth++;
+        compile_block(fc, n->finally_branch);
+        fc->finally_depth--;
+        fc->finally_ctx = fctx.parent;
+        emit(fc, OP_FINALLY_END, 0, 0, 0, 0, n->finally_branch);
+    }
+
+    int after_ip = fc->proto->code_len;
+    fc->handler_depth = base_depth;
+    fc->proto->code[try_ip].a = catch_ip;
+    fc->proto->code[try_ip].b = finally_ip;
+    fc->proto->code[try_ip].c = after_ip;
+}
+
+static void compile_with_item(FnCompiler *fc, Node *n, int idx) {
+    if (idx >= n->manager_count) {
+        if (n->then_branch) compile_block(fc, n->then_branch);
+        return;
+    }
+
+    compile_expr(fc, n->managers[idx]);
+    int exit_slot = alloc_hidden_slot(fc);
+    emit_at(fc, OP_WITH_PREPARE, exit_slot, 0, 0, 0, n->line, n->col);
+    /* Panggil __enter__() tanpa argumen lewat jalur call biasa agar fungsi
+     * bytecode/AST berjalan sama. Kolom 1 meniru eval_call_value AST. */
+    emit_at(fc, OP_CALL, 0, -1, 0, 0, n->line, 1);
+
+    int slot_mark = fc->next_slot;
+    int local_mark = fc->local_count;
+    begin_scope(fc);
+    if (n->manager_aliases && n->manager_aliases[idx]) {
+        int slot = declare_local(fc, n->manager_aliases[idx],
+                                 n->manager_alias_lens[idx], n);
+        emit(fc, OP_SET_LOCAL, slot, 0, 0, 0, n);
+    } else {
+        emit(fc, OP_POP, 0, 0, 0, 0, n);
+    }
+
+    int push_ip = emit(fc, OP_WITH_PUSH, slot_mark, exit_slot, -1, -1, n);
+    int base_depth = fc->handler_depth;
+    fc->handler_depth = base_depth + 1;
+    compile_with_item(fc, n, idx + 1);
+    fc->handler_depth = base_depth;
+    end_scope(fc, local_mark, n);
+
+    emit(fc, OP_WITH_NORMAL, 0, 0, 0, 0, n);
+
+    int cleanup_ip = fc->proto->code_len;
+    emit(fc, OP_GET_LOCAL, exit_slot, 0, 0, 0, n);
+    emit_at(fc, OP_WITH_EXIT_ARG, 0, 0, 0, 0, n->line, 1);
+    emit_at(fc, OP_CALL, 1, -1, 0, 0, n->line, 1);
+    emit(fc, OP_POP, 0, 0, 0, 0, n);
+    emit(fc, OP_WITH_EXIT_END, 0, 0, 0, 0, n);
+
+    int after_ip = fc->proto->code_len;
+    fc->proto->code[push_ip].c = cleanup_ip;
+    fc->proto->code[push_ip].d = after_ip;
+}
+
+static void compile_with(FnCompiler *fc, Node *n) {
+    if (!n->manager_count) {
+        if (n->then_branch) compile_block(fc, n->then_branch);
+        return;
+    }
+    compile_with_item(fc, n, 0);
 }
 
 static void compile_stmt(FnCompiler *fc, Node *n) {
@@ -801,18 +919,20 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
                 emit(fc, OP_SET_LOCAL, slot, 0, 0, 0, n);
             }
             break;
-        case NODE_RETURN:
-            if (fc->is_script) {
+        case NODE_RETURN: {
+            if (fc->finally_ctx) {
                 if (n->value) compile_expr(fc, n->value);
                 else emit(fc, OP_NIL, 0, 0, 0, 0, n);
-                int msg_line = fc->top_stmt_line ? fc->top_stmt_line : n->line;
-                emit(fc, OP_RUNTIME_ERROR, 0, msg_line, 0, 0, n);
+                emit(fc, OP_FINALLY_VIOLATION, 0, fc->finally_ctx->line,
+                     0, 0, n);
                 break;
             }
             if (n->value) compile_expr(fc, n->value);
             else emit(fc, OP_NIL, 0, 0, 0, 0, n);
-            emit(fc, OP_RETURN, 0, 0, 0, 0, n);
+            int msg_line = fc->top_stmt_line ? fc->top_stmt_line : n->line;
+            emit(fc, OP_RETURN, fc->is_script ? msg_line : 0, 0, 0, 0, n);
             break;
+        }
         case NODE_IF:
             compile_if(fc, n);
             break;
@@ -824,21 +944,33 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
             break;
         case NODE_BREAK:
         case NODE_CONTINUE:
+            if (fc->finally_ctx &&
+                (!fc->loop || fc->loop->finally_depth < fc->finally_depth)) {
+                emit(fc, OP_FINALLY_VIOLATION, 1, fc->finally_ctx->line,
+                     0, 0, n);
+                break;
+            }
             if (!fc->loop) {
                 int msg_line = fc->top_stmt_line ? fc->top_stmt_line : n->line;
-                emit(fc, OP_RUNTIME_ERROR, 1, msg_line, 0, 0, n);
+                emit(fc, OP_BREAK_OUTSIDE, msg_line, 0, 0, 0, n);
                 break;
             }
             emit_scope_closes_to(fc, fc->loop->local_mark, n);
-            if (n->type == NODE_BREAK)
-                loop_add_patch(&fc->loop->break_patches, &fc->loop->break_count,
-                               &fc->loop->break_cap,
-                               emit(fc, OP_JUMP, 0, 0, 0, 0, n));
-            else
-                loop_add_patch(&fc->loop->continue_patches,
-                               &fc->loop->continue_count,
-                               &fc->loop->continue_cap,
-                               emit(fc, OP_JUMP, 0, 0, 0, 0, n));
+            {
+                int unwind = fc->handler_depth > fc->loop->handler_depth;
+                int at = unwind
+                    ? emit(fc, OP_UNWIND_JUMP, 0, fc->loop->handler_depth,
+                           0, 0, n)
+                    : emit(fc, OP_JUMP, 0, 0, 0, 0, n);
+                if (n->type == NODE_BREAK)
+                    loop_add_patch(&fc->loop->break_patches,
+                                   &fc->loop->break_count,
+                                   &fc->loop->break_cap, at);
+                else
+                    loop_add_patch(&fc->loop->continue_patches,
+                                   &fc->loop->continue_count,
+                                   &fc->loop->continue_cap, at);
+            }
             break;
         case NODE_BLOCK:
             compile_block(fc, n);
@@ -847,10 +979,10 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
             unsupported(n, "import/modul");
             break;
         case NODE_TRY:
-            unsupported(n, "try/catch/finally");
+            compile_try(fc, n);
             break;
         case NODE_WITH:
-            unsupported(n, "with");
+            compile_with(fc, n);
             break;
         default:
             compile_expr(fc, n);

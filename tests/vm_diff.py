@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
-"""Uji diferensial Fase 1: AST (default) vs --vm.
+"""Uji diferensial Fase 1-2: AST (default) vs --vm.
 
 Cakupan:
 - sintaks & semantik inti: literal, operator, string/bytes/interpolasi,
   koleksi, range, indexing/member, hook protokol dictionary, assignment,
   assignment majemuk, blok/scoping, kontrol alur, fungsi, default/kwargs,
   closure/upvalue, builtin inti, serta jembatan hook AST<->VM.
+- Fase 2: try/catch/finally, with (termasuk multi-manager dan validasi
+  protokol), finally + return/break/continue, exit(), error(),
+  KeyboardInterrupt, diagnostik line/kolom/caret, urutan evaluasi
+  argumen/kwargs/hook, serta modul/objek native lewat harness bridge.
 - diagnostik error baris/kolom/caret harus identik (stdout, stderr, exit).
-- fitur Fase 2/3 (try/with/import/async/spawn) harus gagal kompilasi dengan
+- fitur Fase 3 (import/async/await/spawn) harus gagal kompilasi dengan
   pesan jelas di VM.
 - uji berpasangan (pairwise) seluruh operator biner x nilai inti.
-- uji acak deterministik untuk ekspresi dan kontrol alur.
-- harness opsional cplus-vm-bridge-test untuk panggilan dua arah AST<->VM.
+- uji acak deterministik untuk ekspresi, kontrol alur, serta
+  try/finally/with dan diagnostiknya.
+- uji SIGINT (KeyboardInterrupt) catch/tak-tertangkap/finally/with.
+- harness opsional cplus-vm-bridge-test untuk panggilan dua arah AST<->VM
+  dan interop modul/objek native.
 """
 
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -765,18 +774,393 @@ ERROR_CASES = [
 
 
 # ---------------------------------------------------------------------------
-# Fitur di luar Fase 1: VM harus menolak saat kompilasi dengan pesan jelas.
+# Fase 2: exception handling, with, exit/error, urutan evaluasi & diagnostic.
+# ---------------------------------------------------------------------------
+
+FASE2_CASES = [
+    ("f2_try_basic_return_finally", r'''
+let out = []
+fn f(x) {
+  try {
+    if x < 0 { error("negatif") }
+    push(out, "nilai " + str(x))
+    return x * 2
+  } catch e {
+    push(out, "tangkap: " + e)
+    return -1
+  } finally {
+    push(out, "finally " + str(x))
+  }
+}
+print(f(3), f(-2), out)
+let errs = []
+try { error("satu") } catch e { push(errs, e) }
+try { let x = 1 / 0 } catch e { push(errs, e) }
+try { nope() } catch e { push(errs, e) }
+print(errs)
+try { print("aman") } catch e { print("tidak") }
+print("selesai")
+'''),
+    ("f2_try_nested_rethrow_finally", r'''
+let log = []
+fn boom() { error("dalam") }
+try {
+  push(log, "outer-try")
+  try {
+    push(log, "inner-try")
+    boom()
+  } catch e {
+    push(log, "inner-catch")
+    error("ulang")
+  } finally {
+    push(log, "inner-finally")
+  }
+} catch e {
+  push(log, "outer-catch")
+} finally {
+  push(log, "outer-finally")
+}
+print(log)
+'''),
+    ("f2_try_finally_control_loop", r'''
+let log = []
+let i = 0
+while i < 5 {
+  i += 1
+  try {
+    if i == 2 { continue }
+    if i == 4 { break }
+    push(log, "body" + str(i))
+  } finally {
+    push(log, "fin" + str(i))
+  }
+}
+print(i, log)
+let out = []
+for v in [1, 2, 3, 4] {
+  try {
+    if v == 2 { continue }
+    if v == 4 { break }
+    push(out, v)
+  } catch e {
+    push(out, "err")
+  } finally {
+    push(out, "f" + str(v))
+  }
+}
+print(out)
+'''),
+    ("f2_try_finally_return_values", r'''
+fn f() {
+  let log = []
+  try {
+    return [1, 2, 3]
+  } finally {
+    let x = [9]
+    push(x, 10)
+    push(log, x)
+    print("fin", x)
+  }
+}
+print(f())
+fn g() {
+  try {
+    try { return "ok" } finally { print("in") }
+  } finally { print("out") }
+}
+print(g())
+fn h() {
+  let total = 0
+  for i in range(4) {
+    try {
+      if i == 2 { return total }
+      total += i
+    } finally {
+      print("iter", i)
+      total += 10
+    }
+  }
+  return total
+}
+print("h", h())
+'''),
+    ("f2_try_catch_return_finally", r'''
+fn f(x) {
+  try {
+    if x == 1 { error("e1") }
+    if x == 2 { return "try" }
+  } catch e {
+    return "catch"
+  } finally {
+    print("fin", x)
+  }
+  return "end"
+}
+print(f(0), f(1), f(2))
+'''),
+    ("f2_catch_scope", r'''
+try {
+  error("x")
+} catch e {
+  print("inside", e)
+  let e = 5
+  print(e)
+}
+print("after")
+'''),
+    ("f2_with_basic_nested_multi", r'''
+let log = []
+fn cm(name) {
+  return {
+    "__enter__": fn() { push(log, "enter:" + name); return [name, len(log)] },
+    "__exit__": fn(err) {
+      let state = "E"
+      if err == nil { state = "N" }
+      push(log, "exit:" + name + ":" + state)
+    }
+  }
+}
+with cm("a") as x {
+  push(log, "body:" + x[0] + ":" + str(x[1]))
+  with cm("b") as y {
+    push(log, "inner:" + y[0])
+  }
+  push(log, "after-inner")
+}
+with cm("c"), cm("d") as second {
+  push(log, "multi:" + second[0])
+}
+print(log)
+'''),
+    ("f2_with_exception_return_finally", r'''
+let log = []
+fn cm(n) {
+  return {
+    "__enter__": fn() { push(log, "e" + str(n)); return n },
+    "__exit__": fn(err) {
+      let state = "E"
+      if err == nil { state = "N" }
+      push(log, "x" + str(n) + ":" + state)
+    }
+  }
+}
+fn f() {
+  with cm(1), cm(2) { return "ret" }
+}
+print(f(), log)
+log = []
+try {
+  with cm(3) as v { error("boom") }
+} catch e {
+  push(log, "caught")
+}
+print(log)
+fn g() {
+  try {
+    with cm(4) {
+      try { return "g" } finally { push(log, "fin") }
+    }
+  } finally {
+    push(log, "outer-fin")
+  }
+}
+log = []
+print(g(), log)
+'''),
+    ("f2_with_snapshot_exit", r'''
+let log = []
+let mgr = {}
+mgr["__enter__"] = fn() {
+  mgr["__exit__"] = fn(e) { push(log, "new") }
+  push(log, "enter")
+  return 7
+}
+mgr["__exit__"] = fn(e) { push(log, "old") }
+with mgr as v {
+  push(log, "body:" + str(v))
+}
+print(log)
+'''),
+    ("f2_with_loop_break_continue", r'''
+let log = []
+let cm = {
+  "__enter__": fn() { push(log, "E"); return 1 },
+  "__exit__": fn(e) { push(log, "X") }
+}
+for i in range(4) {
+  with cm {
+    if i == 1 { continue }
+    if i == 3 { break }
+    push(log, "B" + str(i))
+  }
+}
+print(log)
+'''),
+    ("f2_with_return_value", r'''
+let log = []
+fn cm() {
+  return {
+    "__enter__": fn() { return "val" },
+    "__exit__": fn(e) { push(log, "exit"); return "diabaikan" }
+  }
+}
+fn f() {
+  with cm() {
+    return [10, 20]
+  }
+  return nil
+}
+print(f(), log)
+'''),
+    ("f2_with_no_alias", r'''
+let obj = {
+  "__enter__": fn() { return 1 },
+  "__exit__": fn(e) {}
+}
+with obj {
+  let d = {"x": 5}
+  print(d.x)
+}
+'''),
+    ("f2_finally_loop_inside", r'''
+let log = []
+try {
+  push(log, "a")
+  error("x")
+} catch e {
+  push(log, "c")
+} finally {
+  for i in range(3) {
+    if i == 1 { continue }
+    if i == 2 { break }
+    push(log, str(i))
+  }
+}
+print(log)
+'''),
+    ("f2_exit_through_finally_with", r'''
+let log = []
+fn cm() {
+  return {
+    "__enter__": fn() { push(log, "enter"); return 1 },
+    "__exit__": fn(e) { print("exit", e, log) }
+  }
+}
+try {
+  with cm() {
+    try {
+      push(log, "body")
+      exit(6)
+    } finally {
+      push(log, "fin")
+    }
+  }
+} catch e {
+  print("TIDAK")
+}
+print("unreachable")
+'''),
+    ("f2_exit_not_caught", r'''
+try {
+  exit(9)
+} catch e {
+  print("salah")
+}
+print("tidak")
+'''),
+    ("f2_exit_in_finally_overrides", r'''
+try {
+  exit(3)
+} finally {
+  print("fin")
+  exit(4)
+}
+'''),
+    ("f2_error_in_catch_finally", r'''
+fn f() {
+  let log = []
+  try {
+    try {
+      error("a")
+    } catch e {
+      push(log, "c1")
+      error("b")
+    } finally {
+      push(log, "f1")
+    }
+  } catch e {
+    push(log, "c2")
+  }
+  return log
+}
+print(f())
+let log2 = []
+try {
+  try { error("x") } finally { push(log2, "fin"); error("y") }
+} catch e {
+  push(log2, "outer")
+}
+print(log2)
+'''),
+    ("f2_builtin_eval_order", r'''
+let log = []
+fn side(v) { push(log, v); return v }
+try { print(side("a"), x = side("b")) } catch e { push(log, "kw") }
+try { len(side("c"), side("d")) } catch e { push(log, "arity") }
+let s = set([1])
+try { s.add(side("e")) } catch e { push(log, "bad") }
+let d = {"__getindex__": fn(k) { push(log, "idx"); return side("f") }}
+push(log, d["k"])
+try { push(side("g"), side("h")) } catch e { push(log, "push") }
+print(log, len(s))
+'''),
+]
+
+FASE2_ERROR_CASES = [
+    ("f2_error_non_string", "error(123)\n"),
+    ("f2_error_no_args", "error()\n"),
+    ("f2_error_too_many", "error(\"a\", \"b\")\n"),
+    ("f2_exit_bad_string", "exit(\"x\")\n"),
+    ("f2_exit_bad_nil", "exit(nil)\n"),
+    ("f2_exit_negative", "exit(-1)\n"),
+    ("f2_exit_too_large", "exit(256)\n"),
+    ("f2_exit_float", "exit(1.5)\n"),
+    ("f2_finally_return_violation", "fn f() { return 1 }\ntry { print(f()) } finally { return 2 }\n"),
+    ("f2_finally_return_violation_loop", "while true {\n  try {\n    break\n  } finally {\n    return 1\n  }\n}\n"),
+    ("f2_finally_break_violation", "while true { try { break } finally { break } }\n"),
+    ("f2_finally_continue_violation", "for i in range(2) { try { continue } finally { continue } }\n"),
+    ("f2_nested_finally_return_violation", "fn f() {\n  try {\n    try { return 1 } finally { return 2 }\n  } finally { print(\"x\") }\n}\nf()\n"),
+    ("f2_finally_error_overrides", "try {\n  error(\"pertama\")\n} finally {\n  print(\"fin\")\n  error(\"kedua\")\n}\n"),
+    ("f2_with_non_dict_number", "with 5 { print(1) }\n"),
+    ("f2_with_non_dict_array", "let a = [1]\nwith a { print(1) }\n"),
+    ("f2_with_missing_enter", "with {\"__exit__\": fn(e) {}} { print(1) }\n"),
+    ("f2_with_missing_exit", "with {\"__enter__\": fn() { return 1 }} { print(1) }\n"),
+    ("f2_with_enter_not_func", "with {\"__enter__\": 1, \"__exit__\": fn(e) {}} { print(1) }\n"),
+    ("f2_with_exit_not_func", "with {\"__enter__\": fn() { return 1 }, \"__exit__\": nil} { print(1) }\n"),
+    ("f2_with_enter_builtin", "with {\"__enter__\": print, \"__exit__\": len} { print(1) }\n"),
+    ("f2_with_manager_expr_error", "with 1 / 0 { print(1) }\n"),
+    ("f2_with_enter_error", "with {\"__enter__\": fn() { error(\"enter gagal\") }, \"__exit__\": fn(e) { print(\"exit\") }} { print(\"body\") }\n"),
+    ("f2_with_enter_arity", "with {\"__enter__\": fn(a) { return a }, \"__exit__\": fn(e) {}} { print(\"body\") }\n"),
+    ("f2_with_exit_error", "with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn(e) { error(\"exit gagal\") }} { print(\"body\") }\n"),
+    ("f2_with_exit_arity", "with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn() {}} { print(\"body\") }\n"),
+    ("f2_with_exit_error_on_body_error", "with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn(e) { error(\"exit2\") }} { error(\"body\") }\n"),
+    ("f2_with_second_protocol_error", "with {\"__enter__\": fn() { print(\"e1\"); return 1 }, \"__exit__\": fn(e) { print(\"x1\") }}, 5 { print(\"body\") }\n"),
+    ("f2_with_exit_hook_after_body_error", "with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn(e) { print(\"ex\", e) }} { print(\"body\"); error(\"body gagal\") }\n"),
+    ("f2_try_return_in_finally_in_with", "fn f() {\n  with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn(e) { print(\"ex\") }} {\n    try { return 1 } finally { return 2 }\n  }\n}\nf()\n"),
+    ("f2_try_nested_break_finally_error", "for i in range(2) {\n  try {\n    if i == 0 { break }\n  } finally {\n    error(\"fin gagal\")\n  }\n}\n"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Fitur di luar Fase 2 (Fase 3): VM harus menolak saat kompilasi.
 # ---------------------------------------------------------------------------
 
 UNSUPPORTED_VM = [
-    ("try_catch", "try { print(1) } catch e { print(e) }\n"),
-    ("try_finally", "try { print(1) } finally { print(2) }\n"),
-    ("with", "with {\"__enter__\": fn() {}, \"__exit__\": fn(e) {}} as x { print(1) }\n"),
     ("import", "import \"math\"\nprint(1)\n"),
     ("async_fn", "async fn f() { return 1 }\nprint(1)\n"),
     ("await", "fn f() { return 1 }\nprint(await f())\n"),
     ("spawn_direct", "fn f() { return 1 }\nspawn(f)\n"),
-    ("unsupported_no_output", "print(\"tidak boleh tercetak\")\ntry { print(1) } catch e { }\n"),
+    ("unsupported_no_output", "print(\"tidak boleh tercetak\")\nimport \"math\"\n"),
 ]
 
 
@@ -797,7 +1181,7 @@ def _normalize_stderr(text):
     return _ASAN_PID_WARNING.sub(r"\1", text)
 
 
-def run(extra, code):
+def _make_env(extra):
     env = os.environ.copy()
     # AST lama punya siklus Env pada closure (di luar jalur VM). Saat uji
     # sanitizer, matikan deteksi leak khusus proses AST bila diminta; proses
@@ -809,6 +1193,10 @@ def run(extra, code):
         ]
         parts.append("detect_leaks=0")
         env["ASAN_OPTIONS"] = ":".join(parts)
+    return env
+
+
+def run(extra, code):
     return subprocess.run(
         [CPLUS, *extra, "-e", code],
         cwd=ROOT,
@@ -816,7 +1204,7 @@ def run(extra, code):
         stderr=subprocess.PIPE,
         text=True,
         stdin=subprocess.DEVNULL,
-        env=env,
+        env=_make_env(extra),
     )
 
 
@@ -943,6 +1331,168 @@ print(total, w, acc, log, fns[0](), fns[1](), fns[2]())
 
 
 # ---------------------------------------------------------------------------
+# Generator acak Fase 2 (try/finally/with + kontrol alur dan diagnostik)
+# ---------------------------------------------------------------------------
+
+def _f2_gen_stmt(rng, depth, ctx, indent):
+    pad = '  ' * indent
+    choices = ['print', 'let', 'try', 'with', 'if', 'loop']
+    if ctx.get('loop'):
+        choices += ['break', 'continue']
+    if ctx.get('fn'):
+        choices += ['return']
+    if ctx.get('finally'):
+        choices = ['print', 'let', 'if', 'loop', 'try']
+        if ctx.get('loop') and ctx.get('loop_in_finally'):
+            choices += ['break', 'continue']
+        if not ctx.get('no_ret_finally'):
+            choices += ['return']
+    if depth <= 0:
+        return pad + f'push(log, "s{rng.randint(0, 999)}")'
+    k = rng.choice(choices)
+    if k == 'print':
+        return pad + f'push(log, "v" + str({rng.randint(0, 5)}))'
+    if k == 'let':
+        v = rng.randint(0, 9)
+        return pad + f'let x{rng.randint(0, 99)} = {v}'
+    if k == 'break':
+        return pad + 'break'
+    if k == 'continue':
+        return pad + 'continue'
+    if k == 'return':
+        val = rng.choice(['nil', str(rng.randint(0, 9)), '"r"'])
+        return pad + f'return {val}'
+    if k == 'if':
+        cond = rng.choice(['true', 'false', 'i == 1', 'i == 2'])
+        a = _f2_gen_stmt(rng, depth - 1, ctx, indent + 1)
+        b = _f2_gen_stmt(rng, depth - 1, ctx, indent + 1)
+        return pad + f'if {cond} {{\n{a}\n{pad}}} else {{\n{b}\n{pad}}}'
+    if k == 'try':
+        body = _f2_gen_block(rng, depth - 1, ctx, indent + 1)
+        has_catch = rng.random() < 0.7
+        has_fin = rng.random() < 0.7 or not has_catch
+        text = pad + 'try {\n' + body + '\n' + pad + '}'
+        if has_catch:
+            cbody = _f2_gen_block(rng, depth - 1, ctx, indent + 1)
+            text += ' catch e {\n' + cbody + '\n' + pad + '}'
+        if has_fin:
+            fctx = dict(ctx)
+            fctx['finally'] = True
+            fctx['no_ret_finally'] = True
+            if ctx.get('loop'):
+                fctx['loop_in_finally'] = False
+            fbody = _f2_gen_block(rng, depth - 1, fctx, indent + 1)
+            text += ' finally {\n' + fbody + '\n' + pad + '}'
+        return text
+    if k == 'with':
+        alias = rng.random() < 0.5
+        asx = f' as x{rng.randint(0, 9)}' if alias else ''
+        body = _f2_gen_block(rng, depth - 1, ctx, indent + 1)
+        return pad + f'with cm({rng.randint(0, 2)}){asx} {{\n{body}\n{pad}}}'
+    if k == 'loop':
+        lctx = dict(ctx)
+        lctx['loop'] = True
+        if ctx.get('finally'):
+            lctx['loop_in_finally'] = True
+        body = _f2_gen_block(rng, depth - 1, lctx, indent + 1)
+        if rng.random() < 0.5:
+            return pad + f'for i in range({rng.randint(0, 3)}) {{\n{body}\n{pad}}}'
+        w = rng.randint(0, 99)
+        return (pad + f'let w{w} = 0\n' + pad +
+                f'while w{w} < {rng.randint(1, 3)} {{\n' +
+                pad + f'  w{w} = w{w} + 1\n' + body + '\n' + pad + '}')
+    return pad + 'push(log, "z")'
+
+
+def _f2_gen_block(rng, depth, ctx, indent):
+    n = rng.randint(1, 2)
+    return '\n'.join(_f2_gen_stmt(rng, depth, ctx, indent) for _ in range(n))
+
+
+def random_fase2_program(rng, idx):
+    prelude = '''let log = []
+fn cm(n) {
+  return {
+    "__enter__": fn() { push(log, "e" + str(n)); return n },
+    "__exit__": fn(e) { push(log, "x" + str(n) + ":" + str(e == nil ? "N" : e)) }
+  }
+}
+fn work(tag) {
+'''
+    depth = rng.randint(2, 4)
+    ctx = {'fn': True}
+    if rng.random() < 0.5:
+        lctx = {'fn': True, 'loop': True}
+        body = 'for i in range(3) {\n' + _f2_gen_block(rng, depth, lctx, 2) + '\n}'
+    else:
+        body = _f2_gen_block(rng, depth, ctx, 1)
+    code = prelude + body + '\n  return "end"\n}\nprint(work("t"), log)\n'
+    return f"f2_rand_{idx}", code
+
+
+def random_fase2_diag_program(rng, idx):
+    exprs = ['1', '"s"', '1 + 2', 'true', 'nil', '[1, 2]', '{"a": 1}',
+             'x + 1', 'len("ab")', '1 == 1', 'not false', '-3']
+
+    def stmt(ind):
+        pad = '  ' * ind
+        kind = rng.randrange(8)
+        if kind == 0:
+            return pad + f'let x = {rng.choice(exprs)}'
+        if kind == 1:
+            return pad + f'print({rng.choice(exprs)})'
+        if kind == 2:
+            return pad + f'x = {rng.choice(exprs)}'
+        if kind == 3:
+            return (pad + f'if {rng.choice(["true", "false", "x == 1", "1 < 2"])} {{\n' +
+                    pad + f'  let y = {rng.choice(exprs)}\n' + pad + '}')
+        if kind == 4:
+            return (pad + f'for i in range({rng.randint(0, 2)}) {{\n' +
+                    pad + f'  let z = {rng.choice(exprs)}\n' + pad + '}')
+        if kind == 5:
+            return pad + 'while false {\n' + pad + '  print("no")\n' + pad + '}'
+        if kind == 6:
+            return pad + rng.choice(exprs)
+        return pad + f'let w = {rng.choice(exprs)}'
+
+    def blk(ind):
+        pad = '  ' * ind
+        lines = [pad + 'let x = 1']
+        lines += [stmt(ind) for _ in range(rng.randint(0, 3))]
+        return '\n'.join(lines)
+
+    body = blk(1)
+    if rng.random() < 0.5:
+        code = 'try {\n  let ignored = 1 / 0\n} finally {\n' + body + '\n}\n'
+    else:
+        code = ('with {"__enter__": fn(){return 1}, '
+                '"__exit__": fn(e){print("ex", e)}} {\n'
+                '  let ignored = 1 / 0\n}\n')
+    return f"f2_diag_{idx}", code
+
+
+def run_sigint(code, extra):
+    proc = subprocess.Popen(
+        [CPLUS, *extra, "-e", code],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        env=_make_env(extra),
+    )
+    time.sleep(0.6)
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGINT)
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+    return proc.returncode, out, err
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -972,7 +1522,19 @@ def main():
             failures += 1
     print(f"  {len(ERROR_CASES)} kasus error selesai")
 
-    print("== fitur Fase 2/3 ditolak VM")
+    print("== Fase 2: try/catch/finally/with/exit/error")
+    for name, code in FASE2_CASES:
+        if check_pair(name, code) != 0:
+            failures += 1
+    print(f"  {len(FASE2_CASES)} kasus kurasi Fase 2 selesai")
+
+    print("== Fase 2: diagnostik error")
+    for name, code in FASE2_ERROR_CASES:
+        if check_pair(name, code) != 0:
+            failures += 1
+    print(f"  {len(FASE2_ERROR_CASES)} kasus error Fase 2 selesai")
+
+    print("== fitur Fase 3 ditolak VM")
     for name, code in UNSUPPORTED_VM:
         vm = run(["--vm"], code)
         if vm.returncode == 0 or "belum mendukung" not in vm.stderr:
@@ -1023,6 +1585,44 @@ def main():
             failures += 1
     print(f"  {ctl_count} program kontrol alur acak selesai")
 
+    print("== acak Fase 2: try/finally/with + kontrol alur")
+    f2_rng = random.Random(20261223)
+    f2_count = 120
+    for i in range(f2_count):
+        name, code = random_fase2_program(f2_rng, i)
+        if check_pair(name, code) != 0:
+            print(f"  kode {name}:\n{code}")
+            failures += 1
+    print(f"  {f2_count} program Fase 2 acak selesai")
+
+    print("== acak Fase 2: diagnostik try/finally/with")
+    f2d_rng = random.Random(20261224)
+    f2d_count = 100
+    for i in range(f2d_count):
+        name, code = random_fase2_diag_program(f2d_rng, i)
+        if check_pair(name, code) != 0:
+            print(f"  kode {name}:\n{code}")
+            failures += 1
+    print(f"  {f2d_count} program diagnostik Fase 2 acak selesai")
+
+    print("== SIGINT / KeyboardInterrupt AST vs VM")
+    sigint_cases = [
+        ("sigint_catch",
+         "try {\n  while true {\n    let x = 1\n  }\n} catch err {\n  print(\"caught\", err, 0)\n}\n"),
+        ("sigint_uncaught", "while true {\n}\n"),
+        ("sigint_finally",
+         "fn f() {\n  try {\n    while true {}\n  } finally {\n    print(\"FIN\")\n  }\n}\nf()\n"),
+        ("sigint_with",
+         "with {\"__enter__\": fn() { return 1 }, \"__exit__\": fn(e) { print(\"EXIT\", e) }} {\n  while true {\n  }\n}\n"),
+    ]
+    for name, code in sigint_cases:
+        ast_res = run_sigint(code, [])
+        vm_res = run_sigint(code, ["--vm"])
+        if ast_res != vm_res:
+            failures += 1
+            print(f"GAGAL {name}: ast={ast_res!r} vm={vm_res!r}")
+    print(f"  {len(sigint_cases)} kasus SIGINT selesai")
+
     if BRIDGE.exists():
         print("== jembatan fungsi AST<->VM (harness C)")
         harness = subprocess.run(
@@ -1039,6 +1639,22 @@ def main():
             "10 30\n"
             "caught: Error line 2: function expects 1 to 2 argument(s), got 0\n"
             "hook:abc 12\n"
+            "{\"a\":1,\"b\":[true,null]} 2\n"
+            "\"a\\\"b\" 3\n"
+            "5 5\n"
+            "12\n"
+            "3 3\n"
+            "jerr Error line 11: json.parse() received invalid JSON\n"
+            "jkw Error line 12: native function 'json.parse' does not accept keyword arguments\n"
+            "jside Error line 14: native function 'json.parse' does not accept keyword arguments\n"
+            "mperr Error line 15: multiprocessing_native.set() value must be numeric\n"
+            "mpmeth Error line 16: multiprocessing_native.array() no method 'nope'\n"
+            "mpkw Error line 17: native function 'multiprocessing_native.cpu_count' does not accept keyword arguments\n"
+            "mpmkw Error line 18: native object method does not accept keyword arguments\n"
+            "6 8\n"
+            "7 9\n"
+            "10 11\n"
+            "native diagnostics: 12 ok\n"
         )
         if harness.returncode != 0 or harness.stdout != expected:
             failures += 1

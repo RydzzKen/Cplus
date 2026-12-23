@@ -108,18 +108,20 @@ bench-vm: $(TARGET)
 	python3 tests/bench/run.py ./$(TARGET) --vm --runs 5 --warmup 1 \
 		--skip native
 
-# Uji diferensial bahasa inti AST vs --vm (Fase 1).
-vm-phase1: $(TARGET) cplus-vm-bridge-test
+# Uji diferensial bahasa inti + Fase 2 (exception/with/native) AST vs --vm.
+vm-phase2: $(TARGET) cplus-vm-bridge-test
 	python3 tests/vm_diff.py
+vm-phase1: vm-phase2
 vm-phase0: vm-phase1
 
-# Seperti vm-phase1 dengan ASan/UBSan/LSan. Leak AST pra-Fase 1 dimatikan
+# Seperti vm-phase2 dengan ASan/UBSan/LSan. Leak AST pra-Fase 1 dimatikan
 # khusus proses AST lewat VM_DIFF_AST_NO_LEAK; proses VM tetap diperiksa LSan.
-vm-phase1-asan: cplus-asan cplus-asan-vm-bridge-test
+vm-phase2-asan: cplus-asan cplus-asan-vm-bridge-test
 	VM_DIFF_AST_NO_LEAK=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
 	LSAN_OPTIONS=print_suppressions=0:suppressions=tests/lsan.supp \
 	CPLUS_VM_BRIDGE=./cplus-asan-vm-bridge-test \
 		python3 tests/vm_diff.py ./cplus-asan
+vm-phase1-asan: vm-phase2-asan
 
 cplus-vm-bridge-test: tests/vm_bridge_harness.c $(CORE_SRC) .prefix
 	$(CC) $(CFLAGS) -Isrc tests/vm_bridge_harness.c $(CORE_SRC) -o $@ $(LDLIBS)
@@ -201,4 +203,4 @@ clean:
 		$(UPGRADE_UNIT) cplus-asan-upgrade-unit .prefix
 
 FORCE:
-.PHONY: all install uninstall test bench bench-vm vm-phase0 vm-phase1 vm-phase1-asan asan leaks ubsan tsan clean FORCE
+.PHONY: all install test bench bench-vm vm-phase0 vm-phase1 vm-phase1-asan vm-phase2 vm-phase2-asan asan leaks ubsan tsan clean FORCE

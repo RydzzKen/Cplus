@@ -117,6 +117,15 @@ void eval_depth_leave(void) {
     if (g_depth > 0) g_depth--;
 }
 
+int eval_depth_get(void) {
+    return g_depth;
+}
+
+void eval_depth_set(int depth) {
+    if (depth < 0) depth = 0;
+    g_depth = depth;
+}
+
 static int    g_argc = 0;      /* argumen skrip (setelah nama file) */
 static char **g_argv = NULL;
 void eval_set_args(int argc, char **argv) { g_argc = argc; g_argv = argv; }
@@ -533,6 +542,73 @@ static int function_param_index(Node *fn, const char *name, int len) {
             return i;
     }
     return -1;
+}
+
+/* Validasi arity/kwargs sebelum argumen dievaluasi (paritas urutan AST). */
+void cp_ast_validate_call(Value fn_value, const char *const *names,
+                          const int *lens, int nargs, int line, int col) {
+    cp_error_pos_set(line, col);
+    Node *fn = fn_value.fn;
+    if (!fn) return;
+    int has_kw = 0;
+    if (names)
+        for (int i = 0; i < nargs; i++)
+            if (names[i]) { has_kw = 1; break; }
+    if (!has_kw) {
+        if (!function_arity_valid(fn, nargs, line)) cp_abort();
+        return;
+    }
+    int nparams = fn->arg_count;
+    int npos = 0;
+    while (npos < nargs && !(names && names[npos])) npos++;
+    if (npos > nparams) {
+        cp_report("Error line %d: function expects at most %d argument(s), got %d positional\n",
+                  line, nparams, npos);
+        cp_abort();
+    }
+    for (int i = npos; i < nargs; i++) {
+        if (!(names && names[i])) {
+            cp_report("Error line %d: positional argument follows keyword argument\n",
+                      line);
+            cp_abort();
+        }
+        const char *nm = names[i];
+        int nl = lens ? lens[i] : (int)strlen(nm);
+        int idx = function_param_index(fn, nm, nl);
+        if (idx < 0) {
+            cp_report("Error line %d: function got an unexpected keyword argument '%.*s'\n",
+                      line, nl, nm);
+            cp_abort();
+        }
+        int dup = idx < npos;
+        for (int j = npos; j < i && !dup; j++) {
+            if (!(names && names[j])) continue;
+            const char *jm = names[j];
+            int jl = lens ? lens[j] : (int)strlen(jm);
+            if (function_param_index(fn, jm, jl) == idx) dup = 1;
+        }
+        if (dup) {
+            cp_report("Error line %d: function got multiple values for argument '%.*s'\n",
+                      line, nl, nm);
+            cp_abort();
+        }
+    }
+    int required = function_required_args(fn);
+    for (int i = 0; i < required; i++) {
+        int provided = i < npos;
+        for (int j = npos; j < nargs && !provided; j++) {
+            if (!(names && names[j])) continue;
+            const char *nm = names[j];
+            int nl = lens ? lens[j] : (int)strlen(nm);
+            if (function_param_index(fn, nm, nl) == i) provided = 1;
+        }
+        if (!provided) {
+            Node *p = fn->args[i];
+            cp_report("Error line %d: function missing required argument '%.*s'\n",
+                      line, p->name_len, p->name);
+            cp_abort();
+        }
+    }
 }
 
 typedef struct {
@@ -2032,9 +2108,9 @@ Value cp_call_native_value(Value obj, const char *name, int name_len,
                            Value *args, int argc,
                            const char *const *names,
                            int line, int col) {
-    cp_error_pos_set(line, col);
     const char *mod = (obj.type == VAL_MODULE && obj.env) ? obj.env->native : NULL;
     if (!mod) {
+        cp_error_pos_set(line, col);
         cp_report("Error line %d: '.%.*s' can only be used on a module\n",
                   line, name_len, name);
         cp_abort();
@@ -2045,12 +2121,16 @@ Value cp_call_native_value(Value obj, const char *name, int name_len,
             if (names[i]) { has_kw = 1; break; }
     if (strncmp(mod, "mp_", 3) == 0) {
         if (has_kw) {
+            cp_error_pos_set(line, col);
             cp_report("Error line %d: native object method does not accept keyword arguments\n",
                       line);
             cp_abort();
         }
+        /* Objek native mp_*: seperti AST, error runtime memakai posisi node
+         * terakhir yang dievaluasi (objek/argumen terakhir), bukan nama method. */
         return mp_native_object_call(line, obj, name, name_len, args, argc);
     }
+    cp_error_pos_set(line, col);
     if (has_kw) {
         cp_report("Error line %d: native function '%.*s.%.*s' does not accept keyword arguments\n",
                   line, (int)strlen(mod), mod, name_len, name);
@@ -2129,8 +2209,8 @@ static int name_is(const char *s, int len, const char *lit) {
     return len == (int)strlen(lit) && strncmp(s, lit, (size_t)len) == 0;
 }
 
-Value cp_set_method_core(Value set, const char *name, int len,
-                         Value *args, int argc, int line, int has_kwargs) {
+void cp_set_method_validate(const char *name, int len, int argc,
+                            int line, int has_kwargs) {
     if (has_kwargs) {
         cp_report("Error line %d: set method does not accept keyword arguments\n", line);
         cp_abort();
@@ -2147,6 +2227,14 @@ Value cp_set_method_core(Value set, const char *name, int len,
         cp_report("Error line %d: set.%.*s() requires 1 argument\n", line, len, name);
         cp_abort();
     }
+}
+
+Value cp_set_method_core(Value set, const char *name, int len,
+                         Value *args, int argc, int line, int has_kwargs) {
+    cp_set_method_validate(name, len, argc, line, has_kwargs);
+    int is_add = name_is(name, len, "add");
+    int is_remove = name_is(name, len, "remove");
+    int is_contains = name_is(name, len, "contains");
     Value v = args[0];
     if (is_contains)
         return value_bool(value_set_contains(set, v));
@@ -2174,28 +2262,10 @@ Value cp_set_method_core(Value set, const char *name, int len,
 }
 
 static Value call_set_method(Node *n, Env *env, Value set) {
-    if (call_has_kwargs(n)) {
-        err_node_pos(n->left);
-        cp_report("Error line %d: set method does not accept keyword arguments\n", n->line);
-        cp_abort();
-    }
     Node *m = n->left;
-    int is_add = name_is(m->name, m->name_len, "add");
-    int is_remove = name_is(m->name, m->name_len, "remove");
-    int is_discard = name_is(m->name, m->name_len, "discard");
-    int is_contains = name_is(m->name, m->name_len, "contains");
-    if (!is_add && !is_remove && !is_discard && !is_contains) {
-        err_node_pos(m);
-        cp_report("Error line %d: set has no method '%.*s'\n",
-                  m->line, m->name_len, m->name);
-        cp_abort();
-    }
-    if (n->arg_count != 1) {
-        err_node_pos(m);
-        cp_report("Error line %d: set.%.*s() requires 1 argument\n",
-                  n->line, m->name_len, m->name);
-        cp_abort();
-    }
+    err_node_pos(m);
+    cp_set_method_validate(m->name, m->name_len, n->arg_count, n->line,
+                           call_has_kwargs(n));
     Value v = eval_expr(n->args[0], env);
     cp_cleanup_push(cleanup_value_free, &v);
     err_node_pos(m);
@@ -2208,9 +2278,10 @@ static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
         Value o = eval_expr(n->left->left, env);   /* objek dihitung sekali saja */
+        cp_cleanup_push(cleanup_value_free, &o);
         if (o.type == VAL_SET) {
             Value r = call_set_method(n, env, o);
-            value_free(o);
+            cp_cleanup_pop(1);
             return r;
         }
         if (o.type == VAL_MODULE && o.env->native &&
@@ -2227,7 +2298,6 @@ static Value eval_call(Node *n, Env *env) {
                 int argc = n->arg_count;
                 Value *args = calloc((size_t)(argc ? argc : 1), sizeof(Value));
                 if (!args) {
-                    value_free(o);
                     cp_report("Error line %d: out of memory preparing native call\n", n->line);
                     cp_abort();
                 }
@@ -2237,15 +2307,15 @@ static Value eval_call(Node *n, Env *env) {
                 Value r = mp_native_object_call(n->line, o, n->left->name,
                                                 n->left->name_len, args, argc);
                 cp_cleanup_pop(1);
-                value_free(o);
+                cp_cleanup_pop(1);
                 return r;
             }
             Value r = call_native(n, env, o.env->native);
-            value_free(o);
+            cp_cleanup_pop(1);
             return r;
         }
         f = member_of(n->left, o);
-        value_free(o);
+        cp_cleanup_pop(1);
     } else {
         f = eval_expr(n->left, env);
     }
@@ -2537,7 +2607,7 @@ static Value *with_protocol_field(Node *n, Value obj, const char *name, int len)
                   n->line, name);
         cp_abort();
     }
-    if (v->type != VAL_FUNC) {
+    if (v->type != VAL_FUNC && v->type != VAL_VM_FUNC) {
         cp_report("Error line %d: with protocol field '%s' must be a function, got %s\n",
                   n->line, name, cp_value_type_name(*v));
         cp_abort();

@@ -4,6 +4,7 @@
 #include "eval.h"
 #include <inttypes.h>
 #include <limits.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@ typedef struct VmFrame {
     unsigned char *initialized;
     int ip;
     int depth_entered;
+    int handler_base;
 
     Value *stack;
     int sp;
@@ -48,6 +50,45 @@ typedef struct VmFrame {
     int open_count;
     int open_cap;
 } VmFrame;
+
+typedef enum {
+    COMP_NONE = 0,
+    COMP_NORMAL,
+    COMP_ERROR,
+    COMP_EXIT,
+    COMP_RETURN,
+    COMP_BREAK
+} VmCompKind;
+
+typedef enum {
+    VH_TRY = 0,
+    VH_TRY_CATCH,
+    VH_TRY_FINALLY,
+    VH_WITH_BODY,
+    VH_WITH_EXIT
+} VmHandlerState;
+
+typedef struct {
+    VmHandlerState state;
+    VmFrame *frame;
+    int sp;
+    int slot_mark;
+    int eval_depth;
+    int catch_ip;
+    int finally_ip;
+    int after_ip;
+    int cleanup_ip;
+    int exit_slot;
+    VmCompKind comp;
+    Value comp_value;
+    char *comp_msg;
+    int comp_target_ip;
+    int comp_target_depth;
+    int comp_msg_line;
+    int comp_invalid;
+    int comp_err_line;
+    int comp_err_col;
+} VmHandler;
 
 typedef struct Vm {
     Program *program;
@@ -59,6 +100,17 @@ typedef struct Vm {
      * diagnostik yang bergantung pada evaluasi dinamis tetap sama. */
     int last_line;
     int last_col;
+    jmp_buf jmp;
+    VmHandler *handlers;
+    int handler_count;
+    int handler_cap;
+    /* Indeks handler error-catching yang terdaftar di tumpukan cp_try. */
+    int *try_marks;
+    int try_mark_count;
+    int try_mark_cap;
+    /* Rethrow ditunda sampai setjmp kembali terpasang di vm_exec. */
+    char *rethrow_msg;
+    int rethrow_mode;   /* 0 tidak ada, 1 error, 2 exit */
 } Vm;
 
 /* ---------- error ---------- */
@@ -290,6 +342,7 @@ static void vm_add_frame(Vm *vm, VmFrame *f) {
         vm->frame_cap = next;
     }
     vm->frames[vm->frame_count++] = f;
+    f->handler_base = vm->handler_count;
 }
 
 static VmUpvalue *frame_find_open(VmFrame *f, int slot) {
@@ -358,8 +411,39 @@ static void frame_free(VmFrame *f) {
     free(f);
 }
 
+/* ---------- handler / exception runtime ---------- */
+
+static void vm_handler_clear(VmHandler *h) {
+    if (!h) return;
+    value_free(h->comp_value);
+    h->comp_value = value_nil();
+    free(h->comp_msg);
+    h->comp_msg = NULL;
+}
+
+static void vm_handlers_truncate(Vm *vm, int new_count) {
+    if (new_count < 0) new_count = 0;
+    while (vm->handler_count > new_count) {
+        VmHandler *h = &vm->handlers[--vm->handler_count];
+        vm_handler_clear(h);
+    }
+}
+
 static void vm_cleanup(void *arg) {
     Vm *vm = (Vm *)arg;
+    while (vm->handler_count > 0)
+        vm_handler_clear(&vm->handlers[--vm->handler_count]);
+    free(vm->handlers);
+    vm->handlers = NULL;
+    vm->handler_count = 0;
+    vm->handler_cap = 0;
+    free(vm->try_marks);
+    vm->try_marks = NULL;
+    vm->try_mark_count = 0;
+    vm->try_mark_cap = 0;
+    free(vm->rethrow_msg);
+    vm->rethrow_msg = NULL;
+    vm->rethrow_mode = 0;
     while (vm->frame_count > 0) {
         VmFrame *f = vm->frames[--vm->frame_count];
         frame_free(f);
@@ -368,6 +452,83 @@ static void vm_cleanup(void *arg) {
     vm->frames = NULL;
     vm->frame_cap = 0;
 }
+
+static int vm_handler_push(Vm *vm, VmHandler proto) {
+    if (vm->handler_count >= vm->handler_cap) {
+        int next = vm->handler_cap ? vm->handler_cap * 2 : 8;
+        VmHandler *grown = realloc(vm->handlers,
+                                   sizeof(VmHandler) * (size_t)next);
+        if (!grown) {
+            cp_report("Error: out of memory in bytecode VM handlers\n");
+            cp_abort();
+        }
+        vm->handlers = grown;
+        vm->handler_cap = next;
+    }
+    int index = vm->handler_count++;
+    vm->handlers[index] = proto;
+    return index;
+}
+
+static void vm_try_register(Vm *vm, int handler_index) {
+    if (vm->try_mark_count >= vm->try_mark_cap) {
+        int next = vm->try_mark_cap ? vm->try_mark_cap * 2 : 8;
+        int *grown = realloc(vm->try_marks,
+                             sizeof(int) * (size_t)next);
+        if (!grown) {
+            cp_report("Error: out of memory in bytecode VM try stack\n");
+            cp_abort();
+        }
+        vm->try_marks = grown;
+        vm->try_mark_cap = next;
+    }
+    cp_try_push(&vm->jmp);
+    vm->try_marks[vm->try_mark_count++] = handler_index;
+}
+
+static void vm_try_unregister(Vm *vm, int handler_index) {
+    if (vm->try_mark_count <= 0) return;
+    if (vm->try_marks[vm->try_mark_count - 1] == handler_index) {
+        vm->try_mark_count--;
+        cp_try_pop();
+        return;
+    }
+    /* Defensif: cari dari atas bila ada marker lain yang tidak seharusnya. */
+    for (int i = vm->try_mark_count - 1; i >= 0; i--) {
+        if (vm->try_marks[i] == handler_index) {
+            for (int k = i; k + 1 < vm->try_mark_count; k++)
+                vm->try_marks[k] = vm->try_marks[k + 1];
+            vm->try_mark_count--;
+            cp_try_pop();
+            return;
+        }
+    }
+}
+
+static void vm_restore_handler_frame(Vm *vm, VmHandler *h) {
+    VmFrame *target = h->frame;
+    while (vm->frame_count > 0 && vm->frames[vm->frame_count - 1] != target) {
+        VmFrame *f = vm->frames[--vm->frame_count];
+        frame_free(f);
+    }
+    if (vm->frame_count <= 0) return;
+    VmFrame *f = target;
+    while (f->sp > h->sp) {
+        Value v = stack_pop(f);
+        value_free(v);
+    }
+    int count = f->proto->max_slots > 0 ? f->proto->max_slots : 1;
+    int start = h->slot_mark;
+    if (start < 0) start = 0;
+    for (int s = start; s < count; s++) {
+        frame_close_slot(f, s);
+        value_free(f->slots[s]);
+        f->slots[s] = value_nil();
+        f->initialized[s] = 0;
+    }
+    eval_depth_set(h->eval_depth);
+}
+
 
 /* ---------- helper konstanta ---------- */
 
@@ -418,6 +579,145 @@ static int vm_param_index(Proto *p, const char *name, int len) {
             return i;
     }
     return -1;
+}
+
+static int vm_names_has_kw(const char *const *names, int nargs) {
+    if (!names) return 0;
+    for (int i = 0; i < nargs; i++)
+        if (names[i]) return 1;
+    return 0;
+}
+
+static void vm_build_call_names(Proto *proto, int spec_idx, int argc,
+                                int line, int col,
+                                const char ***out_names, int **out_lens) {
+    *out_names = NULL;
+    *out_lens = NULL;
+    if (spec_idx < 0) return;
+    if (spec_idx >= proto->call_spec_count)
+        vm_error(line, col, "call spec bytecode di luar batas");
+    CallSpec *spec = &proto->call_specs[spec_idx];
+    if (spec->arg_count != argc)
+        vm_error(line, col, "call spec bytecode tidak sesuai");
+    if (argc <= 0) return;
+    const char **names = calloc((size_t)argc, sizeof(const char *));
+    int *lens = calloc((size_t)argc, sizeof(int));
+    if (!names || !lens) {
+        free(names);
+        free(lens);
+        cp_report("Error: out of memory preparing bytecode call\n");
+        cp_abort();
+    }
+    for (int i = 0; i < argc; i++) {
+        int ci = spec->name_consts[i];
+        if (ci >= 0) {
+            const Value *nv = proto_const(proto, ci, line, col);
+            names[i] = nv->sval ? nv->sval : "";
+            lens[i] = nv->slen;
+        }
+    }
+    *out_names = names;
+    *out_lens = lens;
+}
+
+/* Validasi arity/kwargs closure sebelum argumen dievaluasi (paritas AST). */
+static void vm_validate_closure_call(Proto *p, const char *const *names,
+                                     const int *lens, int nargs,
+                                     int line, int col) {
+    cp_error_pos_set(line, col);
+    int has_kw = vm_names_has_kw(names, nargs);
+    if (!has_kw) {
+        if (nargs < p->required_params || nargs > p->param_count)
+            vm_arity_error(p, nargs, line);
+        return;
+    }
+    int nparams = p->param_count;
+    int npos = 0;
+    while (npos < nargs && !(names && names[npos])) npos++;
+    if (npos > nparams) {
+        cp_report("Error line %d: function expects at most %d argument(s), got %d positional\n",
+                  line, nparams, npos);
+        cp_abort();
+    }
+    for (int i = npos; i < nargs; i++) {
+        if (!(names && names[i])) {
+            cp_report("Error line %d: positional argument follows keyword argument\n",
+                      line);
+            cp_abort();
+        }
+        const char *nm = names[i];
+        int nl = lens ? lens[i] : (int)strlen(nm);
+        int idx = vm_param_index(p, nm, nl);
+        if (idx < 0) {
+            cp_report("Error line %d: function got an unexpected keyword argument '%.*s'\n",
+                      line, nl, nm);
+            cp_abort();
+        }
+        int dup = idx < npos;
+        for (int j = npos; j < i && !dup; j++) {
+            if (!(names && names[j])) continue;
+            const char *jm = names[j];
+            int jl = lens ? lens[j] : (int)strlen(jm);
+            if (vm_param_index(p, jm, jl) == idx) dup = 1;
+        }
+        if (dup) {
+            cp_report("Error line %d: function got multiple values for argument '%.*s'\n",
+                      line, nl, nm);
+            cp_abort();
+        }
+    }
+    for (int i = 0; i < p->required_params; i++) {
+        int provided = i < npos;
+        for (int j = npos; j < nargs && !provided; j++) {
+            if (!(names && names[j])) continue;
+            const char *nm = names[j];
+            int nl = lens ? lens[j] : (int)strlen(nm);
+            if (vm_param_index(p, nm, nl) == i) provided = 1;
+        }
+        if (!provided) {
+            const char *pn = p->param_names ? p->param_names[i] : "";
+            int pl = p->param_name_lens ? p->param_name_lens[i] : 0;
+            cp_report("Error line %d: function missing required argument '%.*s'\n",
+                      line, pl, pn);
+            cp_abort();
+        }
+    }
+}
+
+static void vm_precheck_callable(Value fn, const char *const *names,
+                                 const int *lens, int nargs,
+                                 int line, int col,
+                                 const char *ident_name, int ident_len,
+                                 int has_kw) {
+    cp_error_pos_set(line, col);
+    if (fn.type == VAL_VM_FUNC && fn.vmfn) {
+        VmClosure *cl = (VmClosure *)fn.vmfn;
+        vm_validate_closure_call(cl->proto, names, lens, nargs, line, col);
+        return;
+    }
+    if (fn.type == VAL_BUILTIN) {
+        if (has_kw) {
+            if (ident_name)
+                cp_report("Error line %d: builtin function '%.*s' does not accept keyword arguments\n",
+                          line, ident_len, ident_name);
+            else
+                cp_report("Error line %d: builtin function does not accept keyword arguments\n",
+                          line);
+            cp_abort();
+        }
+        return;
+    }
+    if (fn.type == VAL_FUNC && fn.fn) {
+        cp_ast_validate_call(fn, names, lens, nargs, line, col);
+        return;
+    }
+    if (ident_name)
+        cp_report("Error line %d: '%.*s' is not a function (got %s)\n",
+                  line, ident_len, ident_name, cp_value_type_name(fn));
+    else
+        cp_report("Error line %d: not a function, cannot be called (got %s)\n",
+                  line, cp_value_type_name(fn));
+    cp_abort();
 }
 
 static void vm_start_closure(Vm *vm, VmClosure *cl, Value *args,
@@ -546,10 +846,107 @@ static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
     cp_abort();
 }
 
+static void vm_op_call_prep(VmFrame *f, Instr in) {
+    if (in.a < 0 || f->sp <= 0)
+        vm_error(in.line, in.col, "panggilan bytecode tidak valid");
+    Proto *proto = f->proto;
+    const char *ident_name = NULL;
+    int ident_len = 0;
+    if (in.c >= 0) {
+        const Value *cv = proto_const(proto, in.c, in.line, in.col);
+        if (cv->type == VAL_STRING) {
+            ident_name = cv->sval ? cv->sval : "";
+            ident_len = cv->slen;
+        }
+    }
+    const char **names = NULL;
+    int *lens = NULL;
+    vm_build_call_names(proto, in.b, in.a, in.line, in.col, &names, &lens);
+    VmCallCleanup tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.names = names;
+    tmp.lens = lens;
+    cp_cleanup_push(vm_cleanup_call, &tmp);
+    Value fn = f->stack[f->sp - 1];   /* pinjam; tetap di stack */
+    int has_kw = vm_names_has_kw(names, in.a);
+    vm_precheck_callable(fn, names, lens, in.a, in.line, in.col,
+                         ident_name, ident_len, has_kw);
+    cp_cleanup_pop(1);
+}
+
+static void vm_op_member_prep(VmFrame *f, Instr in) {
+    if (in.a < 0 || f->sp <= 0)
+        vm_error(in.line, in.col, "panggilan bytecode tidak valid");
+    Proto *proto = f->proto;
+    const Value *nv = proto_const(proto, in.b, in.line, in.col);
+    const char *mname = nv->sval ? nv->sval : "";
+    int mlen = nv->slen;
+    const char **names = NULL;
+    int *lens = NULL;
+    vm_build_call_names(proto, in.c, in.a, in.line, in.col, &names, &lens);
+    VmCallCleanup tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.names = names;
+    tmp.lens = lens;
+    cp_cleanup_push(vm_cleanup_call, &tmp);
+
+    int has_kw = vm_names_has_kw(names, in.a);
+    Value obj = f->stack[f->sp - 1];   /* pinjam */
+    cp_error_pos_set(in.line, in.col);
+    if (obj.type == VAL_SET) {
+        cp_set_method_validate(mname, mlen, in.a, in.line, has_kw);
+        Value taken = stack_pop(f);
+        cp_cleanup_push(vm_cleanup_value_free, &taken);
+        stack_push(f, value_bool(0));
+        Value moved = taken;
+        taken = value_nil();
+        stack_push(f, moved);
+        cp_cleanup_pop(0);
+        cp_cleanup_pop(1);
+        return;
+    }
+    if (obj.type == VAL_MODULE && obj.env && obj.env->native &&
+        strcmp(obj.env->native, "response") != 0) {
+        if (has_kw) {
+            if (strncmp(obj.env->native, "mp_", 3) == 0)
+                cp_report("Error line %d: native object method does not accept keyword arguments\n",
+                          in.line);
+            else
+                cp_report("Error line %d: native function '%.*s.%.*s' does not accept keyword arguments\n",
+                          in.line, (int)strlen(obj.env->native),
+                          obj.env->native, mlen, mname);
+            cp_abort();
+        }
+        Value taken = stack_pop(f);
+        cp_cleanup_push(vm_cleanup_value_free, &taken);
+        stack_push(f, value_bool(0));
+        Value moved = taken;
+        taken = value_nil();
+        stack_push(f, moved);
+        cp_cleanup_pop(0);
+        cp_cleanup_pop(1);
+        return;
+    }
+    Value fn = cp_member_get(obj, mname, mlen, in.line, in.col);
+    cp_cleanup_push(vm_cleanup_value_free, &fn);
+    cp_error_pos_set(in.line, in.col);
+    vm_precheck_callable(fn, names, lens, in.a, in.line, in.col,
+                         NULL, 0, has_kw);
+    Value old = stack_pop(f);
+    value_free(old);
+    stack_push(f, value_bool(1));
+    Value moved = fn;
+    fn = value_nil();
+    stack_push(f, moved);
+    cp_cleanup_pop(0);
+    cp_cleanup_pop(1);
+}
+
 static void vm_handle_call(Vm *vm, VmFrame *f, Instr in) {
     VmOp op = (VmOp)in.op;
     int argc = in.a;
-    if (argc < 0 || f->sp < argc + 1)
+    int needed = argc + (op == OP_CALL_METHOD ? 2 : 1);
+    if (argc < 0 || f->sp < needed)
         vm_error(in.line, in.col, "panggilan bytecode tidak valid");
     f->sp -= argc;
     Value *args = argc > 0 ? malloc(sizeof(Value) * (size_t)argc) : NULL;
@@ -563,6 +960,13 @@ static void vm_handle_call(Vm *vm, VmFrame *f, Instr in) {
     }
     Value callee_or_obj = f->stack[--f->sp];
     f->stack[f->sp] = value_nil();
+    Value meth_flag = value_nil();
+    if (op == OP_CALL_METHOD) {
+        if (f->sp <= 0)
+            vm_error(in.line, in.col, "panggilan bytecode tidak valid");
+        meth_flag = f->stack[--f->sp];
+        f->stack[f->sp] = value_nil();
+    }
 
     VmCallCleanup cleanup;
     memset(&cleanup, 0, sizeof cleanup);
@@ -626,37 +1030,51 @@ static void vm_handle_call(Vm *vm, VmFrame *f, Instr in) {
 
     int spawned = 0;
     Value result = value_nil();
+    int prev_last_line = vm->last_line;
+    int prev_last_col = vm->last_col;
     cp_error_pos_set(in.line, in.col);
     vm->last_line = in.line;
     vm->last_col = in.col;
 
     if (op == OP_CALL_METHOD) {
         Value obj = callee_or_obj;
-        const Value *nv = proto_const(proto, name_const, in.line, in.col);
-        const char *mname = nv->sval ? nv->sval : "";
-        int mlen = nv->slen;
-        int has_kw = 0;
-        if (names)
-            for (int i = 0; i < argc; i++)
-                if (names[i]) { has_kw = 1; break; }
-        if (obj.type == VAL_SET) {
-            result = cp_set_method_core(obj, mname, mlen, args, argc,
-                                        in.line, has_kw);
-            vm->last_line = in.line;
-            vm->last_col = in.col;
-        } else if (obj.type == VAL_MODULE && obj.env && obj.env->native &&
-                   strcmp(obj.env->native, "response") != 0) {
-            result = cp_call_native_value(obj, mname, mlen, args, argc,
-                                          has_kw ? names : NULL,
-                                          in.line, in.col);
-            vm->last_line = in.line;
-            vm->last_col = in.col;
+        int resolved = meth_flag.type == VAL_BOOL && meth_flag.ival != 0;
+        if (!resolved) {
+            const Value *nv = proto_const(proto, name_const, in.line, in.col);
+            const char *mname = nv->sval ? nv->sval : "";
+            int mlen = nv->slen;
+            int has_kw = 0;
+            if (names)
+                for (int i = 0; i < argc; i++)
+                    if (names[i]) { has_kw = 1; break; }
+            if (obj.type == VAL_SET) {
+                result = cp_set_method_core(obj, mname, mlen, args, argc,
+                                            in.line, has_kw);
+                vm->last_line = in.line;
+                vm->last_col = in.col;
+            } else if (obj.type == VAL_MODULE && obj.env && obj.env->native &&
+                       strcmp(obj.env->native, "response") != 0) {
+                if (strncmp(obj.env->native, "mp_", 3) == 0) {
+                    /* AST tidak menimpa posisi error sebelum panggilan objek
+                     * native; pertahankan posisi node terakhir yang dievaluasi. */
+                    vm->last_line = prev_last_line;
+                    vm->last_col = prev_last_col;
+                    cp_error_pos_set(prev_last_line, prev_last_col);
+                }
+                result = cp_call_native_value(obj, mname, mlen, args, argc,
+                                              has_kw ? names : NULL,
+                                              in.line, in.col);
+                if (strncmp(obj.env->native, "mp_", 3) != 0) {
+                    vm->last_line = in.line;
+                    vm->last_col = in.col;
+                }
+            } else {
+                vm_error(in.line, in.col,
+                         "panggilan method bytecode tidak valid");
+            }
         } else {
-            Value fn = cp_member_get(obj, mname, mlen, in.line, in.col);
-            cp_cleanup_push(vm_cleanup_value_free, &fn);
-            vm_dispatch(vm, f, fn, args, names, lens, argc, in.line, in.col,
+            vm_dispatch(vm, f, obj, args, names, lens, argc, in.line, in.col,
                         NULL, 0, &spawned, &result);
-            cp_cleanup_pop(1);
         }
     } else {
         vm_dispatch(vm, f, callee_or_obj, args, names, lens, argc,
@@ -664,6 +1082,7 @@ static void vm_handle_call(Vm *vm, VmFrame *f, Instr in) {
                     &spawned, &result);
     }
 
+    value_free(meth_flag);
     cp_cleanup_pop(1);   /* callee/obj */
     cp_cleanup_pop(1);   /* args + names */
     if (!spawned) stack_push(f, result);
@@ -812,8 +1231,136 @@ static void vm_op_jump_if(VmFrame *f, Instr in, int jump_true) {
         f->ip = in.a;
 }
 
-static int vm_op_return(Vm *vm, VmFrame *f, Value *result_out) {
+static void vm_restore_signal_slots(VmFrame *f, VmHandler *h) {
+    while (f->sp > h->sp) {
+        Value v = stack_pop(f);
+        value_free(v);
+    }
+    int count = f->proto->max_slots > 0 ? f->proto->max_slots : 1;
+    int start = h->slot_mark;
+    if (start < 0) start = 0;
+    for (int s = start; s < count; s++) {
+        frame_close_slot(f, s);
+        value_free(f->slots[s]);
+        f->slots[s] = value_nil();
+        f->initialized[s] = 0;
+    }
+}
+
+static char *vm_strdup(const char *s) {
+    if (!s) s = "";
+    size_t n = strlen(s) + 1;
+    char *out = malloc(n);
+    if (!out) {
+        cp_report("Error: out of memory in bytecode VM\n");
+        cp_abort();
+    }
+    memcpy(out, s, n);
+    return out;
+}
+
+static void vm_rethrow_message(Vm *vm, char *msg) {
+    if (!msg) msg = vm_strdup("");
+    if (strcmp(msg, "KeyboardInterrupt") == 0) cp_sigint_mark_exit();
+    cp_error_pos_set(vm->last_line, vm->last_col);
+    cp_report("%s", msg);
+    free(msg);
+    cp_abort();
+}
+
+static int vm_propagate_completion(Vm *vm, VmFrame *f, VmCompKind kind,
+                                   Value value, int target_ip,
+                                   int target_depth, int msg_line,
+                                   int invalid, Value *result_out) {
+    int base = f->handler_base;
+    int target_h = kind == COMP_RETURN ? base : base + target_depth;
+    if (target_h < base) target_h = base;
+    while (vm->handler_count > target_h) {
+        int idx = vm->handler_count - 1;
+        VmHandler *h = &vm->handlers[idx];
+        if (h->frame != f) break;
+        if (h->state == VH_TRY || h->state == VH_TRY_CATCH) {
+            vm_try_unregister(vm, idx);
+            if (h->finally_ip >= 0) {
+                vm_restore_signal_slots(f, h);
+                vm_handler_clear(h);
+                h->state = VH_TRY_FINALLY;
+                h->comp = kind;
+                h->comp_value = value;
+                value = value_nil();
+                h->comp_target_ip = target_ip;
+                h->comp_target_depth = target_depth;
+                h->comp_msg_line = msg_line;
+                h->comp_invalid = invalid;
+                f->ip = h->finally_ip;
+                return 0;
+            }
+            vm_restore_signal_slots(f, h);
+            vm_handler_clear(h);
+            vm->handler_count--;
+            continue;
+        }
+        if (h->state == VH_WITH_BODY) {
+            vm_try_unregister(vm, idx);
+            vm_restore_signal_slots(f, h);
+            vm_handler_clear(h);
+            h->state = VH_WITH_EXIT;
+            h->comp = kind;
+            h->comp_value = value;
+            value = value_nil();
+            h->comp_target_ip = target_ip;
+            h->comp_target_depth = target_depth;
+            h->comp_msg_line = msg_line;
+            h->comp_invalid = invalid;
+            f->ip = h->cleanup_ip;
+            return 0;
+        }
+        /* Handler cleanup yang sedang berjalan tidak seharusnya dilintasi
+         * sinyal; lepaskan secara defensif. */
+        vm_handler_clear(h);
+        vm->handler_count--;
+    }
+
+    if (kind == COMP_RETURN) {
+        if (msg_line) {
+            value_free(value);
+            cp_error_pos_set(msg_line, vm_last_col_for(vm, msg_line));
+            cp_report("Error line %d: return outside function\n", msg_line);
+            cp_abort();
+        }
+        frame_free(f);
+        vm->frame_count--;
+        if (vm->frame_count == 0) {
+            *result_out = value;
+            return 1;
+        }
+        VmFrame *caller = vm->frames[vm->frame_count - 1];
+        stack_push(caller, value);
+        return 0;
+    }
+
+    value_free(value);
+    if (invalid) {
+        cp_error_pos_set(msg_line, vm_last_col_for(vm, msg_line));
+        cp_report("Error line %d: break/continue outside while\n", msg_line);
+        cp_abort();
+    }
+    f->ip = target_ip;
+    return 0;
+}
+
+static int vm_op_return(Vm *vm, VmFrame *f, Instr in, Value *result_out) {
     Value ret = stack_pop(f);
+    if (vm->handler_count > f->handler_base) {
+        return vm_propagate_completion(vm, f, COMP_RETURN, ret, 0, 0,
+                                       in.a, 0, result_out);
+    }
+    if (in.a) {
+        value_free(ret);
+        cp_error_pos_set(in.a, vm_last_col_for(vm, in.a));
+        cp_report("Error line %d: return outside function\n", in.a);
+        cp_abort();
+    }
     frame_free(f);
     vm->frame_count--;
     if (vm->frame_count == 0) {
@@ -825,6 +1372,141 @@ static int vm_op_return(Vm *vm, VmFrame *f, Value *result_out) {
     return 0;
 }
 
+static void vm_defer_error(Vm *vm, const char *msg, int line, int col) {
+    free(vm->rethrow_msg);
+    vm->rethrow_msg = vm_strdup(msg);
+    vm->rethrow_mode = 1;
+    cp_error_pos_set(line, col);
+}
+
+static void vm_defer_exit(Vm *vm) {
+    vm->rethrow_mode = 2;
+}
+
+/* Proses longjmp dari cp_abort ke handler VM teratas yang terdaftar. */
+static void vm_process_exception(Vm *vm) {
+    int err_line = 0, err_col = 0;
+    cp_error_pos_get(&err_line, &err_col);
+    if (vm->try_mark_count <= 0) {
+        cp_report("Error: bytecode VM exception tanpa handler\n");
+        cp_abort();
+    }
+    int target = vm->try_marks[--vm->try_mark_count];
+    if (target < 0 || target >= vm->handler_count) {
+        cp_report("Error: handler exception bytecode tidak valid\n");
+        cp_abort();
+    }
+    vm_handlers_truncate(vm, target + 1);
+    VmHandler *h = &vm->handlers[target];
+    VmFrame *f = h->frame;
+    vm_restore_handler_frame(vm, h);
+    h = &vm->handlers[target];
+    int exiting = cp_exit_pending();
+
+    if (h->state == VH_TRY) {
+        if (exiting) {
+            if (h->finally_ip >= 0) {
+                vm_handler_clear(h);
+                h->state = VH_TRY_FINALLY;
+                h->comp = COMP_EXIT;
+                h->comp_err_line = err_line;
+                h->comp_err_col = err_col;
+                f->ip = h->finally_ip;
+            } else {
+                vm_handler_clear(h);
+                if (vm->handler_count == target + 1) vm->handler_count--;
+                vm_defer_exit(vm);
+            }
+            return;
+        }
+        char pending[1024];
+        snprintf(pending, sizeof pending, "%s", cp_last_error());
+        if (h->catch_ip >= 0) {
+            int cip = h->catch_ip;
+            int has_finally = h->finally_ip >= 0;
+            vm_handler_clear(h);
+            if (has_finally) {
+                h->state = VH_TRY_CATCH;
+                h->comp = COMP_NONE;
+                vm_try_register(vm, target);
+            } else if (vm->handler_count == target + 1) {
+                vm->handler_count--;
+            }
+            stack_push(f, value_string(pending, (int)strlen(pending)));
+            f->ip = cip;
+            return;
+        }
+        if (h->finally_ip >= 0) {
+            vm_handler_clear(h);
+            h->state = VH_TRY_FINALLY;
+            h->comp = COMP_ERROR;
+            h->comp_msg = vm_strdup(pending);
+            h->comp_err_line = err_line;
+            h->comp_err_col = err_col;
+            vm->last_line = err_line;
+            vm->last_col = err_col;
+            f->ip = h->finally_ip;
+            return;
+        }
+        vm_handler_clear(h);
+        if (vm->handler_count == target + 1) vm->handler_count--;
+        vm_defer_error(vm, pending, err_line, err_col);
+        return;
+    }
+
+    if (h->state == VH_TRY_CATCH) {
+        if (exiting) {
+            vm_handler_clear(h);
+            h->state = VH_TRY_FINALLY;
+            h->comp = COMP_EXIT;
+            h->comp_err_line = err_line;
+            h->comp_err_col = err_col;
+            f->ip = h->finally_ip;
+            return;
+        }
+        char pending[1024];
+        snprintf(pending, sizeof pending, "%s", cp_last_error());
+        vm_handler_clear(h);
+        h->state = VH_TRY_FINALLY;
+        h->comp = COMP_ERROR;
+        h->comp_msg = vm_strdup(pending);
+        h->comp_err_line = err_line;
+        h->comp_err_col = err_col;
+        vm->last_line = err_line;
+        vm->last_col = err_col;
+        f->ip = h->finally_ip;
+        return;
+    }
+
+    if (h->state == VH_WITH_BODY) {
+        vm_handler_clear(h);
+        if (exiting) {
+            h->comp = COMP_EXIT;
+        } else {
+            char pending[1024];
+            snprintf(pending, sizeof pending, "%s", cp_last_error());
+            h->comp = COMP_ERROR;
+            h->comp_msg = vm_strdup(pending);
+        }
+        h->comp_err_line = err_line;
+        h->comp_err_col = err_col;
+        vm->last_line = err_line;
+        vm->last_col = err_col;
+        h->state = VH_WITH_EXIT;
+        f->ip = h->cleanup_ip;
+        return;
+    }
+
+    vm_handler_clear(h);
+    if (vm->handler_count == target + 1) vm->handler_count--;
+    if (exiting) {
+        vm_defer_exit(vm);
+        return;
+    }
+    char pending[1024];
+    snprintf(pending, sizeof pending, "%s", cp_last_error());
+    vm_defer_error(vm, pending, err_line, err_col);
+}
 
 static void vm_op_push_kind(VmFrame *f, Instr in) {
     Proto *proto = f->proto;
@@ -1273,6 +1955,263 @@ static void vm_op_iter_next(VmFrame *f, Instr in) {
     stack_push(f, value_bool(1));
 }
 
+/* ---------- opcode try/with/unwind ---------- */
+
+static void vm_op_try_begin(Vm *vm, VmFrame *f, Instr in) {
+    VmHandler h;
+    memset(&h, 0, sizeof h);
+    h.state = VH_TRY;
+    h.frame = f;
+    h.sp = f->sp;
+    h.slot_mark = in.d;
+    h.eval_depth = eval_depth_get();
+    h.catch_ip = in.a;
+    h.finally_ip = in.b;
+    h.after_ip = in.c;
+    h.exit_slot = -1;
+    h.comp = COMP_NONE;
+    h.comp_value = value_nil();
+    int idx = vm_handler_push(vm, h);
+    vm_try_register(vm, idx);
+}
+
+static void vm_op_try_finish(Vm *vm, VmFrame *f, Instr in) {
+    (void)in;
+    if (vm->handler_count <= 0)
+        vm_error(f->proto->code[0].line, f->proto->code[0].col,
+                 "bytecode VM handler kosong");
+    int idx = vm->handler_count - 1;
+    VmHandler *h = &vm->handlers[idx];
+    if (h->state != VH_TRY && h->state != VH_TRY_CATCH)
+        vm_error(in.line, in.col, "status handler try bytecode tidak valid");
+    vm_try_unregister(vm, idx);
+    if (h->finally_ip >= 0) {
+        vm_handler_clear(h);
+        h->state = VH_TRY_FINALLY;
+        h->comp = COMP_NORMAL;
+        f->ip = h->finally_ip;
+        return;
+    }
+    int after_ip = h->after_ip;
+    vm_handler_clear(h);
+    vm->handler_count--;
+    f->ip = after_ip;
+}
+
+static int vm_op_finally_end(Vm *vm, VmFrame *f, Instr in, Value *result_out) {
+    if (vm->handler_count <= 0)
+        vm_error(in.line, in.col, "bytecode VM handler kosong");
+    VmHandler saved = vm->handlers[--vm->handler_count];
+    if (saved.state != VH_TRY_FINALLY) {
+        vm_handler_clear(&saved);
+        vm_error(in.line, in.col, "status handler finally bytecode tidak valid");
+    }
+    switch (saved.comp) {
+        case COMP_NORMAL:
+            vm_handler_clear(&saved);
+            f->ip = saved.after_ip;
+            return 0;
+        case COMP_ERROR: {
+            char *msg = saved.comp_msg;
+            saved.comp_msg = NULL;
+            vm_handler_clear(&saved);
+            vm_rethrow_message(vm, msg);
+            return 0;
+        }
+        case COMP_EXIT:
+            vm_handler_clear(&saved);
+            cp_abort();
+            return 0;
+        case COMP_RETURN:
+            return vm_propagate_completion(vm, f, COMP_RETURN,
+                                           saved.comp_value, 0, 0,
+                                           saved.comp_msg_line,
+                                           saved.comp_invalid, result_out);
+        case COMP_BREAK:
+            return vm_propagate_completion(vm, f, COMP_BREAK,
+                                           saved.comp_value,
+                                           saved.comp_target_ip,
+                                           saved.comp_target_depth,
+                                           saved.comp_msg_line,
+                                           saved.comp_invalid, result_out);
+        default:
+            vm_handler_clear(&saved);
+            vm_error(in.line, in.col, "completion finally bytecode tidak valid");
+    }
+    return 0;
+}
+
+static Value *vm_with_field(Value obj, const char *name, int len,
+                            int line, int col) {
+    cp_error_pos_set(line, col);
+    Value *v = value_dict_get(obj, name, len);
+    if (!v) {
+        cp_report("Error line %d: with protocol requires '%s' in context manager\n",
+                  line, name);
+        cp_abort();
+    }
+    if (v->type != VAL_FUNC && v->type != VAL_VM_FUNC) {
+        cp_report("Error line %d: with protocol field '%s' must be a function, got %s\n",
+                  line, name, cp_value_type_name(*v));
+        cp_abort();
+    }
+    return v;
+}
+
+static void vm_op_with_prepare(Vm *vm, VmFrame *f, Instr in) {
+    (void)vm;
+    if (in.a < 0 || in.a >= f->proto->max_slots)
+        vm_error(in.line, in.col, "slot exit with bytecode di luar batas");
+    if (f->sp <= 0)
+        vm_error(in.line, in.col, "bytecode VM stack underflow");
+    Value obj = stack_pop(f);
+    cp_cleanup_push(vm_cleanup_value_free, &obj);
+    cp_error_pos_set(in.line, in.col);
+    if (obj.type != VAL_DICT) {
+        cp_report("Error line %d: with protocol requires a dictionary with "
+                  "'__enter__' and '__exit__', got %s\n",
+                  in.line, cp_value_type_name(obj));
+        cp_abort();
+    }
+    Value *enter = vm_with_field(obj, "__enter__", 9, in.line, in.col);
+    Value *exitp = vm_with_field(obj, "__exit__", 8, in.line, in.col);
+    Value exit_copy = value_copy(*exitp);
+    Value enter_copy = value_copy(*enter);
+    value_free(f->slots[in.a]);
+    f->slots[in.a] = exit_copy;
+    f->initialized[in.a] = 1;
+    cp_cleanup_pop(1);
+    stack_push(f, enter_copy);
+}
+
+static void vm_op_with_push(Vm *vm, VmFrame *f, Instr in) {
+    VmHandler h;
+    memset(&h, 0, sizeof h);
+    h.state = VH_WITH_BODY;
+    h.frame = f;
+    h.sp = f->sp;
+    h.slot_mark = in.a;
+    h.eval_depth = eval_depth_get();
+    h.cleanup_ip = in.c;
+    h.after_ip = in.d;
+    h.exit_slot = in.b;
+    h.comp = COMP_NONE;
+    h.comp_value = value_nil();
+    int idx = vm_handler_push(vm, h);
+    vm_try_register(vm, idx);
+}
+
+static void vm_op_with_normal(Vm *vm, VmFrame *f, Instr in) {
+    if (vm->handler_count <= 0)
+        vm_error(in.line, in.col, "bytecode VM handler kosong");
+    int idx = vm->handler_count - 1;
+    VmHandler *h = &vm->handlers[idx];
+    if (h->state != VH_WITH_BODY)
+        vm_error(in.line, in.col, "status handler with bytecode tidak valid");
+    vm_try_unregister(vm, idx);
+    vm_handler_clear(h);
+    h->state = VH_WITH_EXIT;
+    h->comp = COMP_NORMAL;
+    f->ip = h->cleanup_ip;
+}
+
+static void vm_op_with_exit_arg(Vm *vm, VmFrame *f, Instr in) {
+    if (vm->handler_count <= 0)
+        vm_error(in.line, in.col, "bytecode VM handler kosong");
+    VmHandler *h = &vm->handlers[vm->handler_count - 1];
+    if (h->state != VH_WITH_EXIT)
+        vm_error(in.line, in.col, "status handler with bytecode tidak valid");
+    switch (h->comp) {
+        case COMP_ERROR: {
+            const char *msg = h->comp_msg ? h->comp_msg : "";
+            stack_push(f, value_string(msg, (int)strlen(msg)));
+            break;
+        }
+        case COMP_EXIT:
+            stack_push(f, value_string("exit", 4));
+            break;
+        default:
+            stack_push(f, value_nil());
+            break;
+    }
+}
+
+static int vm_op_with_exit_end(Vm *vm, VmFrame *f, Instr in,
+                               Value *result_out) {
+    if (vm->handler_count <= 0)
+        vm_error(in.line, in.col, "bytecode VM handler kosong");
+    VmHandler saved = vm->handlers[--vm->handler_count];
+    if (saved.state != VH_WITH_EXIT) {
+        vm_handler_clear(&saved);
+        vm_error(in.line, in.col, "status handler with exit bytecode tidak valid");
+    }
+    switch (saved.comp) {
+        case COMP_NORMAL:
+            vm_handler_clear(&saved);
+            f->ip = saved.after_ip;
+            return 0;
+        case COMP_ERROR: {
+            char *msg = saved.comp_msg;
+            saved.comp_msg = NULL;
+            vm_handler_clear(&saved);
+            vm_rethrow_message(vm, msg);
+            return 0;
+        }
+        case COMP_EXIT:
+            vm_handler_clear(&saved);
+            cp_abort();
+            return 0;
+        case COMP_RETURN:
+            return vm_propagate_completion(vm, f, COMP_RETURN,
+                                           saved.comp_value, 0, 0,
+                                           saved.comp_msg_line,
+                                           saved.comp_invalid, result_out);
+        case COMP_BREAK:
+            return vm_propagate_completion(vm, f, COMP_BREAK,
+                                           saved.comp_value,
+                                           saved.comp_target_ip,
+                                           saved.comp_target_depth,
+                                           saved.comp_msg_line,
+                                           saved.comp_invalid, result_out);
+        default:
+            vm_handler_clear(&saved);
+            vm_error(in.line, in.col, "completion with bytecode tidak valid");
+    }
+    return 0;
+}
+
+static int vm_op_unwind_jump(Vm *vm, VmFrame *f, Instr in,
+                             Value *result_out) {
+    return vm_propagate_completion(vm, f, COMP_BREAK, value_nil(),
+                                   in.a, in.b, 0, 0, result_out);
+}
+
+static int vm_op_break_outside(Vm *vm, VmFrame *f, Instr in,
+                               Value *result_out) {
+    vm->last_line = in.line;
+    vm->last_col = in.col;
+    return vm_propagate_completion(vm, f, COMP_BREAK, value_nil(),
+                                   -1, 0, in.a, 1, result_out);
+}
+
+static void vm_op_finally_violation(Vm *vm, VmFrame *f, Instr in) {
+    if (in.a == 0) {
+        if (f->sp > 0) {
+            Value v = stack_pop(f);
+            value_free(v);
+        }
+        cp_error_pos_set(in.b, vm_last_col_for(vm, in.b));
+        cp_report("Error line %d: return inside finally is not allowed\n", in.b);
+        cp_abort();
+    }
+    vm->last_line = in.line;
+    vm->last_col = in.col;
+    cp_error_pos_set(in.b, vm_last_col_for(vm, in.b));
+    cp_report("Error line %d: break/continue inside finally is not allowed\n",
+              in.b);
+    cp_abort();
+}
+
 /* ---------- eksekusi ---------- */
 
 /* Apakah instruksi ini mewakili node/operasi AST yang memperbarui g_err_pos
@@ -1292,6 +2231,8 @@ static int vm_op_updates_last(VmOp op, Instr in) {
         case OP_CALL:
         case OP_CALL_KW:
         case OP_CALL_METHOD:
+        case OP_CALL_PREP:
+        case OP_MEMBER_PREP:
         case OP_SET_LOCAL:
         case OP_SET_UPVALUE:
         case OP_SET_GLOBAL:
@@ -1315,7 +2256,7 @@ static int vm_op_updates_last(VmOp op, Instr in) {
     }
 }
 
-static void vm_exec(Vm *vm, Value *result_out) {
+static void vm_exec_run(Vm *vm, Value *result_out) {
     while (vm->frame_count > 0) {
         VmFrame *f = vm->frames[vm->frame_count - 1];
         Proto *proto = f->proto;
@@ -1405,6 +2346,12 @@ static void vm_exec(Vm *vm, Value *result_out) {
             case OP_JUMP_IF_TRUE:
                 vm_op_jump_if(f, in, 1);
                 break;
+            case OP_CALL_PREP:
+                vm_op_call_prep(f, in);
+                break;
+            case OP_MEMBER_PREP:
+                vm_op_member_prep(f, in);
+                break;
             case OP_CALL:
             case OP_CALL_KW:
             case OP_CALL_METHOD:
@@ -1445,7 +2392,7 @@ static void vm_exec(Vm *vm, Value *result_out) {
                 vm_op_set_member(f, in);
                 break;
             case OP_RETURN:
-                if (vm_op_return(vm, f, result_out)) return;
+                if (vm_op_return(vm, f, in, result_out)) return;
                 break;
             case OP_ITER_INIT:
                 vm_op_iter_init(vm, f, in);
@@ -1455,6 +2402,39 @@ static void vm_exec(Vm *vm, Value *result_out) {
                 break;
             case OP_RUNTIME_ERROR:
                 vm_op_runtime_error(vm, in);
+                break;
+            case OP_TRY_BEGIN:
+                vm_op_try_begin(vm, f, in);
+                break;
+            case OP_TRY_FINISH:
+                vm_op_try_finish(vm, f, in);
+                break;
+            case OP_FINALLY_END:
+                if (vm_op_finally_end(vm, f, in, result_out)) return;
+                break;
+            case OP_WITH_PREPARE:
+                vm_op_with_prepare(vm, f, in);
+                break;
+            case OP_WITH_PUSH:
+                vm_op_with_push(vm, f, in);
+                break;
+            case OP_WITH_NORMAL:
+                vm_op_with_normal(vm, f, in);
+                break;
+            case OP_WITH_EXIT_ARG:
+                vm_op_with_exit_arg(vm, f, in);
+                break;
+            case OP_WITH_EXIT_END:
+                if (vm_op_with_exit_end(vm, f, in, result_out)) return;
+                break;
+            case OP_UNWIND_JUMP:
+                if (vm_op_unwind_jump(vm, f, in, result_out)) return;
+                break;
+            case OP_BREAK_OUTSIDE:
+                if (vm_op_break_outside(vm, f, in, result_out)) return;
+                break;
+            case OP_FINALLY_VIOLATION:
+                vm_op_finally_violation(vm, f, in);
                 break;
             default:
                 vm_error(in.line, in.col, "opcode bytecode tidak dikenal (%d)",
@@ -1466,6 +2446,31 @@ static void vm_exec(Vm *vm, Value *result_out) {
         }
         if (vm->frame_count > 0)
             cp_co_checkpoint();
+    }
+}
+
+static void vm_deliver_rethrow(Vm *vm) {
+    int mode = vm->rethrow_mode;
+    vm->rethrow_mode = 0;
+    if (mode == 2) cp_abort();
+    char *msg = vm->rethrow_msg;
+    vm->rethrow_msg = NULL;
+    if (msg && strcmp(msg, "KeyboardInterrupt") == 0)
+        cp_sigint_mark_exit();
+    cp_report("%s", msg ? msg : "");
+    free(msg);
+    cp_abort();
+}
+
+static void vm_exec(Vm *vm, Value *result_out) {
+    Value *volatile out = result_out;
+    for (;;) {
+        if (setjmp(vm->jmp) == 0) {
+            if (vm->rethrow_mode) vm_deliver_rethrow(vm);
+            vm_exec_run(vm, out);
+            return;
+        }
+        vm_process_exception(vm);
     }
 }
 

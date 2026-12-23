@@ -47,6 +47,8 @@ typedef enum {
     OP_CALL_KW,        /* a = argc, b = indeks CallSpec (argumen keyword) */
     OP_CALL_METHOD,    /* a = argc, b = indeks konstanta nama member,
                           c = indeks CallSpec atau -1 */
+    OP_CALL_PREP,      /* a = argc, b = CallSpec (-1), c = konstanta nama ident */
+    OP_MEMBER_PREP,    /* a = argc, b = konstanta nama member, c = CallSpec (-1) */
     OP_ARRAY,          /* a = jumlah elemen */
     OP_TUPLE,          /* a = jumlah elemen */
     OP_DICT,           /* a = jumlah pasangan key/value */
@@ -64,6 +66,17 @@ typedef enum {
     OP_ITER_INIT,      /* a = slot iterable, b = slot index, c = slot count */
     OP_ITER_NEXT,      /* a = slot iterable, b = slot index, c = slot var, d = slot count; push bool */
     OP_RUNTIME_ERROR,  /* a = jenis error (0 return, 1 break/continue), b = baris pesan */
+    OP_TRY_BEGIN,      /* a = catch ip (-1), b = finally ip (-1), c = after ip, d = slot mark */
+    OP_TRY_FINISH,     /* selesai normal blok try/catch */
+    OP_FINALLY_END,    /* selesai blok finally; lanjutkan completion */
+    OP_WITH_PREPARE,   /* a = slot exit; pop obj, validasi, simpan exit, push enter */
+    OP_WITH_PUSH,      /* a = slot mark, b = slot exit, c = cleanup ip, d = after ip */
+    OP_WITH_NORMAL,    /* selesai normal body with -> cleanup */
+    OP_WITH_EXIT_ARG,  /* push arg __exit__ sesuai completion handler teratas */
+    OP_WITH_EXIT_END,  /* selesai cleanup with; lanjutkan completion */
+    OP_UNWIND_JUMP,    /* a = target ip, b = target kedalaman handler relatif frame */
+    OP_BREAK_OUTSIDE,  /* a = baris pesan top-level break/continue */
+    OP_FINALLY_VIOLATION, /* a = 0 return / 1 break, b = baris blok finally */
     OP_OP_COUNT
 } VmOp;
 
