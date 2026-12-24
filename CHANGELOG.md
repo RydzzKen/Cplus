@@ -2,26 +2,26 @@
 
 ## [2.0.0] - 2026-12-24
 
-Generasi 2: backend bytecode VM menjadi default, dengan `.cpc` dan cache bytecode.
+Generation 2: the bytecode VM backend is now the default, with `.cpc` and bytecode caching.
 
 ### Added
 
-- Backend bytecode VM untuk eksekusi script `.cp` (default), dengan fallback interpreter AST lewat `--ast`.
-- Format bytecode `.cpc` (compile/execute), deteksi file `.cpc` langsung, dan dukungan prefiks shebang saat menjalankan `.cpc`.
-- `cplus compile <file.cp> -o <file.cpc>` otomatis menulis shebang ke path `cplus` aktif dan membuat output executable.
-- Cache bytecode otomatis `.cpcache/bytecode/` untuk run VM dan modul import; validasi versi format/build + metadata sumber, fallback aman saat stale/corrupt/read-only.
-- Opsi CLI `--vm`, `--ast`, `--no-cache`, `--cache-dir`, serta env `CPLUS_NO_CACHE` dan `CPLUS_CACHE_DIR`.
+- Bytecode VM backend for running `.cp` scripts (default), with the AST interpreter available as a fallback via `--ast`.
+- `.cpc` bytecode format (compile/execute), direct `.cpc` file detection, and shebang-prefix support when running `.cpc` files.
+- `cplus compile <file.cp> -o <file.cpc>` now writes a shebang pointing to the active `cplus` executable and makes the output executable.
+- Automatic bytecode cache in `.cpcache/bytecode/` for VM runs and imported modules; validated against format/build version and source metadata, with safe fallback when stale, corrupt, or read-only.
+- CLI options `--vm`, `--ast`, `--no-cache`, `--cache-dir`, and environment variables `CPLUS_NO_CACHE` and `CPLUS_CACHE_DIR`.
 
 ### Changed
 
-- `cplus <file.cp>` sekarang memakai backend VM secara default; gunakan `--ast` bila perlu jalur AST. REPL tetap memakai jalur AST.
-- `make test` juga menjalankan paritas AST↔VM.
-- Optimasi VM: fast-path operasi biner numerik dan inline opcode hot; benchmark VM kini lebih cepat dari AST.
+- `cplus <file.cp>` now uses the VM backend by default; use `--ast` to run through the AST interpreter. The REPL continues to use the AST path.
+- `make test` now also runs AST↔VM parity checks.
+- VM optimizations: numeric binary-operation fast paths and hot-opcode inlining; the VM is now faster than the AST interpreter in benchmarks.
 
-### Kompatibilitas
+### Notes
 
-- Versi rilis C+ (`2.0.0`) terpisah dari versi format `.cpc` (`CPC_FORMAT_VERSION`); `.cpc` tervalidasi terhadap format, build hash, dan arsitektur/endian (little-endian 64-bit).
-- `.cpc` bukan paket standalone; file hasil compile membutuhkan `cplus` yang kompatibel.
+- The C+ release version (`2.0.0`) is independent of the `.cpc` format version (`CPC_FORMAT_VERSION`); `.cpc` files are validated against format, build hash, and architecture/endianness (little-endian 64-bit).
+- `.cpc` is not a standalone package; compiled files require a compatible `cplus` binary.
 
 ## [1.8.5] - 2026-12-20
 
