@@ -5015,11 +5015,10 @@ out=$("$CPLUS" execute "$CPC_TMP/hello.cpc" 2>&1)
 # direct .cpc
 out=$("$CPLUS" "$CPC_TMP/hello.cpc" 2>&1)
 [ "$out" = "hello cpc" ] || { echo "GAGAL direct cpc: $out"; exit 1; }
-# shebang-prefixed cpc
-printf '#!/usr/bin/env %s\n' "$CPLUS" > "$CPC_TMP/shebang.cpc"
-cat "$CPC_TMP/hello.cpc" >> "$CPC_TMP/shebang.cpc"
-chmod +x "$CPC_TMP/shebang.cpc"
-out=$("$CPLUS" "$CPC_TMP/shebang.cpc" 2>&1)
+# shebang-prefixed cpc (compile menghasilkan shebang + executable otomatis)
+head -n 1 "$CPC_TMP/hello.cpc" | grep -q '^#!' || { echo "GAGAL shebang cpc: shebang hilang"; exit 1; }
+[ -x "$CPC_TMP/hello.cpc" ] || { echo "GAGAL shebang cpc: file tidak executable"; exit 1; }
+out=$("$CPC_TMP/hello.cpc" 2>&1)
 [ "$out" = "hello cpc" ] || { echo "GAGAL shebang cpc: $out"; exit 1; }
 # execute tanpa source .cp
 rm -f "$CPC_TMP/hello.cp"
@@ -5089,10 +5088,10 @@ rm -rf "$CPC_TMP/collcache"
 [ ! -d "$CPC_TMP/a/.cpcache" ] || { echo "GAGAL compile -o menulis cache"; exit 1; }
 # verifier: versi/build mismatch ditolak
 cp "$CPC_TMP/out.cpc" "$CPC_TMP/badver.cpc"
-python3 -c "p='$CPC_TMP/badver.cpc'; b=bytearray(open(p,'rb').read()); b[4]=99; open(p,'wb').write(b)"
+python3 -c "p='$CPC_TMP/badver.cpc'; b=bytearray(open(p,'rb').read()); off=b.find(b'CPC\\0'); b[off+4]=99; open(p,'wb').write(b)"
 if "$CPLUS" execute "$CPC_TMP/badver.cpc" >/dev/null 2>&1; then echo "GAGAL versi mismatch harus ditolak"; exit 1; fi
 cp "$CPC_TMP/out.cpc" "$CPC_TMP/badbuild.cpc"
-python3 -c "p='$CPC_TMP/badbuild.cpc'; b=bytearray(open(p,'rb').read()); b[12]^=0xFF; open(p,'wb').write(b)"
+python3 -c "p='$CPC_TMP/badbuild.cpc'; b=bytearray(open(p,'rb').read()); off=b.find(b'CPC\\0'); b[off+12]^=0xFF; open(p,'wb').write(b)"
 if "$CPLUS" execute "$CPC_TMP/badbuild.cpc" >/dev/null 2>&1; then echo "GAGAL build mismatch harus ditolak"; exit 1; fi
 # cache read-only fallback
 mkdir -p "$CPC_TMP/ro"

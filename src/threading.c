@@ -400,7 +400,7 @@ static Value *sync_copy_args(int line, const char *fn, Value v, int *out_nargs) 
 }
 
 static void sync_need_function(int line, const char *fn, Value v) {
-    if (v.type != VAL_FUNC || !v.fn) {
+    if (!((v.type == VAL_FUNC && v.fn) || (v.type == VAL_VM_FUNC && v.vmfn))) {
         cp_report("Error line %d: threading.%s() requires a function\n",
                   line, fn);
         cp_abort();

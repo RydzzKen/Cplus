@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "supervisor.h"
+#include "vm.h"
 #include "ast.h"
 #include "coroutine.h"
 #include "error.h"
@@ -188,11 +189,18 @@ static Value need_function(int line, const char *name, Value v, const char *what
     if (v.type == VAL_BUILTIN)
         sup_report(line, name, "requires %s to be a user-defined function, not a builtin",
                    what);
-    if (v.type != VAL_FUNC || !v.fn)
-        sup_report(line, name, "requires %s to be a function, got %s",
-                   what, sup_type_name(v));
-    if (v.fn->is_async)
-        sup_report(line, name, "requires %s to be a regular fn, not async fn", what);
+    if (v.type == VAL_FUNC && v.fn) {
+        if (v.fn->is_async)
+            sup_report(line, name, "requires %s to be a regular fn, not async fn", what);
+        return v;
+    }
+    if (v.type == VAL_VM_FUNC && v.vmfn) {
+        if (vm_value_func_is_async(v))
+            sup_report(line, name, "requires %s to be a regular fn, not async fn", what);
+        return v;
+    }
+    sup_report(line, name, "requires %s to be a function, got %s",
+               what, sup_type_name(v));
     return v;
 }
 

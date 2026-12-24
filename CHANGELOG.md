@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.0.0] - 2026-12-24
+
+Generasi 2: backend bytecode VM menjadi default, dengan `.cpc` dan cache bytecode.
+
+### Added
+
+- Backend bytecode VM untuk eksekusi script `.cp` (default), dengan fallback interpreter AST lewat `--ast`.
+- Format bytecode `.cpc` (compile/execute), deteksi file `.cpc` langsung, dan dukungan prefiks shebang saat menjalankan `.cpc`.
+- `cplus compile <file.cp> -o <file.cpc>` otomatis menulis shebang ke path `cplus` aktif dan membuat output executable.
+- Cache bytecode otomatis `.cpcache/bytecode/` untuk run VM dan modul import; validasi versi format/build + metadata sumber, fallback aman saat stale/corrupt/read-only.
+- Opsi CLI `--vm`, `--ast`, `--no-cache`, `--cache-dir`, serta env `CPLUS_NO_CACHE` dan `CPLUS_CACHE_DIR`.
+
+### Changed
+
+- `cplus <file.cp>` sekarang memakai backend VM secara default; gunakan `--ast` bila perlu jalur AST. REPL tetap memakai jalur AST.
+- `make test` juga menjalankan paritas AST↔VM.
+- Optimasi VM: fast-path operasi biner numerik dan inline opcode hot; benchmark VM kini lebih cepat dari AST.
+
+### Kompatibilitas
+
+- Versi rilis C+ (`2.0.0`) terpisah dari versi format `.cpc` (`CPC_FORMAT_VERSION`); `.cpc` tervalidasi terhadap format, build hash, dan arsitektur/endian (little-endian 64-bit).
+- `.cpc` bukan paket standalone; file hasil compile membutuhkan `cplus` yang kompatibel.
+
 ## [1.8.5] - 2026-12-20
 
 ### Added

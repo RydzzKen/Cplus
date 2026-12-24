@@ -817,8 +817,6 @@ static int vm_fn_is_async(Value fn) {
 
 static Value vm_spawn_task(Value fn, Value *args, const char *const *names,
                            const int *lens, int nargs, int line) {
-    int has_kw = 0;
-    if (names) for (int i = 0; i < nargs; i++) if (names[i]) { has_kw = 1; break; }
     if (fn.type == VAL_BUILTIN) {
         cp_error_pos_set(line, 0);
         cp_report("Error line %d: spawn() cannot spawn a builtin function\n", line);
@@ -831,132 +829,30 @@ static Value vm_spawn_task(Value fn, Value *args, const char *const *names,
         cp_abort();
     }
 
-    /* Normalisasi argumen (positional + keyword) ke array posisi parameter.
-     * cp_co_spawn hanya menerima argumen positional. */
-    int pcount = 0;
-    int preq = 0;
-    const char **pnames = NULL;
-    const int *plens = NULL;
-    const char *pname_storage[64];
-    int plen_storage[64];
-    if (fn.type == VAL_VM_FUNC && fn.vmfn) {
-        Proto *p = ((VmClosure *)fn.vmfn)->proto;
-        pcount = p->param_count;
-        preq = p->required_params;
-        pnames = (const char **)p->param_names;
-        plens = p->param_name_lens;
-    } else {
-        Node *f = fn.fn;
-        pcount = f->arg_count;
-        preq = f->arg_count;
-        for (int i = 0; i < f->arg_count; i++) {
-            if (f->args[i]->value) { preq = i; break; }
-        }
-        if (pcount <= 64) {
-            for (int i = 0; i < pcount; i++) {
-                pname_storage[i] = f->args[i]->name;
-                plen_storage[i] = f->args[i]->name_len;
-            }
-            pnames = pname_storage;
-            plens = plen_storage;
-        }
-    }
-
-    /* kasus sederhana tanpa kw: validasi arity seperti biasa */
-    if (!has_kw) {
-        if (nargs < preq || nargs > pcount) {
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
-                      line, preq, pcount, nargs);
-            cp_abort();
-        }
-        Value *copy = nargs > 0 ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
-        if (nargs > 0 && !copy) { cp_error_pos_set(line, 0); cp_report("Error line %d: out of memory\n", line); cp_abort(); }
-        for (int i = 0; i < nargs; i++) copy[i] = value_copy(args[i]);
-        Value fn_copy = value_copy(fn);
-        int id = cp_co_spawn(fn_copy, copy, nargs);
-        if (id < 0) { cp_error_pos_set(line, 0); cp_report("Error line %d: could not create async task\n", line); cp_abort(); }
-        return value_task(id);
-    }
-
-    /* kwarg: butuh nama parameter */
-    if (!pnames || !plens) {
-        cp_error_pos_set(line, 0);
-        cp_report("Error line %d: async call with keyword arguments is not supported for this function\n", line);
-        cp_abort();
-    }
-
-    int npos = 0;
-    while (npos < nargs && !(names && names[npos])) npos++;
-    if (npos > pcount) {
-        cp_error_pos_set(line, 0);
-        cp_report("Error line %d: function expects at most %d argument(s), got %d positional\n", line, pcount, npos);
-        cp_abort();
-    }
-    Value *copy = pcount > 0 ? malloc(sizeof(Value) * (size_t)pcount) : NULL;
-    char *provided = pcount > 0 ? calloc((size_t)pcount, 1) : NULL;
-    if ((pcount > 0 && (!copy || !provided))) {
-        free(copy); free(provided);
+    Value *copy = nargs > 0 ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
+    const char **names_copy = NULL;
+    int *lens_copy = NULL;
+    if (nargs > 0 && !copy) {
         cp_error_pos_set(line, 0); cp_report("Error line %d: out of memory\n", line); cp_abort();
     }
-    for (int i = 0; i < pcount; i++) copy[i] = value_nil();
-    for (int i = 0; i < npos; i++) { copy[i] = value_copy(args[i]); provided[i] = 1; }
-    for (int i = npos; i < nargs; i++) {
-        if (!(names && names[i])) {
-            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
-            free(copy); free(provided);
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: positional argument follows keyword argument\n", line);
-            cp_abort();
+    if (names) {
+        names_copy = malloc(sizeof(char *) * (size_t)nargs);
+        lens_copy = malloc(sizeof(int) * (size_t)nargs);
+        if ((!names_copy || !lens_copy) && nargs > 0) {
+            free(copy); free(names_copy); free(lens_copy);
+            cp_error_pos_set(line, 0); cp_report("Error line %d: out of memory\n", line); cp_abort();
         }
-        const char *nm = names[i];
-        int nl = lens ? lens[i] : (int)strlen(nm);
-        int idx = -1;
-        for (int j = 0; j < pcount; j++) {
-            if (plens[j] == nl && memcmp(pnames[j], nm, (size_t)nl) == 0) { idx = j; break; }
-        }
-        if (idx < 0) {
-            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
-            free(copy); free(provided);
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: function got an unexpected keyword argument '%.*s'\n", line, nl, nm);
-            cp_abort();
-        }
-        if (idx < npos || provided[idx]) {
-            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
-            free(copy); free(provided);
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: function got multiple values for argument '%.*s'\n", line, nl, nm);
-            cp_abort();
-        }
-        copy[idx] = value_copy(args[i]);
-        provided[idx] = 1;
-    }
-    for (int i = 0; i < preq; i++) {
-        if (!provided[i]) {
-            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
-            free(copy); free(provided);
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: function missing required argument '%.*s'\n", line, plens[i], pnames[i]);
-            cp_abort();
+        for (int i = 0; i < nargs; i++) {
+            names_copy[i] = names[i];
+            lens_copy[i] = lens ? lens[i] : (names[i] ? (int)strlen(names[i]) : 0);
         }
     }
-    /* Jika ada parameter default yang tidak diisi, kita belum bisa evaluasi
-     * default di jalur spawn; tolak dengan pesan jelas. */
-    for (int i = preq; i < pcount; i++) {
-        if (!provided[i]) {
-            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
-            free(copy); free(provided);
-            cp_error_pos_set(line, 0);
-            cp_report("Error line %d: async call with keyword arguments/default parameter '%.*s' is not supported yet in VM\n",
-                      line, plens[i], pnames[i]);
-            cp_abort();
-        }
-    }
-    free(provided);
+    for (int i = 0; i < nargs; i++) copy[i] = value_copy(args[i]);
+
     Value fn_copy = value_copy(fn);
-    int id = cp_co_spawn(fn_copy, copy, pcount);
+    int id = cp_co_spawn_ex(fn_copy, copy, nargs, names_copy, lens_copy);
     if (id < 0) {
+        free(names_copy); free(lens_copy);
         cp_error_pos_set(line, 0);
         cp_report("Error line %d: could not create async task\n", line);
         cp_abort();
@@ -1337,21 +1233,6 @@ static int vm_iter_next(Value iterable, int64_t idx, Value *out,
 
 
 
-static void vm_op_pop(VmFrame *f) {
-    Value v = stack_pop(f);
-    value_free(v);
-}
-
-static void vm_op_set_local(VmFrame *f, Instr in) {
-    Proto *proto = f->proto;
-    if (in.a < 0 || in.a >= proto->max_slots)
-        vm_error(in.line, in.col, "slot lokal bytecode di luar batas");
-    Value v = stack_pop(f);
-    value_free(f->slots[in.a]);
-    f->slots[in.a] = v;
-    f->initialized[in.a] = 1;
-}
-
 static void vm_op_set_upvalue(VmFrame *f, Instr in) {
     if (!f->closure || in.a < 0 ||
         in.a >= f->closure->proto->upvalue_count)
@@ -1420,14 +1301,6 @@ static void vm_op_not(VmFrame *f) {
     int truth = cp_value_truthy(v);
     value_free(v);
     stack_push(f, value_bool(!truth));
-}
-
-static void vm_op_jump_if(VmFrame *f, Instr in, int jump_true) {
-    Value v = stack_pop(f);
-    int truth = cp_value_truthy(v);
-    value_free(v);
-    if ((truth && jump_true) || (!truth && !jump_true))
-        f->ip = in.a;
 }
 
 static void vm_restore_signal_slots(VmFrame *f, VmHandler *h) {
@@ -1707,24 +1580,6 @@ static void vm_process_exception(Vm *vm) {
     vm_defer_error(vm, pending, err_line, err_col);
 }
 
-static void vm_op_push_kind(VmFrame *f, Instr in) {
-    Proto *proto = f->proto;
-    switch ((VmOp)in.op) {
-        case OP_NIL: stack_push(f, value_nil()); break;
-        case OP_TRUE: stack_push(f, value_bool(1)); break;
-        case OP_FALSE: stack_push(f, value_bool(0)); break;
-        case OP_CONST:
-            stack_push(f, value_copy(*proto_const(proto, in.a, in.line, in.col)));
-            break;
-        case OP_PROVIDED:
-            if (in.a < 0 || in.a >= proto->max_slots)
-                vm_error(in.line, in.col, "slot parameter bytecode di luar batas");
-            stack_push(f, value_bool(f->provided[in.a] ? 1 : 0));
-            break;
-        default: break;
-    }
-}
-
 static void vm_op_push_from_slot(VmFrame *f, Instr in) {
     Proto *proto = f->proto;
     switch ((VmOp)in.op) {
@@ -1767,9 +1622,99 @@ static void vm_op_push_from_slot(VmFrame *f, Instr in) {
 
 /* ---------- helper opcode (frame C kecil untuk rekursi mendalam) ---------- */
 
+static int vm_checked_add(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a + (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+static int vm_checked_sub(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a - (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+static int vm_checked_mul(int64_t a, int64_t b, int64_t *out) {
+    __int128 r = (__int128)a * (__int128)b;
+    if (r > INT64_MAX || r < INT64_MIN) return 0;
+    *out = (int64_t)r;
+    return 1;
+}
+static void vm_overflow_abort_line(int line) {
+    cp_report("Error line %d: integer overflow\n", line);
+    cp_abort();
+}
+
 static void vm_op_binary(VmFrame *f, Instr in) {
     Value r = stack_pop(f);
     Value l = stack_pop(f);
+
+    /* fast path angka/bool umum: hindari overhead cleanup+dispatch umum */
+    if ((l.type == VAL_NUMBER || l.type == VAL_FLOAT) &&
+        (r.type == VAL_NUMBER || r.type == VAL_FLOAT)) {
+        int both_int = (l.type == VAL_NUMBER && r.type == VAL_NUMBER);
+        double lv = l.type == VAL_FLOAT ? l.fval : (double)l.ival;
+        double rv = r.type == VAL_FLOAT ? r.fval : (double)r.ival;
+        switch ((VmOp)in.op) {
+            case OP_ADD:
+                if (both_int) {
+                    int64_t v;
+                    if (!vm_checked_add(l.ival, r.ival, &v)) { cp_error_pos_set(in.line, in.col); vm_overflow_abort_line(in.line); }
+                    stack_push(f, value_number(v));
+                } else stack_push(f, value_float(lv + rv));
+                return;
+            case OP_SUB:
+                if (both_int) {
+                    int64_t v;
+                    if (!vm_checked_sub(l.ival, r.ival, &v)) { cp_error_pos_set(in.line, in.col); vm_overflow_abort_line(in.line); }
+                    stack_push(f, value_number(v));
+                } else stack_push(f, value_float(lv - rv));
+                return;
+            case OP_MUL:
+                if (both_int) {
+                    int64_t v;
+                    if (!vm_checked_mul(l.ival, r.ival, &v)) { cp_error_pos_set(in.line, in.col); vm_overflow_abort_line(in.line); }
+                    stack_push(f, value_number(v));
+                } else stack_push(f, value_float(lv * rv));
+                return;
+            case OP_DIV:
+                if (rv == 0.0) { cp_error_pos_set(in.line, in.col); cp_report("Error line %d: division by zero\n", in.line); cp_abort(); }
+                if (both_int) {
+                    if (l.ival == INT64_MIN && r.ival == -1) { cp_error_pos_set(in.line, in.col); vm_overflow_abort_line(in.line); }
+                    stack_push(f, value_number(l.ival / r.ival));
+                } else stack_push(f, value_float(lv / rv));
+                return;
+            case OP_MOD:
+                if (both_int) {
+                    if (r.ival == 0) { cp_error_pos_set(in.line, in.col); cp_report("Error line %d: modulo by zero\n", in.line); cp_abort(); }
+                    if (l.ival == INT64_MIN && r.ival == -1) { cp_error_pos_set(in.line, in.col); vm_overflow_abort_line(in.line); }
+                    stack_push(f, value_number(l.ival % r.ival));
+                    return;
+                }
+                break; /* float mod: jatuh ke jalur umum */
+            case OP_LT:
+                stack_push(f, value_bool(both_int ? (l.ival < r.ival) : (lv < rv)));
+                return;
+            case OP_LE:
+                stack_push(f, value_bool(both_int ? (l.ival <= r.ival) : (lv <= rv)));
+                return;
+            case OP_GT:
+                stack_push(f, value_bool(both_int ? (l.ival > r.ival) : (lv > rv)));
+                return;
+            case OP_GE:
+                stack_push(f, value_bool(both_int ? (l.ival >= r.ival) : (lv >= rv)));
+                return;
+            case OP_EQ:
+                stack_push(f, value_bool(both_int ? (l.ival == r.ival) : (lv == rv)));
+                return;
+            case OP_NEQ:
+                stack_push(f, value_bool(both_int ? (l.ival != r.ival) : (lv != rv)));
+                return;
+            default:
+                break;
+        }
+    }
+
     cp_cleanup_push(vm_cleanup_value_free, &l);
     cp_cleanup_push(vm_cleanup_value_free, &r);
     Value out = cp_binary_apply((TokenType)token_for_vmop((VmOp)in.op),
@@ -2542,24 +2487,47 @@ static void vm_exec_run(Vm *vm, Value *result_out) {
 
         switch (op) {
             case OP_NIL:
-            case OP_TRUE:
-            case OP_FALSE:
-            case OP_CONST:
-            case OP_PROVIDED:
-                vm_op_push_kind(f, in);
+                stack_push(f, value_nil());
                 break;
-            case OP_POP:
-                vm_op_pop(f);
+            case OP_TRUE:
+                stack_push(f, value_bool(1));
+                break;
+            case OP_FALSE:
+                stack_push(f, value_bool(0));
+                break;
+            case OP_CONST:
+                stack_push(f, value_copy(*proto_const(proto, in.a, in.line, in.col)));
+                break;
+            case OP_PROVIDED:
+                if (in.a < 0 || in.a >= proto->max_slots)
+                    vm_error(in.line, in.col, "slot parameter bytecode di luar batas");
+                stack_push(f, value_bool(f->provided[in.a] ? 1 : 0));
+                break;
+            case OP_POP: {
+                Value v = stack_pop(f);
+                value_free(v);
+                break;
+            }
+            case OP_GET_LOCAL:
+                if (in.a < 0 || in.a >= proto->max_slots)
+                    vm_error(in.line, in.col, "slot lokal bytecode di luar batas");
+                stack_push(f, value_copy(f->slots[in.a]));
+                break;
+            case OP_SET_LOCAL:
+                if (in.a < 0 || in.a >= proto->max_slots)
+                    vm_error(in.line, in.col, "slot lokal bytecode di luar batas");
+                {
+                    Value v = stack_pop(f);
+                    value_free(f->slots[in.a]);
+                    f->slots[in.a] = v;
+                    f->initialized[in.a] = 1;
+                }
                 break;
             case OP_DUP:
-            case OP_GET_LOCAL:
             case OP_GET_UPVALUE:
             case OP_UPVALUE_READY:
             case OP_GET_BUILTIN:
                 vm_op_push_from_slot(f, in);
-                break;
-            case OP_SET_LOCAL:
-                vm_op_set_local(f, in);
                 break;
             case OP_SET_UPVALUE:
                 vm_op_set_upvalue(f, in);
@@ -2615,12 +2583,20 @@ static void vm_exec_run(Vm *vm, Value *result_out) {
             case OP_JUMP:
                 f->ip = in.a;
                 break;
-            case OP_JUMP_IF_FALSE:
-                vm_op_jump_if(f, in, 0);
+            case OP_JUMP_IF_FALSE: {
+                Value v = stack_pop(f);
+                int truth = cp_value_truthy(v);
+                value_free(v);
+                if (!truth) f->ip = in.a;
                 break;
-            case OP_JUMP_IF_TRUE:
-                vm_op_jump_if(f, in, 1);
+            }
+            case OP_JUMP_IF_TRUE: {
+                Value v = stack_pop(f);
+                int truth = cp_value_truthy(v);
+                value_free(v);
+                if (truth) f->ip = in.a;
                 break;
+            }
             case OP_CALL_PREP:
                 vm_op_call_prep(f, in);
                 break;
@@ -2809,6 +2785,12 @@ int vm_value_func_name(Value v, const char **name, int *len) {
     if (name) *name = cl->proto->name;
     if (len) *len = cl->proto->name_len;
     return 1;
+}
+
+int vm_value_func_is_async(Value v) {
+    if (v.type != VAL_VM_FUNC || !v.vmfn) return 0;
+    VmClosure *cl = (VmClosure *)v.vmfn;
+    return cl->proto && cl->proto->is_async;
 }
 
 Value vm_call_function(Value fn_value, Value *args, const char *const *names,

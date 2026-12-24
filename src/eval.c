@@ -984,8 +984,14 @@ Value cp_call_ast_values(Value fn_value, Value *args,
 /* Panggil Value fungsi dari scheduler / C. Argumen dipinjam (caller tetap
  * memilikinya); binding parameter mengambil salinan Value. */
 Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
+    return eval_call_value_ex(fn_value, args, NULL, NULL, nargs, line);
+}
+
+Value eval_call_value_ex(Value fn_value, const Value *args,
+                         const char *const *names, const int *lens,
+                         int nargs, int line) {
     if (fn_value.type == VAL_VM_FUNC && fn_value.vmfn) {
-        return vm_call_function(fn_value, (Value *)args, NULL, NULL,
+        return vm_call_function(fn_value, (Value *)args, names, lens,
                                 nargs, line, 1);
     }
     cp_error_pos_set(line, 1);
@@ -994,39 +1000,7 @@ Value eval_call_value(Value fn_value, const Value *args, int nargs, int line) {
                   cp_value_type_name(fn_value));
         cp_abort();
     }
-    Node *fn = fn_value.fn;
-    if (!function_arity_valid(fn, nargs, line)) cp_abort();
-    if (!eval_depth_enter(line)) cp_abort();
-
-    Value f = value_copy(fn_value);
-    cp_cleanup_push(cleanup_value_free, &f);
-    Env *scope = eval_scope_new(f.env);
-    for (int i = 0; i < fn->arg_count; i++) {
-        Value a = i < nargs
-            ? value_copy(args[i])
-            : eval_expr(fn->args[i]->value, scope);
-        env_define(scope, fn->args[i]->name, fn->args[i]->name_len, a);
-    }
-
-    Value result = value_nil();
-    for (int i = 0; i < fn->then_branch->stmt_count; i++) {
-        int sig = eval_stmt(fn->then_branch->stmts[i], scope);
-        if (sig == SIG_RETURN) {
-            result = g_ret;
-            g_ret = value_nil();
-            break;
-        }
-        if (sig != SIG_NONE) {
-            cp_report("Error line %d: break/continue outside while\n",
-                      fn->then_branch->stmts[i]->line);
-            cp_abort();
-        }
-        cp_co_checkpoint();
-    }
-    eval_depth_leave();
-    eval_scope_release(scope);
-    cp_cleanup_pop(1);
-    return result;
+    return cp_call_ast_values(fn_value, (Value *)args, names, lens, nargs, line, 1);
 }
 
 /* Nama fungsi bawaan global -> id CP_BI_*. */
@@ -1648,12 +1622,26 @@ static Value builtin_spawn(Node *call, Env *env) {
                   call->line);
         cp_abort();
     }
-    if (fn.type != VAL_FUNC) {
+    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC) {
         const char *got = cp_value_type_name(fn);
         value_free(fn);
         cp_report("Error line %d: spawn() requires a function, got %s\n",
                   call->line, got);
         cp_abort();
+    }
+    if (fn.type == VAL_VM_FUNC) {
+        /* jalur VM: jalankan target via eval_call_value yang mendukung VM. */
+        int nargs = call->arg_count - 1;
+        Value *args = nargs > 0 ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
+        for (int i = 0; i < nargs; i++) args[i] = eval_expr(call->args[i + 1], env);
+        Value fn_copy = value_copy(fn);
+        value_free(fn);
+        int id = cp_co_spawn(fn_copy, args, nargs);
+        if (id < 0) {
+            cp_report("Error line %d: could not create async task\n", call->line);
+            cp_abort();
+        }
+        return value_task(id);
     }
     return spawn_function_call(fn, call->args + 1, NULL, NULL,
                                call->arg_count - 1, env, call->line);

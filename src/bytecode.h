@@ -165,6 +165,7 @@ void program_disassemble(const Program *program, FILE *out);
 
 uint32_t cpc_build_hash(void);
 int program_save_cpc(const Program *program, const char *path);
+int program_save_cpc_executable(const Program *program, const char *path, const char *exe_path);
 Program *program_load_cpc(const char *path, char *err, size_t errcap);
 
 void cpc_cache_config(int no_cache, const char *cache_dir);

@@ -12,6 +12,9 @@ int eval_arg_count(void);
 const char *eval_arg_at(int index);   /* argumen skrip untuk argc() / arg(i) */
 /* Menjalankan Value fungsi dengan argumen yang dipinjam (thread coroutine). */
 Value eval_call_value(Value fn, const Value *args, int nargs, int line);
+Value eval_call_value_ex(Value fn, const Value *args,
+                         const char *const *names, const int *lens,
+                         int nargs, int line);
 
 /* ---------- operasi nilai inti bersama AST/VM ---------- */
 const char *cp_value_type_name(Value v);

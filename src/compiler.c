@@ -1003,8 +1003,15 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
 
 static void compile_function(FnCompiler *fc, Node *n) {
     int proto_index = -1;
-    Proto *p = program_add_proto(fc->program, &proto_index,
-                                 n->name ? n->name : "<fn>");
+    char namebuf[256];
+    const char *fname = "<fn>";
+    if (n->name && n->name_len > 0) {
+        int nl = n->name_len < (int)sizeof(namebuf) - 1 ? n->name_len : (int)sizeof(namebuf) - 1;
+        memcpy(namebuf, n->name, (size_t)nl);
+        namebuf[nl] = '\0';
+        fname = namebuf;
+    }
+    Proto *p = program_add_proto(fc->program, &proto_index, fname);
     p->is_script = 0;
     p->is_async = n->is_async ? 1 : 0;
     p->arity = n->arg_count;

@@ -1427,6 +1427,19 @@ Argumen pertama skrip adalah `arg(0)`. Semua argumen selalu berupa string; konve
 setelah nama file, argumen diteruskan ke skrip. Untuk parsing flag dan validasi tipe, pakai modul
 bawaan `argparse` (lihat [Modul argparse](#modul-argparse)).
 
+## CLI / VM
+
+```bash
+cplus main.cp                       # default VM
+cplus --ast main.cp                 # fallback AST
+cplus compile main.cp -o main.cpc   # compile bytecode
+cplus execute main.cpc arg1         # jalankan .cpc
+cplus --no-cache --vm main.cp       # tanpa cache
+cplus --cache-dir /tmp/cpcache --vm main.cp
+```
+
+Catatan: `.cpc` tervalidasi versi/build/arsitektur; cache stale/corrupt/read-only fallback ke compile normal. `--check` tidak menulis cache.
+
 ## Batasan penting
 
 - Integer 64-bit; literal di luar rentang ditolak saat parse (maksimum `9223372036854775807`;

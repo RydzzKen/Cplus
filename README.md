@@ -78,6 +78,7 @@ for i in range(10) {
 - Modul `threading` lengkap: thread sebagai objek, lock/event/condition/barrier/semaphore, timer, thread-local, `thread_cancel`, dan `switch_interval`
 - Modul `multiprocessing` untuk paralelisme multicore: `Process`, `Queue`, `Pipe`, `Pool`, sync lintas proses (`Lock`/`Event`/`Semaphore`/`Barrier`), `with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`, `Value`, `Array`, serta start method `fork`/`spawn`/`forkserver`
 - **Supervisor gaya OTP**: driver native `supervisor_native` dan paket external `supervisor` dengan strategi `one_for_one`, `one_for_all`, dan `rest_for_one`
+- **Bytecode VM** (default) dengan cache `.cpc` otomatis, fallback AST (`--ast`), dan CLI `compile`/`execute`
 - **Prompt CLI interaktif**: driver native `inquirer_native` (`read_key`, `is_tty`) dan paket external `inquirer` (`text`, `confirm`, `select`, `checkbox`, `secret`) dengan UI berwarna ala InquirerPy (`?`, `❯`, radio `◉`/`◯`) dan `KeyboardInterrupt` yang dapat ditangkap
 - Worker pool terbatas untuk operasi blocking `fs`, `shell`, dan `http`;
   evaluator tetap satu-runnable-at-a-time
@@ -1820,6 +1821,32 @@ docs/           cheat sheet dan panduan (termasuk threading dan supervisor)
 examples/       contoh program
 tests/          tes regresi (http_server.py = server lokal untuk tes modul http)
 ```
+
+## Bytecode VM dan `.cpc`
+
+`cplus` menjalankan script `.cp` dengan backend bytecode VM secara default. Gunakan `--ast` untuk fallback ke interpreter AST.
+
+```bash
+cplus main.cp                  # default VM
+cplus --ast main.cp            # fallback AST
+cplus --vm main.cp             # eksplisit VM
+cplus compile main.cp -o main.cpc
+cplus execute main.cpc arg1
+./main.cpc                     # jika prefiks shebang menunjuk ke cplus
+```
+
+Saat mode VM, `.cp` bisa memakai cache bytecode internal di `.cpcache/bytecode/` (root proyek/entry script). Cache divalidasi dengan versi format/build + metadata file sumber; cache stale/corrupt/read-only akan fallback ke compile normal.
+
+Kontrol cache:
+
+```bash
+cplus --no-cache --vm main.cp
+cplus --cache-dir /tmp/cplus-cache --vm main.cp
+CPLUS_NO_CACHE=1 cplus --vm main.cp
+CPLUS_CACHE_DIR=/tmp/cplus-cache cplus --vm main.cp
+```
+
+Catatan: `.cpc` adalah format bytecode versi/arsitektur tertentu (bukan paket standalone). `--check` tidak menulis cache. REPL tetap memakai jalur AST.
 
 ## Batasan saat ini
 

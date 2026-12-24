@@ -14,6 +14,7 @@
 #include "compiler.h"
 #include "vm.h"
 #include <errno.h>
+#include <unistd.h>
 
 #ifndef CPLUS_VERSION
 #define CPLUS_VERSION "0.0.0"
@@ -205,7 +206,7 @@ static void usage(FILE *out) {
         "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
         "  cplus compile FILE -o OUT  compile source to .cpc bytecode\n"
         "  cplus execute FILE.cpc [ARGS...]  run a compiled .cpc file\n"
-        "  cplus --vm FILE [ARGS...]  run with bytecode VM backend (auto cache)\n"
+        "  cplus --ast FILE [ARGS...] run with AST interpreter fallback\n"
         "\n"
         "Options:\n"
         "  -y, --yes         skip confirmation (update/uninstall)\n"
@@ -213,8 +214,8 @@ static void usage(FILE *out) {
         "  -e, --eval CODE   run CODE instead of a file\n"
         "  --check FILE      parse a file without evaluating it\n"
         "  --check-stdin NAME  parse stdin without evaluating it\n"
-        "  --vm              run with bytecode VM backend\n"
-        "  --ast             force AST interpreter (default)\n"
+        "  --vm              run with bytecode VM backend (default)\n"
+        "  --ast             force AST interpreter fallback\n"
         "  --no-cache        disable .cpc cache read/write\n"
         "  --cache-dir DIR   override cache directory (or CPLUS_CACHE_DIR)\n"
         "  -h, --help        show this help\n"
@@ -385,7 +386,7 @@ int main(int argc, char **argv) {
     const char *code = NULL;
     const char *check_path = NULL;
     int check_from_stdin = 0;
-    int use_vm = 0;
+    int use_vm = 1; /* default VM (Fase 5); --ast untuk fallback */
     const char *no_cache_env = getenv("CPLUS_NO_CACHE");
     int no_cache = (no_cache_env && no_cache_env[0] && strcmp(no_cache_env, "0") != 0);
     const char *cache_dir_opt = getenv("CPLUS_CACHE_DIR");
@@ -470,7 +471,18 @@ int main(int argc, char **argv) {
         Program *bc = compile_program(prog);
         snprintf(bc->source_path, sizeof bc->source_path, "%s", in);
         bc->source_text = src;
-        if (program_save_cpc(bc, out) != 0) {
+        char selfexe[4096] = "cplus";
+        {
+            ssize_t n = -1;
+#if defined(__linux__)
+            extern ssize_t readlink(const char *path, char *buf, size_t bufsiz);
+            n = readlink("/proc/self/exe", selfexe, sizeof(selfexe) - 1);
+#endif
+            if (n > 0) selfexe[n] = '\0';
+            else if (argv[0] && argv[0][0] == '/') snprintf(selfexe, sizeof selfexe, "%s", argv[0]);
+            else if (argv[0]) snprintf(selfexe, sizeof selfexe, "%s", argv[0]);
+        }
+        if (program_save_cpc_executable(bc, out, selfexe) != 0) {
             fprintf(stderr, "cplus: cannot write '%s'\n", out);
             return 1;
         }
@@ -638,9 +650,11 @@ int main(int argc, char **argv) {
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
         env_force_free(env);
-        /* jangan free bc: bisa dipakai modul (Fase 3). */
-        (void)bc;
         env_thread_cleanup();
+        if (bc) {
+            if (bc->source_text == src) bc->source_text = NULL;
+            program_free(bc);
+        }
         free(src);
         return 0;
     }

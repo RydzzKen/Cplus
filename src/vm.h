@@ -19,5 +19,6 @@ void vm_run_parsed(Node *prog, Env *globals);
 Value vm_call_function(Value fn_value, Value *args, const char *const *names,
                        const int *lens, int nargs, int line, int col);
 int vm_value_func_name(Value v, const char **name, int *len);
+int vm_value_func_is_async(Value v);
 
 #endif

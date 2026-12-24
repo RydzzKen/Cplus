@@ -53,6 +53,8 @@ typedef struct CpCo {
 
     Value fn;
     Value *args;
+    const char **arg_names;
+    int *arg_name_lens;
     int nargs;
     CpCoNativeEntry native_entry;
     void *native_arg;
@@ -246,7 +248,11 @@ static void co_entry_cleanup(CpCo *co) {
     co->fn = value_nil();
     for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
     free(co->args);
+    free(co->arg_names);
+    free(co->arg_name_lens);
     co->args = NULL;
+    co->arg_names = NULL;
+    co->arg_name_lens = NULL;
     co->nargs = 0;
 }
 
@@ -302,7 +308,7 @@ static void *co_entry(void *arg) {
             co->native_arg = NULL;
             co->native_entry = NULL;
         } else {
-            r = eval_call_value(co->fn, co->args, co->nargs, 0);
+            r = eval_call_value_ex(co->fn, co->args, co->arg_names, co->arg_name_lens, co->nargs, 0);
         }
         co->result = r;
         co->failed = 0;
@@ -327,12 +333,15 @@ static void *co_entry(void *arg) {
 }
 
 static int cp_co_spawn_common(Value fn, Value *args, int nargs,
+                              const char **arg_names, int *arg_name_lens,
                               CpCoNativeEntry entry, void *arg) {
     if (!g_inited) cp_co_init();
 
     if (nargs < 0 || (nargs > 0 && !args)) {
         value_free(fn);
+        for (int i = 0; i < nargs; i++) value_free(args[i]);
         free(args);
+        free(arg_names); free(arg_name_lens);
         free(arg);
         return -1;
     }
@@ -341,6 +350,7 @@ static int cp_co_spawn_common(Value fn, Value *args, int nargs,
         value_free(fn);
         for (int i = 0; i < nargs; i++) value_free(args[i]);
         free(args);
+        free(arg_names); free(arg_name_lens);
         free(arg);
         return -1;
     }
@@ -348,12 +358,15 @@ static int cp_co_spawn_common(Value fn, Value *args, int nargs,
         value_free(fn);
         for (int i = 0; i < nargs; i++) value_free(args[i]);
         free(args);
+        free(arg_names); free(arg_name_lens);
         free(arg);
         free(co);
         return -1;
     }
     co->fn = fn;
     co->args = args;
+    co->arg_names = arg_names;
+    co->arg_name_lens = arg_name_lens;
     co->nargs = nargs;
     co->native_entry = entry;
     co->native_arg = arg;
@@ -366,6 +379,8 @@ static int cp_co_spawn_common(Value fn, Value *args, int nargs,
         value_free(co->fn);
         for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
         free(co->args);
+        free(co->arg_names);
+        free(co->arg_name_lens);
         pthread_cond_destroy(&co->cv);
         free(co);
         return -1;
@@ -376,6 +391,8 @@ static int cp_co_spawn_common(Value fn, Value *args, int nargs,
         value_free(co->fn);
         for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
         free(co->args);
+        free(co->arg_names);
+        free(co->arg_name_lens);
         pthread_cond_destroy(&co->cv);
         free(co);
         return -1;
@@ -422,7 +439,12 @@ static int cp_co_spawn_common(Value fn, Value *args, int nargs,
 }
 
 int cp_co_spawn(Value fn, Value *args, int nargs) {
-    return cp_co_spawn_common(fn, args, nargs, NULL, NULL);
+    return cp_co_spawn_common(fn, args, nargs, NULL, NULL, NULL, NULL);
+}
+
+int cp_co_spawn_ex(Value fn, Value *args, int nargs,
+                   const char **names, int *lens) {
+    return cp_co_spawn_common(fn, args, nargs, names, lens, NULL, NULL);
 }
 
 int cp_co_spawn_native(CpCoNativeEntry entry, void *arg) {
@@ -430,7 +452,7 @@ int cp_co_spawn_native(CpCoNativeEntry entry, void *arg) {
         free(arg);
         return -1;
     }
-    return cp_co_spawn_common(value_nil(), NULL, 0, entry, arg);
+    return cp_co_spawn_common(value_nil(), NULL, 0, NULL, NULL, entry, arg);
 }
 
 void cp_co_set_finish_hook(CpCoFinishHook hook) {
@@ -517,6 +539,8 @@ int cp_co_forget(int id) {
     value_free(co->fn);
     for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
     free(co->args);
+    free(co->arg_names);
+    free(co->arg_name_lens);
     value_free(co->result);
     pthread_cond_destroy(&co->cv);
     free(co);
@@ -1183,6 +1207,8 @@ void cp_co_shutdown(void) {
         value_free(co->fn);
         for (int i = 0; i < co->nargs; i++) value_free(co->args[i]);
         free(co->args);
+        free(co->arg_names);
+        free(co->arg_name_lens);
         value_free(co->result);
         pthread_cond_destroy(&co->cv);
         if (co == g_main) {

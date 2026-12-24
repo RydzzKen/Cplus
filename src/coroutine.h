@@ -32,6 +32,8 @@ typedef struct CpCoWaitQueue CpCoWaitQueue;
 
 void  cp_co_init(void);                 /* init sekali; juga lazy saat spawn */
 int   cp_co_spawn(Value fn, Value *args, int nargs);  /* mengambil alih fn/args */
+int   cp_co_spawn_ex(Value fn, Value *args, int nargs,
+                     const char **names, int *lens);
 typedef Value (*CpCoNativeEntry)(void *arg);
 int   cp_co_spawn_native(CpCoNativeEntry entry, void *arg); /* arg berpindah ke coroutine */
 typedef void (*CpCoFinishHook)(int co_id);

@@ -347,7 +347,7 @@ static void print_usage(int line, const char *fn, Value *p) {
     Value *formatter = value_dict_get(*p, HELP_FORMATTER_KEY,
                                       HELP_FORMATTER_KEY_LEN);
     if (formatter && formatter->type != VAL_NIL) {
-        if (formatter->type != VAL_FUNC || !formatter->fn) {
+        if (!((formatter->type == VAL_FUNC && formatter->fn) || (formatter->type == VAL_VM_FUNC && formatter->vmfn))) {
             cp_report("Error line %d: argparse.%s() requires help formatter "
                       "to be a function or nil\n", line, fn);
             cp_abort();
@@ -462,7 +462,7 @@ static Value set_help_call(int line, const char *fn, int argc, Value *args) {
     want_count(line, fn, argc, 2, 2);
     need_parser(line, fn, &args[0], NULL, NULL);
     if (args[1].type != VAL_NIL &&
-        (args[1].type != VAL_FUNC || !args[1].fn)) {
+        !((args[1].type == VAL_FUNC && args[1].fn) || (args[1].type == VAL_VM_FUNC && args[1].vmfn))) {
         cp_report("Error line %d: argparse.%s() requires fn to be a function "
                   "or nil\n", line, fn);
         cp_abort();

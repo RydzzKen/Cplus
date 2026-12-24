@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #ifndef CPLUS_VERSION
 #define CPLUS_VERSION "0"
@@ -441,92 +442,118 @@ static int write_all_file(FILE *f, const void *buf, size_t n) {
     return fwrite(buf, 1, n, f) == n;
 }
 
-int program_save_cpc(const Program *program, const char *path) {
-    if (!program || !path) return -1;
-    WBuf w = {0};
+static int program_encode_cpc(const Program *program, WBuf *w) {
+    memset(w, 0, sizeof(*w));
     /* header */
-    wb_bytes(&w, CPC_MAGIC, 4);
-    wb_u32(&w, CPC_FORMAT_VERSION);
-    wb_u32(&w, CPC_FLAG_LITTLE_ENDIAN_64);
-    wb_u32(&w, cpc_build_hash());
-    wb_u32(&w, (uint32_t)(program->count < 0 ? 0 : program->count));
-    wb_str(&w, program->source_path, (int)strlen(program->source_path));
+    wb_bytes(w, CPC_MAGIC, 4);
+    wb_u32(w, CPC_FORMAT_VERSION);
+    wb_u32(w, CPC_FLAG_LITTLE_ENDIAN_64);
+    wb_u32(w, cpc_build_hash());
+    wb_u32(w, (uint32_t)(program->count < 0 ? 0 : program->count));
+    wb_str(w, program->source_path, (int)strlen(program->source_path));
     int slen = 0;
     if (program->source_text) slen = (int)strlen(program->source_text);
-    wb_u32(&w, (uint32_t)slen);
-    if (slen > 0) wb_bytes(&w, program->source_text, (size_t)slen);
+    wb_u32(w, (uint32_t)slen);
+    if (slen > 0) wb_bytes(w, program->source_text, (size_t)slen);
 
-    for (int i = 0; i < program->count && !w.oom; i++) {
+    for (int i = 0; i < program->count && !w->oom; i++) {
         Proto *pr = program->protos[i];
-        wb_str(&w, pr->name ? pr->name : "", pr->name ? pr->name_len : 0);
-        wb_i32(&w, pr->arity);
-        wb_i32(&w, pr->max_slots);
-        wb_i32(&w, pr->is_script);
-        wb_i32(&w, pr->is_async);
-        wb_i32(&w, pr->param_count);
-        wb_i32(&w, pr->required_params);
+        wb_str(w, pr->name ? pr->name : "", pr->name ? pr->name_len : 0);
+        wb_i32(w, pr->arity);
+        wb_i32(w, pr->max_slots);
+        wb_i32(w, pr->is_script);
+        wb_i32(w, pr->is_async);
+        wb_i32(w, pr->param_count);
+        wb_i32(w, pr->required_params);
 
         /* params */
-        wb_u32(&w, (uint32_t)(pr->param_count < 0 ? 0 : pr->param_count));
+        wb_u32(w, (uint32_t)(pr->param_count < 0 ? 0 : pr->param_count));
         for (int k = 0; k < pr->param_count; k++) {
             const char *pn = (pr->param_names && pr->param_names[k]) ? pr->param_names[k] : "";
             int pl = (pr->param_name_lens) ? pr->param_name_lens[k] : (int)strlen(pn);
-            wb_str(&w, pn, pl);
+            wb_str(w, pn, pl);
         }
 
         /* consts */
-        wb_u32(&w, (uint32_t)(pr->const_count < 0 ? 0 : pr->const_count));
-        for (int k = 0; k < pr->const_count; k++) wb_const(&w, &pr->consts[k]);
+        wb_u32(w, (uint32_t)(pr->const_count < 0 ? 0 : pr->const_count));
+        for (int k = 0; k < pr->const_count; k++) wb_const(w, &pr->consts[k]);
 
         /* code */
-        wb_u32(&w, (uint32_t)(pr->code_len < 0 ? 0 : pr->code_len));
+        wb_u32(w, (uint32_t)(pr->code_len < 0 ? 0 : pr->code_len));
         for (int k = 0; k < pr->code_len; k++) {
             Instr *in = &pr->code[k];
-            wb_u8(&w, (uint8_t)in->op);
-            wb_i32(&w, in->a);
-            wb_i32(&w, in->b);
-            wb_i32(&w, in->c);
-            wb_i32(&w, in->d);
-            wb_i32(&w, in->line);
-            wb_i32(&w, in->col);
+            wb_u8(w, (uint8_t)in->op);
+            wb_i32(w, in->a);
+            wb_i32(w, in->b);
+            wb_i32(w, in->c);
+            wb_i32(w, in->d);
+            wb_i32(w, in->line);
+            wb_i32(w, in->col);
         }
 
         /* upvalues */
-        wb_u32(&w, (uint32_t)(pr->upvalue_count < 0 ? 0 : pr->upvalue_count));
+        wb_u32(w, (uint32_t)(pr->upvalue_count < 0 ? 0 : pr->upvalue_count));
         for (int k = 0; k < pr->upvalue_count; k++) {
-            wb_u8(&w, pr->upvalues[k].is_local);
-            wb_i32(&w, pr->upvalues[k].index);
+            wb_u8(w, pr->upvalues[k].is_local);
+            wb_i32(w, pr->upvalues[k].index);
         }
 
         /* call specs */
-        wb_u32(&w, (uint32_t)(pr->call_spec_count < 0 ? 0 : pr->call_spec_count));
+        wb_u32(w, (uint32_t)(pr->call_spec_count < 0 ? 0 : pr->call_spec_count));
         for (int k = 0; k < pr->call_spec_count; k++) {
             CallSpec *cs = &pr->call_specs[k];
-            wb_i32(&w, cs->arg_count);
-            wb_u32(&w, (uint32_t)(cs->arg_count < 0 ? 0 : cs->arg_count));
+            wb_i32(w, cs->arg_count);
+            wb_u32(w, (uint32_t)(cs->arg_count < 0 ? 0 : cs->arg_count));
             for (int a = 0; a < cs->arg_count; a++) {
-                wb_i32(&w, cs->name_consts ? cs->name_consts[a] : -1);
+                wb_i32(w, cs->name_consts ? cs->name_consts[a] : -1);
             }
         }
     }
+    if (w->oom) { free(w->buf); w->buf = NULL; w->len = 0; w->cap = 0; return -1; }
+    return 0;
+}
 
-    if (w.oom) { free(w.buf); return -1; }
-
-    /* atomic write: temp then rename */
+static int save_bytes_atomic(const char *path, const unsigned char *buf, size_t len, int make_exec) {
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
     FILE *f = fopen(tmp, "wb");
-    if (!f) { free(w.buf); return -1; }
-    int ok = write_all_file(f, w.buf, w.len);
+    if (!f) return -1;
+    int ok = write_all_file(f, buf, len);
     if (ok) ok = fflush(f) == 0;
     if (ok) ok = fsync(fileno(f)) == 0;
     if (fclose(f) != 0) ok = 0;
     if (ok) {
+        if (make_exec) chmod(tmp, 0755);
         if (rename(tmp, path) != 0) ok = 0;
     }
     if (!ok) unlink(tmp);
-    free(w.buf);
     return ok ? 0 : -1;
+}
+
+int program_save_cpc(const Program *program, const char *path) {
+    if (!program || !path) return -1;
+    WBuf w;
+    if (program_encode_cpc(program, &w) != 0) return -1;
+    int rc = save_bytes_atomic(path, w.buf, w.len, 0);
+    free(w.buf);
+    return rc;
+}
+
+int program_save_cpc_executable(const Program *program, const char *path, const char *exe_path) {
+    if (!program || !path || !exe_path || !exe_path[0]) return -1;
+    WBuf w;
+    if (program_encode_cpc(program, &w) != 0) return -1;
+    size_t shebang_len = strlen(exe_path) + 4; /* #! + path + \n */
+    unsigned char *buf = malloc(shebang_len + w.len);
+    if (!buf) { free(w.buf); return -1; }
+    int n = snprintf((char *)buf, shebang_len + 1, "#!%s\n", exe_path);
+    if (n < 0) { free(buf); free(w.buf); return -1; }
+    size_t prefix = (size_t)n;
+    memcpy(buf + prefix, w.buf, w.len);
+    int rc = save_bytes_atomic(path, buf, prefix + w.len, 1);
+    free(buf);
+    free(w.buf);
+    return rc;
 }
 
 static char *read_file_bytes(const char *path, size_t *out_len) {
@@ -706,7 +733,6 @@ Program *program_load_cpc(const char *path, char *err, size_t errcap) {
 
 /* ------------------------------- cache .cpc ------------------------------- */
 
-#include <sys/stat.h>
 #include <dirent.h>
 #include <limits.h>
 #ifndef PATH_MAX
