@@ -25,3 +25,6 @@
 
 # output dari examples/data.cp
 /data.json
+
+# bytecode cache Fase 4 (jangan ignore *.cpc global: artefak compile -o bisa disengaja)
+.cpcache/

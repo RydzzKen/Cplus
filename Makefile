@@ -95,9 +95,10 @@ uninstall:
 	rm -f $(BINDIR)/$(TARGET)
 	rm -rf $(DESTDIR)$(PREFIX)/share/cplus
 
-test: $(TARGET) cplus-coroutine-test $(UPGRADE_UNIT)
+test: $(TARGET) cplus-coroutine-test $(UPGRADE_UNIT) $(BRIDGE_TEST)
 	./$(UPGRADE_UNIT)
 	CPLUS_CO_TEST=./cplus-coroutine-test sh tests/run.sh ./$(TARGET)
+	python3 tests/vm_diff.py
 
 # Benchmark AST baseline (Fase 0). `native` memakai modul json dan belum
 # didukung spike VM; pakai `make bench-vm` untuk subset VM.

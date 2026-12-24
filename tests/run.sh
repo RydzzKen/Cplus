@@ -5,6 +5,8 @@
 # - sisanya: flag, argumen, kalkulator mode CLI, dan pesan error
 
 CPLUS=${1:-./cplus}
+# Hindari test mengotori .cpcache/ repo (Fase 4); test cache khusus boleh override.
+export CPLUS_NO_CACHE="${CPLUS_NO_CACHE:-1}"
 cd "$(dirname "$0")/.." || exit 1
 case "$CPLUS" in /*) ;; *) CPLUS="$PWD/${CPLUS#./}" ;; esac
 
@@ -4999,6 +5001,109 @@ for v in out { sum = sum + v }
 print(len(out) == 32, out[31] == 62, sum)
 pool.close()
 pool.join()' 2>&1)"
+
+# ---------- .cpc cache/CLI (Fase 4) ----------
+echo "== cpc cache/cli =="
+CPC_TMP=$(mktemp -d)
+cat > "$CPC_TMP/hello.cp" << 'CP'
+print("hello cpc")
+CP
+# compile + execute
+"$CPLUS" compile "$CPC_TMP/hello.cp" -o "$CPC_TMP/hello.cpc"
+out=$("$CPLUS" execute "$CPC_TMP/hello.cpc" 2>&1)
+[ "$out" = "hello cpc" ] || { echo "GAGAL execute cpc: $out"; exit 1; }
+# direct .cpc
+out=$("$CPLUS" "$CPC_TMP/hello.cpc" 2>&1)
+[ "$out" = "hello cpc" ] || { echo "GAGAL direct cpc: $out"; exit 1; }
+# shebang-prefixed cpc
+printf '#!/usr/bin/env %s\n' "$CPLUS" > "$CPC_TMP/shebang.cpc"
+cat "$CPC_TMP/hello.cpc" >> "$CPC_TMP/shebang.cpc"
+chmod +x "$CPC_TMP/shebang.cpc"
+out=$("$CPLUS" "$CPC_TMP/shebang.cpc" 2>&1)
+[ "$out" = "hello cpc" ] || { echo "GAGAL shebang cpc: $out"; exit 1; }
+# execute tanpa source .cp
+rm -f "$CPC_TMP/hello.cp"
+out=$("$CPLUS" execute "$CPC_TMP/hello.cpc" 2>&1)
+[ "$out" = "hello cpc" ] || { echo "GAGAL execute cpc tanpa source: $out"; exit 1; }
+# auto cache (butuh opt-in cache)
+CACHE_DIR="$CPC_TMP/cache"
+rm -rf "$CACHE_DIR"
+cat > "$CPC_TMP/cachetest.cp" << 'CP'
+print("v1")
+CP
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CACHE_DIR" "$CPLUS" --vm "$CPC_TMP/cachetest.cp" >/dev/null 2>&1
+[ -n "$(ls "$CACHE_DIR"/*.cpc 2>/dev/null)" ] || { echo "GAGAL cache file tidak dibuat"; exit 1; }
+# stale invalidation
+sleep 1
+cat > "$CPC_TMP/cachetest.cp" << 'CP'
+print("v2")
+CP
+out=$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CACHE_DIR" "$CPLUS" --vm "$CPC_TMP/cachetest.cp" 2>&1)
+[ "$out" = "v2" ] || { echo "GAGAL stale cache: $out"; exit 1; }
+# corrupt fallback
+cp "$CPC_TMP/cachetest.cp" "$CPC_TMP/corrupt.cp"
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CACHE_DIR" "$CPLUS" --vm "$CPC_TMP/corrupt.cp" >/dev/null 2>&1
+for f in "$CACHE_DIR"/*.cpc; do echo BAD > "$f"; done
+out=$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CACHE_DIR" "$CPLUS" --vm "$CPC_TMP/corrupt.cp" 2>&1)
+[ "$out" = "v2" ] || { echo "GAGAL corrupt cache fallback: $out"; exit 1; }
+# no-cache/check tidak menulis
+rm -rf "$CPC_TMP/nocache"
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/nocache" "$CPLUS" --vm --no-cache "$CPC_TMP/corrupt.cp" >/dev/null 2>&1
+[ ! -d "$CPC_TMP/nocache" ] || [ -z "$(ls -A "$CPC_TMP/nocache" 2>/dev/null)" ] || { echo "GAGAL --no-cache menulis cache"; exit 1; }
+rm -rf "$CPC_TMP/checkcache"
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/checkcache" "$CPLUS" --check "$CPC_TMP/corrupt.cp" >/dev/null 2>&1
+[ ! -d "$CPC_TMP/checkcache" ] || [ -z "$(ls -A "$CPC_TMP/checkcache" 2>/dev/null)" ] || { echo "GAGAL --check menulis cache"; exit 1; }
+# argc/arg(i)/__FILE__ dari .cpc
+cat > "$CPC_TMP/args.cp" << 'CP'
+print(argc())
+print(arg(0))
+print(__FILE__)
+CP
+"$CPLUS" compile "$CPC_TMP/args.cp" -o "$CPC_TMP/args.cpc"
+out=$("$CPLUS" execute "$CPC_TMP/args.cpc" foo bar 2>&1)
+printf '%s\n' "$out" | grep -q '^2$' || { echo "GAGAL argc cpc: $out"; exit 1; }
+printf '%s\n' "$out" | grep -q '^foo$' || { echo "GAGAL arg cpc: $out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'args.cp$' || { echo "GAGAL __FILE__ cpc: $out"; exit 1; }
+# cache root independen dari cwd (marker .git)
+mkdir -p "$CPC_TMP/proj/sub"
+printf 'print("root")\n' > "$CPC_TMP/proj/sub/app.cp"
+mkdir -p "$CPC_TMP/proj/.git"
+(cd "$CPC_TMP" && CPLUS_NO_CACHE= CPLUS_CACHE_DIR= "$CPLUS" --vm "$CPC_TMP/proj/sub/app.cp" >/dev/null 2>&1)
+[ -d "$CPC_TMP/proj/.cpcache/bytecode" ] || { echo "GAGAL cache root independen cwd"; exit 1; }
+[ ! -d "$CPC_TMP/.cpcache" ] || { echo "GAGAL cache root pakai cwd"; exit 1; }
+# collision nama basename beda direktori
+mkdir -p "$CPC_TMP/a" "$CPC_TMP/b"
+printf 'print("A")\n' > "$CPC_TMP/a/same.cp"
+printf 'print("B")\n' > "$CPC_TMP/b/same.cp"
+rm -rf "$CPC_TMP/collcache"
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/collcache" "$CPLUS" --vm "$CPC_TMP/a/same.cp" >/dev/null 2>&1
+CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/collcache" "$CPLUS" --vm "$CPC_TMP/b/same.cp" >/dev/null 2>&1
+outa=$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/collcache" "$CPLUS" --vm "$CPC_TMP/a/same.cp" 2>&1)
+outb=$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/collcache" "$CPLUS" --vm "$CPC_TMP/b/same.cp" 2>&1)
+[ "$outa" = "A" ] || { echo "GAGAL collision A: $outa"; exit 1; }
+[ "$outb" = "B" ] || { echo "GAGAL collision B: $outb"; exit 1; }
+# pemisahan cache vs artefak -o
+rm -rf "$CPC_TMP/collcache"
+"$CPLUS" compile "$CPC_TMP/a/same.cp" -o "$CPC_TMP/out.cpc"
+[ -f "$CPC_TMP/out.cpc" ] || { echo "GAGAL compile -o tidak menghasilkan file"; exit 1; }
+[ ! -d "$CPC_TMP/a/.cpcache" ] || { echo "GAGAL compile -o menulis cache"; exit 1; }
+# verifier: versi/build mismatch ditolak
+cp "$CPC_TMP/out.cpc" "$CPC_TMP/badver.cpc"
+python3 -c "p='$CPC_TMP/badver.cpc'; b=bytearray(open(p,'rb').read()); b[4]=99; open(p,'wb').write(b)"
+if "$CPLUS" execute "$CPC_TMP/badver.cpc" >/dev/null 2>&1; then echo "GAGAL versi mismatch harus ditolak"; exit 1; fi
+cp "$CPC_TMP/out.cpc" "$CPC_TMP/badbuild.cpc"
+python3 -c "p='$CPC_TMP/badbuild.cpc'; b=bytearray(open(p,'rb').read()); b[12]^=0xFF; open(p,'wb').write(b)"
+if "$CPLUS" execute "$CPC_TMP/badbuild.cpc" >/dev/null 2>&1; then echo "GAGAL build mismatch harus ditolak"; exit 1; fi
+# cache read-only fallback
+mkdir -p "$CPC_TMP/ro"
+printf 'print("ro")\n' > "$CPC_TMP/ro/app.cp"
+mkdir -p "$CPC_TMP/rocache"
+chmod 555 "$CPC_TMP/rocache"
+out=$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$CPC_TMP/rocache" "$CPLUS" --vm "$CPC_TMP/ro/app.cp" 2>&1 || true)
+chmod 755 "$CPC_TMP/rocache"
+[ "$out" = "ro" ] || { echo "GAGAL read-only cache fallback: $out"; exit 1; }
+rm -rf "$CPC_TMP"
+echo "  ok    cpc cache/cli"
 
 echo
 echo "$pass lulus, $fail gagal"

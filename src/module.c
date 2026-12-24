@@ -5,6 +5,9 @@
 #include "eval.h"
 #include "context.h"
 #include "coroutine.h"
+#include "bytecode.h"
+#include "compiler.h"
+#include "vm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -304,11 +307,6 @@ static int module_load_resolved(const char *path, int line) {
         }
     }
 
-    char *src = read_all(path);   /* sengaja tidak di-free: AST menunjuk ke sini */
-    if (!src) {
-        cp_report("Error line %d: failed to read %s\n", line, path);
-        cp_abort();
-    }
     if (g_mod_count >= g_mod_cap) {
         g_mod_cap = g_mod_cap ? g_mod_cap * 2 : 8;
         g_mods = realloc(g_mods, sizeof(Loaded) * g_mod_cap);
@@ -325,8 +323,6 @@ static int module_load_resolved(const char *path, int line) {
 
     CPErrorSource previous_source;
     cp_error_source_get(&previous_source);
-    cp_error_source_set(path, src);
-    Node *prog = parse(src);
     char saved[PATH_MAX];
     snprintf(saved, sizeof(saved), "%s", g_cur_dir);
     dir_of(path, g_cur_dir, sizeof(g_cur_dir));
@@ -335,7 +331,36 @@ static int module_load_resolved(const char *path, int line) {
      * script evaluation is cooperatively scheduled. */
     cp_co_checkpoint_suspend();
     cp_cleanup_push(module_checkpoint_resume, NULL);
-    module_run(prog, g_mods[idx].env);
+
+    int vm_mode = (g_module_runner == vm_run_parsed);
+    Program *cached = vm_mode ? cpc_cache_load(path) : NULL;
+    if (cached) {
+        cp_error_source_set(cached->source_path[0] ? cached->source_path : path,
+                            cached->source_text ? cached->source_text : "");
+        Value r = vm_run_program(cached, g_mods[idx].env);
+        value_free(r);
+        /* jangan free cached: closure modul bisa mereferensikannya */
+    } else {
+        char *src = read_all(path);   /* sengaja tidak di-free: AST menunjuk ke sini */
+        if (!src) {
+            cp_report("Error line %d: failed to read %s\n", line, path);
+            cp_abort();
+        }
+        cp_error_source_set(path, src);
+        Node *prog = parse(src);
+        if (vm_mode) {
+            Program *bc = compile_program(prog);
+            snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
+            bc->source_text = src;
+            cpc_cache_store(path, bc);
+            Value r = vm_run_program(bc, g_mods[idx].env);
+            value_free(r);
+            /* jangan free bc/src */
+        } else {
+            module_run(prog, g_mods[idx].env);
+        }
+    }
+
     cp_cleanup_pop(1);
     cp_error_source_restore(&previous_source);
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);

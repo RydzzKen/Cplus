@@ -203,7 +203,9 @@ static void usage(FILE *out) {
         "  cplus -e CODE [ARGS...]    run CODE directly\n"
         "  cplus --check FILE         check syntax without running the script\n"
         "  cplus --check-stdin NAME   check stdin; NAME is used in diagnostics\n"
-        "  cplus --vm FILE [ARGS...]  experimental bytecode VM backend\n"
+        "  cplus compile FILE -o OUT  compile source to .cpc bytecode\n"
+        "  cplus execute FILE.cpc [ARGS...]  run a compiled .cpc file\n"
+        "  cplus --vm FILE [ARGS...]  run with bytecode VM backend (auto cache)\n"
         "\n"
         "Options:\n"
         "  -y, --yes         skip confirmation (update/uninstall)\n"
@@ -211,6 +213,10 @@ static void usage(FILE *out) {
         "  -e, --eval CODE   run CODE instead of a file\n"
         "  --check FILE      parse a file without evaluating it\n"
         "  --check-stdin NAME  parse stdin without evaluating it\n"
+        "  --vm              run with bytecode VM backend\n"
+        "  --ast             force AST interpreter (default)\n"
+        "  --no-cache        disable .cpc cache read/write\n"
+        "  --cache-dir DIR   override cache directory (or CPLUS_CACHE_DIR)\n"
         "  -h, --help        show this help\n"
         "  -v, --version     show the version\n"
         "\n"
@@ -380,6 +386,10 @@ int main(int argc, char **argv) {
     const char *check_path = NULL;
     int check_from_stdin = 0;
     int use_vm = 0;
+    const char *no_cache_env = getenv("CPLUS_NO_CACHE");
+    int no_cache = (no_cache_env && no_cache_env[0] && strcmp(no_cache_env, "0") != 0);
+    const char *cache_dir_opt = getenv("CPLUS_CACHE_DIR");
+    if (cache_dir_opt && !cache_dir_opt[0]) cache_dir_opt = NULL;
     int i = 1;
 
     while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
@@ -402,6 +412,22 @@ int main(int argc, char **argv) {
             use_vm = 1;
             i++;
             continue;
+        } else if (!strcmp(a, "--ast")) {
+            use_vm = 0;
+            i++;
+            continue;
+        } else if (!strcmp(a, "--no-cache")) {
+            no_cache = 1;
+            i++;
+            continue;
+        } else if (!strcmp(a, "--cache-dir")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "cplus: option '--cache-dir' requires a directory\n");
+                return 2;
+            }
+            cache_dir_opt = argv[i + 1];
+            i += 2;
+            continue;
         } else if (!strcmp(a, "--check") || !strcmp(a, "--check-stdin")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "cplus: option '%s' requires a file name\n", a);
@@ -421,6 +447,61 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (i < argc && strcmp(argv[i], "compile") == 0) {
+        const char *in = NULL;
+        const char *out = NULL;
+        for (int j = i + 1; j < argc; j++) {
+            if (strcmp(argv[j], "-o") == 0) {
+                if (j + 1 >= argc) { fprintf(stderr, "cplus: compile -o requires a file\n"); return 2; }
+                out = argv[++j];
+            } else if (argv[j][0] == '-' && argv[j][1] != '\0') {
+                fprintf(stderr, "cplus: unknown compile option '%s'\n", argv[j]); return 2;
+            } else if (!in) {
+                in = argv[j];
+            } else {
+                fprintf(stderr, "cplus: compile takes one input file\n"); return 2;
+            }
+        }
+        if (!in || !out) { fprintf(stderr, "Usage: cplus compile <file.cp> -o <file.cpc>\n"); return 2; }
+        module_init(argv[0], in);
+        char *src = read_file(in);
+        cp_error_source_set(in, src);
+        Node *prog = parse(src);
+        Program *bc = compile_program(prog);
+        snprintf(bc->source_path, sizeof bc->source_path, "%s", in);
+        bc->source_text = src;
+        if (program_save_cpc(bc, out) != 0) {
+            fprintf(stderr, "cplus: cannot write '%s'\n", out);
+            return 1;
+        }
+        return 0;
+    }
+
+    if (i < argc && strcmp(argv[i], "execute") == 0) {
+        if (i + 1 >= argc) { fprintf(stderr, "cplus: execute requires a .cpc file\n"); return 2; }
+        const char *path = argv[i + 1];
+        char err[256] = {0};
+        Program *bc = program_load_cpc(path, err, sizeof err);
+        if (!bc) { fprintf(stderr, "cplus: cannot load '%s': %s\n", path, err[0] ? err : "invalid file"); return 1; }
+        module_init(argv[0], path);
+        if (bc->source_path[0]) module_init(argv[0], bc->source_path);
+        cp_sigint_install();
+        cp_error_source_set(bc->source_path[0] ? bc->source_path : path,
+                            bc->source_text ? bc->source_text : "");
+        eval_set_args(argc - (i + 2), argv + (i + 2));
+        Env *env = env_new(NULL);
+        Value r = vm_run_program(bc, env);
+        value_free(r);
+        cp_co_shutdown();
+        cp_io_shutdown();
+        cp_cleanup_thread_cleanup();
+        mp_process_shutdown();
+        env_force_free(env);
+        program_free(bc);
+        env_thread_cleanup();
+        return 0;
+    }
+
     if (check_path) {
         module_init(argv[0], check_path);
         char *src = check_from_stdin ? read_stdin() : read_file(check_path);
@@ -429,6 +510,8 @@ int main(int argc, char **argv) {
         free(src);
         return 0;
     }
+
+    cpc_cache_config(no_cache, cache_dir_opt);
 
     cp_sigint_install();   /* hanya jalur run/REPL: Ctrl+C -> KeyboardInterrupt */
 
@@ -468,6 +551,49 @@ int main(int argc, char **argv) {
 
     if (i < argc) {
         const char *path = argv[i];
+        size_t plen = strlen(path);
+        int is_cpc = (plen > 4 && strcmp(path + plen - 4, ".cpc") == 0);
+        if (!is_cpc) {
+            FILE *mf = fopen(path, "rb");
+            if (mf) {
+                unsigned char m[4] = {0};
+                size_t nr = fread(m, 1, 4, mf);
+                if (nr == 4 && m[0]=='C' && m[1]=='P' && m[2]=='C' && m[3]==0) is_cpc = 1;
+                else {
+                    /* shebang + CPC magic */
+                    fseek(mf, 0, SEEK_SET);
+                    char line[256];
+                    if (fgets(line, sizeof line, mf) && line[0]=='#' && line[1]=='!') {
+                        nr = fread(m, 1, 4, mf);
+                        if (nr == 4 && m[0]=='C' && m[1]=='P' && m[2]=='C' && m[3]==0) is_cpc = 1;
+                    }
+                }
+                fclose(mf);
+            }
+        }
+
+        if (is_cpc) {
+            char err[256] = {0};
+            Program *bc = program_load_cpc(path, err, sizeof err);
+            if (!bc) { fprintf(stderr, "cplus: cannot load '%s': %s\n", path, err[0] ? err : "invalid file"); return 1; }
+            module_init(argv[0], bc->source_path[0] ? bc->source_path : path);
+            cp_sigint_install();
+            cp_error_source_set(bc->source_path[0] ? bc->source_path : path,
+                                bc->source_text ? bc->source_text : "");
+            eval_set_args(argc - i - 1, argv + i + 1);
+            Env *env = env_new(NULL);
+            Value r = vm_run_program(bc, env);
+            value_free(r);
+            cp_co_shutdown();
+            cp_io_shutdown();
+            cp_cleanup_thread_cleanup();
+            mp_process_shutdown();
+            env_force_free(env);
+            program_free(bc);
+            env_thread_cleanup();
+            return 0;
+        }
+
         module_init(argv[0], path);
         if (use_vm) {
             module_set_runner(vm_run_parsed);
@@ -478,18 +604,33 @@ int main(int argc, char **argv) {
             }
         }
         eval_set_args(argc - i - 1, argv + i + 1);
-        char *src = read_file(path);
-        cp_error_source_set(path, src);
-        Env *env = env_new(NULL);
-        Node *prog = parse(src);
+        char *src = NULL;
         Program *bc = NULL;
+        Node *prog = NULL;
+        Env *env = env_new(NULL);
         if (use_vm) {
-            bc = compile_program(prog);
-            snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
-            bc->source_text = src;
-            Value r = vm_run_program(bc, env);
-            value_free(r);
+            bc = cpc_cache_load(path);
+            if (bc) {
+                cp_error_source_set(bc->source_path[0] ? bc->source_path : path,
+                                    bc->source_text ? bc->source_text : "");
+                Value r = vm_run_program(bc, env);
+                value_free(r);
+            } else {
+                src = read_file(path);
+                cp_error_source_set(path, src);
+                prog = parse(src);
+                bc = compile_program(prog);
+                snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
+                bc->source_text = src;
+                /* simpan cache bila aktif (gagal simpan tidak fatal) */
+                cpc_cache_store(path, bc);
+                Value r = vm_run_program(bc, env);
+                value_free(r);
+            }
         } else {
+            src = read_file(path);
+            cp_error_source_set(path, src);
+            prog = parse(src);
             eval_program(prog, env);
         }
         cp_co_shutdown();
@@ -497,7 +638,8 @@ int main(int argc, char **argv) {
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
         env_force_free(env);
-        if (bc) program_free(bc);
+        /* jangan free bc: bisa dipakai modul (Fase 3). */
+        (void)bc;
         env_thread_cleanup();
         free(src);
         return 0;

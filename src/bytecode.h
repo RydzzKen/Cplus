@@ -142,11 +142,13 @@ typedef struct Program {
     void *vm_alloc;   /* kepala daftar closure hidup milik Program */
     char source_path[4096];
     const char *source_text;
+    char *source_text_owned;
 } Program;
 
-/* Kerangka format .cpc (serialisasi lengkap dikerjakan di Fase 4). */
-#define CPC_MAGIC "CPC"
+/* Format .cpc (Fase 4). */
+#define CPC_MAGIC "CPC\0"
 #define CPC_FORMAT_VERSION 1u
+#define CPC_FLAG_LITTLE_ENDIAN_64 1u
 
 Program *program_new(void);
 void program_free(Program *program);
@@ -160,5 +162,19 @@ void proto_set_call_arg_name(Proto *proto, int spec_index, int arg_index,
                              int const_index);
 const char *vm_op_name(VmOp op);
 void program_disassemble(const Program *program, FILE *out);
+
+uint32_t cpc_build_hash(void);
+int program_save_cpc(const Program *program, const char *path);
+Program *program_load_cpc(const char *path, char *err, size_t errcap);
+
+void cpc_cache_config(int no_cache, const char *cache_dir);
+int cpc_cache_enabled(void);
+const char *cpc_cache_dir(void);
+/* Kembalikan path cache untuk source_path (malloc'ed) atau NULL. */
+char *cpc_cache_path_for(const char *source_path);
+/* Coba load cache valid untuk source_path; NULL jika miss/invalid. */
+Program *cpc_cache_load(const char *source_path);
+/* Simpan cache untuk source_path; ignore error (read-only/corrupt-safe). */
+void cpc_cache_store(const char *source_path, const Program *program);
 
 #endif
