@@ -9,7 +9,7 @@
     <img src="https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
   <img src="https://img.shields.io/badge/Language-C11-blue.svg" alt="Language C11">
-  <img src="https://img.shields.io/badge/Version-1.8.3-orange.svg" alt="Version 1.8.3">
+  <img src="https://img.shields.io/badge/Version-2.0.0-orange.svg" alt="Version 2.0.0">
   <img src="https://img.shields.io/badge/Platform-Linux-lightgrey.svg" alt="Platform Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License">
 </p>
