@@ -434,6 +434,14 @@ int main(int argc, char **argv) {
 
     if (code) {
         module_init(argv[0], NULL);
+        if (use_vm) {
+            module_set_runner(vm_run_parsed);
+            static char vmflag[] = "CPLUS_VM=1";
+            {
+                extern int putenv(char *);
+                putenv(vmflag);
+            }
+        }
         cp_error_source_set("<command line>", code);
         eval_set_args(argc - i, argv + i);
         Env *env = env_new(NULL);
@@ -441,6 +449,8 @@ int main(int argc, char **argv) {
         Program *bc = NULL;
         if (use_vm) {
             bc = compile_program(prog);
+            snprintf(bc->source_path, sizeof bc->source_path, "%s", "<command line>");
+            bc->source_text = code;
             Value r = vm_run_program(bc, env);
             value_free(r);
         } else {
@@ -459,6 +469,14 @@ int main(int argc, char **argv) {
     if (i < argc) {
         const char *path = argv[i];
         module_init(argv[0], path);
+        if (use_vm) {
+            module_set_runner(vm_run_parsed);
+            static char vmflag[] = "CPLUS_VM=1";
+            {
+                extern int putenv(char *);
+                putenv(vmflag);
+            }
+        }
         eval_set_args(argc - i - 1, argv + i + 1);
         char *src = read_file(path);
         cp_error_source_set(path, src);
@@ -467,6 +485,8 @@ int main(int argc, char **argv) {
         Program *bc = NULL;
         if (use_vm) {
             bc = compile_program(prog);
+            snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
+            bc->source_text = src;
             Value r = vm_run_program(bc, env);
             value_free(r);
         } else {

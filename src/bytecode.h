@@ -77,6 +77,8 @@ typedef enum {
     OP_UNWIND_JUMP,    /* a = target ip, b = target kedalaman handler relatif frame */
     OP_BREAK_OUTSIDE,  /* a = baris pesan top-level break/continue */
     OP_FINALLY_VIOLATION, /* a = 0 return / 1 break, b = baris blok finally */
+    OP_IMPORT,         /* a = spec const, b = symbol const (-1), c = alias const (-1) */
+    OP_AWAIT,          /* pop task -> push awaited result */
     OP_OP_COUNT
 } VmOp;
 
@@ -112,6 +114,7 @@ typedef struct Proto {
     int arity;
     int max_slots;
     int is_script;
+    int is_async;
 
     UpvalueDesc *upvalues;
     int upvalue_count;
@@ -137,6 +140,8 @@ typedef struct Program {
     int count;
     int cap;
     void *vm_alloc;   /* kepala daftar closure hidup milik Program */
+    char source_path[4096];
+    const char *source_text;
 } Program;
 
 /* Kerangka format .cpc (serialisasi lengkap dikerjakan di Fase 4). */

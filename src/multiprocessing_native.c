@@ -13,6 +13,7 @@
 #include "supervisor.h"
 #include "threading.h"
 #include "worker_pool.h"
+#include "vm.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -651,11 +652,25 @@ static void mp_proc_need_started(int line, const char *name, MpProc *p) {
 
 /* -------------------------------------------------------- native methods */
 
+static int mp_target_name(Value v, const char **name, int *len) {
+    if (v.type == VAL_FUNC && v.fn && v.fn->name && v.fn->name_len > 0) {
+        if (name) *name = v.fn->name;
+        if (len) *len = v.fn->name_len;
+        return 1;
+    }
+    return vm_value_func_name(v, name, len);
+}
+
+static int mp_is_user_fn(Value v) {
+    return (v.type == VAL_FUNC && v.fn != NULL) ||
+           (v.type == VAL_VM_FUNC && v.vmfn != NULL);
+}
+
 static Value mp_process_new(int line, Value *args, int argc) {
     const char *name = "process_new";
     mp_need_count(line, name, argc, 1, 3);
     mp_process_init();
-    if (args[0].type != VAL_FUNC || !args[0].fn) {
+    if (!mp_is_user_fn(args[0])) {
         mp_report(line, name,
                   "requires target to be a user-defined function, got %s",
                   mp_type_name(args[0]));
@@ -3625,7 +3640,9 @@ static void mp_close_extra_fds(int keep) {
 }
 
 static void mp_process_start_spawn(int line, const char *name, MpProc *p) {
-    if (!p->target.fn || !p->target.fn->name || p->target.fn->name_len <= 0)
+    const char *tname = NULL;
+    int tlen = 0;
+    if (!mp_target_name(p->target, &tname, &tlen))
         mp_report(line, name,
                   "start method '%s' requires a top-level named function target",
                   mp_method_name(p->method));
@@ -3640,8 +3657,7 @@ static void mp_process_start_spawn(int line, const char *name, MpProc *p) {
 
     Value job = value_collection(VAL_DICT);
     value_dict_set(&job, "file", 4, value_string(file, (int)strlen(file)));
-    value_dict_set(&job, "func", 4,
-                   value_string(p->target.fn->name, p->target.fn->name_len));
+    value_dict_set(&job, "func", 4, value_string(tname, tlen));
     value_dict_set(&job, "args", 4, value_copy(p->args));
     Value jargs[1] = { job };
     Value text = json_call(line, "stringify", 9, jargs, 1);
@@ -3736,13 +3752,14 @@ int mp_worker_run(const char *argv0, int fd) {
             cp_abort();
         }
         module_init(argv0, filev->sval);
+        if (getenv("CPLUS_VM")) module_set_runner(vm_run_parsed);
         Env *menv = module_env_for_file(filev->sval);
         if (!menv) {
             cp_report("Error: spawn worker cannot load '%s'\n", filev->sval);
             cp_abort();
         }
         Value *fnv = env_get_local(menv, funcv->sval, funcv->slen);
-        if (!fnv || fnv->type != VAL_FUNC || !fnv->fn) {
+        if (!fnv || !mp_is_user_fn(*fnv)) {
             cp_report("Error: spawn target function '%s' not found in file\n",
                       funcv->sval);
             cp_abort();
@@ -3856,7 +3873,7 @@ static Value mp_fork_test(int line, Value *args, int argc) {
                   "requires 1 argument(s)\n", line);
         cp_abort();
     }
-    if (args[0].type != VAL_FUNC || !args[0].fn) {
+    if (!mp_is_user_fn(args[0])) {
         cp_report("Error line %d: multiprocessing_native._fork_test() "
                   "requires a function\n", line);
         cp_abort();

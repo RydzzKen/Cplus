@@ -32,6 +32,7 @@ typedef struct {
  * paralel di B8 harus memakai salinan sendiri. Lihat src/context.h. */
 static Loaded *g_mods = NULL;
 static int g_mod_count = 0, g_mod_cap = 0;
+static ModuleRunner g_module_runner = NULL;
 
 /* ---------- jalur pencarian ---------- */
 static char g_script_dir[PATH_MAX] = ".";   /* folder proyek (script utama) */
@@ -262,6 +263,15 @@ static void module_checkpoint_resume(void *unused) {
     cp_co_checkpoint_resume();
 }
 
+static void module_run(Node *prog, Env *env) {
+    if (g_module_runner) g_module_runner(prog, env);
+    else eval_program(prog, env);
+}
+
+void module_set_runner(ModuleRunner runner) {
+    g_module_runner = runner;
+}
+
 /* nama modul = basename file tanpa folder & ekstensi ".cp".
  * Untuk paket, entry `__init__.cp` memakai nama folder induknya. */
 static int module_base_name(const char *path, const char **base) {
@@ -325,7 +335,7 @@ static int module_load_resolved(const char *path, int line) {
      * script evaluation is cooperatively scheduled. */
     cp_co_checkpoint_suspend();
     cp_cleanup_push(module_checkpoint_resume, NULL);
-    eval_program(prog, g_mods[idx].env);
+    module_run(prog, g_mods[idx].env);
     cp_cleanup_pop(1);
     cp_error_source_restore(&previous_source);
     snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", saved);
@@ -334,59 +344,54 @@ static int module_load_resolved(const char *path, int line) {
     return idx;
 }
 
-static int module_spec(Node *n, char *spec, size_t cap) {
-    int len = n->length < (int)cap - 1 ? n->length : (int)cap - 1;
-    memcpy(spec, n->start, (size_t)len);
-    spec[len] = '\0';
-    return len > 0;
-}
-
-/* Resolve spec ke path absolut; cetak error yang jelas bila gagal. */
-static int module_resolve_or_die(Node *n, const char *spec, char *path) {
+static Env *module_env_resolved_line(int line, const char *spec) {
+    Env *native = native_env_for(spec);
+    if (native) return native;
+    char path[PATH_MAX];
     int r = resolve(spec, path);
     if (r < 0) {
         cp_report("Error line %d: invalid import \"%s\" "
                   "(absolute paths and '..' path segments are not allowed)\n",
-                  n->line, spec);
+                  line, spec);
         cp_abort();
     }
     if (r == 0) {
         cp_report("Error line %d: module \"%s\" not found "
                   "(searched lib/, modules/, and the user modules directory; "
-                  "packages use name/__init__.cp)\n", n->line, spec);
+                  "packages use name/__init__.cp)\n", line, spec);
         cp_abort();
     }
-    return 1;
-}
-
-static Env *module_env_resolved(Node *n, const char *spec) {
-    Env *native = native_env_for(spec);
-    if (native) return native;
-    char path[PATH_MAX];
-    module_resolve_or_die(n, spec, path);
-    int idx = module_load_resolved(path, n->line);
+    int idx = module_load_resolved(path, line);
     return g_mods[idx].env;
 }
 
-void module_import(Node *n, Env *into) {
+
+
+void module_import_spec(const char *spec_src, int spec_len,
+                        const char *symbol, int symbol_len,
+                        const char *alias, int alias_len,
+                        Env *into, int line) {
     cur_dir_ensure();
     char spec[PATH_MAX];
-    if (!module_spec(n, spec, sizeof spec)) {
-        cp_report("Error line %d: import requires a non-empty module name\n", n->line);
+    if (spec_len < 0) spec_len = (int)strlen(spec_src ? spec_src : "");
+    if (spec_len <= 0 || spec_len >= (int)sizeof spec) {
+        cp_report("Error line %d: import requires a non-empty module name\n", line);
         cp_abort();
     }
+    memcpy(spec, spec_src, (size_t)spec_len);
+    spec[spec_len] = '\0';
 
-    if (n->symbol) {
+    if (symbol) {
         /* from "spec" use SYMBOL [as ALIAS]: hanya simbol yang diikat. */
-        Env *mod = module_env_resolved(n, spec);
-        Value *v = env_get(mod, n->symbol, n->symbol_len);
+        Env *mod = module_env_resolved_line(line, spec);
+        Value *v = env_get(mod, symbol, symbol_len);
         if (!v) {
             cp_report("Error line %d: module \"%s\" has no symbol \"%.*s\"\n",
-                      n->line, spec, n->symbol_len, n->symbol);
+                      line, spec, symbol_len, symbol);
             cp_abort();
         }
-        const char *bind = n->alias ? n->alias : n->symbol;
-        int bind_len = n->alias ? n->alias_len : n->symbol_len;
+        const char *bind = alias ? alias : symbol;
+        int bind_len = alias ? alias_len : symbol_len;
         env_define(into, bind, bind_len, value_copy(*v));
         return;
     }
@@ -394,12 +399,31 @@ void module_import(Node *n, Env *into) {
     if (import_native(spec, into)) return;   /* modul bawaan didahulukan */
 
     char path[PATH_MAX];
-    module_resolve_or_die(n, spec, path);
-    int idx = module_load_resolved(path, n->line);
+    int r = resolve(spec, path);
+    if (r < 0) {
+        cp_report("Error line %d: invalid import \"%s\" "
+                  "(absolute paths and '..' path segments are not allowed)\n",
+                  line, spec);
+        cp_abort();
+    }
+    if (r == 0) {
+        cp_report("Error line %d: module \"%s\" not found "
+                  "(searched lib/, modules/, and the user modules directory; "
+                  "packages use name/__init__.cp)\n", line, spec);
+        cp_abort();
+    }
+    int idx = module_load_resolved(path, line);
 
     const char *base = NULL;
     int blen = module_base_name(path, &base);
     env_define(into, base, blen, value_module(g_mods[idx].env));
+}
+
+void module_import(Node *n, Env *into) {
+    module_import_spec(n->start, n->length,
+                       n->symbol, n->symbol_len,
+                       n->alias, n->alias_len,
+                       into, n->line);
 }
 
 Env *module_env_for_file(const char *path) {

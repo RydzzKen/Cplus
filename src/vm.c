@@ -1,7 +1,9 @@
 #include "vm.h"
+#include "compiler.h"
 #include "error.h"
 #include "coroutine.h"
 #include "eval.h"
+#include "module.h"
 #include <inttypes.h>
 #include <limits.h>
 #include <setjmp.h>
@@ -35,6 +37,8 @@ typedef struct VmClosure {
 typedef struct VmFrame {
     VmClosure *closure;
     Proto *proto;
+    Env *env;            /* scope dinamis (import) */
+    int env_owned;
     Value *slots;
     unsigned char *provided;
     unsigned char *initialized;
@@ -306,6 +310,13 @@ static VmFrame *frame_new(Proto *proto, VmClosure *closure, int owns_depth) {
     f->closure = closure;
     closure_retain(closure);
     f->depth_entered = owns_depth;
+    if (proto->is_script) {
+        f->env = closure->globals;
+        f->env_owned = 0;
+    } else {
+        f->env = env_new(closure->globals);
+        f->env_owned = 1;
+    }
     int count = proto->max_slots > 0 ? proto->max_slots : 1;
     f->slots = malloc(sizeof(Value) * (size_t)count);
     if (!f->slots) {
@@ -406,6 +417,7 @@ static void frame_free(VmFrame *f) {
         free(f->stack);
     }
     free(f->open);
+    if (f->env_owned && f->env) env_release(f->env);
     if (f->closure) closure_release(f->closure);
     if (f->depth_entered) eval_depth_leave();
     free(f);
@@ -795,6 +807,163 @@ static void vm_start_closure(Vm *vm, VmClosure *cl, Value *args,
     }
 }
 
+static int vm_fn_is_async(Value fn) {
+    if (fn.type == VAL_VM_FUNC && fn.vmfn)
+        return ((VmClosure *)fn.vmfn)->proto->is_async;
+    if (fn.type == VAL_FUNC && fn.fn)
+        return fn.fn->is_async ? 1 : 0;
+    return 0;
+}
+
+static Value vm_spawn_task(Value fn, Value *args, const char *const *names,
+                           const int *lens, int nargs, int line) {
+    int has_kw = 0;
+    if (names) for (int i = 0; i < nargs; i++) if (names[i]) { has_kw = 1; break; }
+    if (fn.type == VAL_BUILTIN) {
+        cp_error_pos_set(line, 0);
+        cp_report("Error line %d: spawn() cannot spawn a builtin function\n", line);
+        cp_abort();
+    }
+    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC) {
+        cp_error_pos_set(line, 0);
+        cp_report("Error line %d: spawn() requires a function, got %s\n",
+                  line, cp_value_type_name(fn));
+        cp_abort();
+    }
+
+    /* Normalisasi argumen (positional + keyword) ke array posisi parameter.
+     * cp_co_spawn hanya menerima argumen positional. */
+    int pcount = 0;
+    int preq = 0;
+    const char **pnames = NULL;
+    const int *plens = NULL;
+    const char *pname_storage[64];
+    int plen_storage[64];
+    if (fn.type == VAL_VM_FUNC && fn.vmfn) {
+        Proto *p = ((VmClosure *)fn.vmfn)->proto;
+        pcount = p->param_count;
+        preq = p->required_params;
+        pnames = (const char **)p->param_names;
+        plens = p->param_name_lens;
+    } else {
+        Node *f = fn.fn;
+        pcount = f->arg_count;
+        preq = f->arg_count;
+        for (int i = 0; i < f->arg_count; i++) {
+            if (f->args[i]->value) { preq = i; break; }
+        }
+        if (pcount <= 64) {
+            for (int i = 0; i < pcount; i++) {
+                pname_storage[i] = f->args[i]->name;
+                plen_storage[i] = f->args[i]->name_len;
+            }
+            pnames = pname_storage;
+            plens = plen_storage;
+        }
+    }
+
+    /* kasus sederhana tanpa kw: validasi arity seperti biasa */
+    if (!has_kw) {
+        if (nargs < preq || nargs > pcount) {
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: function expects %d to %d argument(s), got %d\n",
+                      line, preq, pcount, nargs);
+            cp_abort();
+        }
+        Value *copy = nargs > 0 ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
+        if (nargs > 0 && !copy) { cp_error_pos_set(line, 0); cp_report("Error line %d: out of memory\n", line); cp_abort(); }
+        for (int i = 0; i < nargs; i++) copy[i] = value_copy(args[i]);
+        Value fn_copy = value_copy(fn);
+        int id = cp_co_spawn(fn_copy, copy, nargs);
+        if (id < 0) { cp_error_pos_set(line, 0); cp_report("Error line %d: could not create async task\n", line); cp_abort(); }
+        return value_task(id);
+    }
+
+    /* kwarg: butuh nama parameter */
+    if (!pnames || !plens) {
+        cp_error_pos_set(line, 0);
+        cp_report("Error line %d: async call with keyword arguments is not supported for this function\n", line);
+        cp_abort();
+    }
+
+    int npos = 0;
+    while (npos < nargs && !(names && names[npos])) npos++;
+    if (npos > pcount) {
+        cp_error_pos_set(line, 0);
+        cp_report("Error line %d: function expects at most %d argument(s), got %d positional\n", line, pcount, npos);
+        cp_abort();
+    }
+    Value *copy = pcount > 0 ? malloc(sizeof(Value) * (size_t)pcount) : NULL;
+    char *provided = pcount > 0 ? calloc((size_t)pcount, 1) : NULL;
+    if ((pcount > 0 && (!copy || !provided))) {
+        free(copy); free(provided);
+        cp_error_pos_set(line, 0); cp_report("Error line %d: out of memory\n", line); cp_abort();
+    }
+    for (int i = 0; i < pcount; i++) copy[i] = value_nil();
+    for (int i = 0; i < npos; i++) { copy[i] = value_copy(args[i]); provided[i] = 1; }
+    for (int i = npos; i < nargs; i++) {
+        if (!(names && names[i])) {
+            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
+            free(copy); free(provided);
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: positional argument follows keyword argument\n", line);
+            cp_abort();
+        }
+        const char *nm = names[i];
+        int nl = lens ? lens[i] : (int)strlen(nm);
+        int idx = -1;
+        for (int j = 0; j < pcount; j++) {
+            if (plens[j] == nl && memcmp(pnames[j], nm, (size_t)nl) == 0) { idx = j; break; }
+        }
+        if (idx < 0) {
+            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
+            free(copy); free(provided);
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: function got an unexpected keyword argument '%.*s'\n", line, nl, nm);
+            cp_abort();
+        }
+        if (idx < npos || provided[idx]) {
+            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
+            free(copy); free(provided);
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: function got multiple values for argument '%.*s'\n", line, nl, nm);
+            cp_abort();
+        }
+        copy[idx] = value_copy(args[i]);
+        provided[idx] = 1;
+    }
+    for (int i = 0; i < preq; i++) {
+        if (!provided[i]) {
+            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
+            free(copy); free(provided);
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: function missing required argument '%.*s'\n", line, plens[i], pnames[i]);
+            cp_abort();
+        }
+    }
+    /* Jika ada parameter default yang tidak diisi, kita belum bisa evaluasi
+     * default di jalur spawn; tolak dengan pesan jelas. */
+    for (int i = preq; i < pcount; i++) {
+        if (!provided[i]) {
+            for (int j = 0; j < pcount; j++) if (provided[j]) value_free(copy[j]);
+            free(copy); free(provided);
+            cp_error_pos_set(line, 0);
+            cp_report("Error line %d: async call with keyword arguments/default parameter '%.*s' is not supported yet in VM\n",
+                      line, plens[i], pnames[i]);
+            cp_abort();
+        }
+    }
+    free(provided);
+    Value fn_copy = value_copy(fn);
+    int id = cp_co_spawn(fn_copy, copy, pcount);
+    if (id < 0) {
+        cp_error_pos_set(line, 0);
+        cp_report("Error line %d: could not create async task\n", line);
+        cp_abort();
+    }
+    return value_task(id);
+}
+
 static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
                         const char *const *names, const int *lens,
                         int nargs, int line, int col,
@@ -807,14 +976,24 @@ static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
         for (int i = 0; i < nargs; i++)
             if (names[i]) { has_kw = 1; break; }
 
-    if (fn.type == VAL_VM_FUNC && fn.vmfn) {
-        vm_start_closure(vm, (VmClosure *)fn.vmfn, args, names, lens,
-                         nargs, line, col);
-        *spawned = 1;
-        return;
-    }
     if (fn.type == VAL_BUILTIN) {
         int id = (int)fn.ival;
+        if (id == CP_BI_SPAWN) {
+            if (has_kw) {
+                cp_report("Error line %d: spawn() does not accept keyword arguments\n", line);
+                cp_abort();
+            }
+            if (nargs < 1) {
+                cp_report("Error line %d: spawn() requires a function\n", line);
+                cp_abort();
+            }
+            *result = vm_spawn_task(args[0], nargs > 1 ? args + 1 : NULL,
+                                    NULL, NULL, nargs - 1, line);
+            vm->last_line = line;
+            vm->last_col = col;
+            *spawned = 0;
+            return;
+        }
         if (has_kw) {
             if (ident_name)
                 cp_report("Error line %d: builtin function '%.*s' does not accept keyword arguments\n",
@@ -828,6 +1007,21 @@ static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
         vm->last_line = line;
         vm->last_col = col;
         *spawned = 0;
+        return;
+    }
+
+    if (vm_fn_is_async(fn)) {
+        *result = vm_spawn_task(fn, args, names, lens, nargs, line);
+        vm->last_line = line;
+        vm->last_col = col;
+        *spawned = 0;
+        return;
+    }
+
+    if (fn.type == VAL_VM_FUNC && fn.vmfn) {
+        vm_start_closure(vm, (VmClosure *)fn.vmfn, args, names, lens,
+                         nargs, line, col);
+        *spawned = 1;
         return;
     }
     if (fn.type == VAL_FUNC && fn.fn) {
@@ -1170,11 +1364,15 @@ static void vm_op_set_upvalue(VmFrame *f, Instr in) {
     if (up->init_location) *up->init_location = 1;
 }
 
+static Env *vm_frame_env(Vm *vm, VmFrame *f) {
+    return f->env ? f->env : vm->globals;
+}
+
 static void vm_op_get_global(Vm *vm, VmFrame *f, Instr in, int compound) {
     Proto *proto = f->proto;
     const Value *name = proto_const(proto, in.a, in.line, in.col);
     const char *s = name->sval ? name->sval : "";
-    Value *slot = env_get(vm->globals, s, name->slen);
+    Value *slot = env_get(vm_frame_env(vm, f), s, name->slen);
     if (slot) {
         stack_push(f, value_copy(*slot));
         return;
@@ -1199,7 +1397,8 @@ static void vm_op_set_global(Vm *vm, VmFrame *f, Instr in) {
     const Value *name = proto_const(proto, in.a, in.line, in.col);
     const char *s = name->sval ? name->sval : "";
     Value v = stack_pop(f);
-    if (!env_assign(vm->globals, s, name->slen, v)) {
+    Env *env = vm_frame_env(vm, f);
+    if (!env_assign(env, s, name->slen, v)) {
         value_free(v);
         cp_error_pos_set(in.line, vm_last_col_for(vm, in.line));
         cp_report("Error line %d: variable '%.*s' is not defined (use let first)\n",
@@ -1213,7 +1412,7 @@ static void vm_op_define_global(Vm *vm, VmFrame *f, Instr in) {
     const Value *name = proto_const(proto, in.a, in.line, in.col);
     const char *s = name->sval ? name->sval : "";
     Value v = stack_pop(f);
-    env_define(vm->globals, s, name->slen, v);
+    env_define(vm_frame_env(vm, f), s, name->slen, v);
 }
 
 static void vm_op_not(VmFrame *f) {
@@ -1609,10 +1808,11 @@ static void vm_op_neg(Vm *vm, VmFrame *f, Instr in) {
 
 static void vm_op_make_closure(Vm *vm, VmFrame *f, Instr in) {
     Proto *proto = f->proto;
-    if (in.a < 0 || in.a >= vm->program->count)
+    Program *prog = (f->closure && f->closure->program) ? f->closure->program : vm->program;
+    if (in.a < 0 || in.a >= prog->count)
         vm_error(in.line, in.col, "proto bytecode di luar batas");
-    Proto *child = vm->program->protos[in.a];
-    VmClosure *cl = closure_new(vm->program, child,
+    Proto *child = prog->protos[in.a];
+    VmClosure *cl = closure_new(prog, child,
                                 f->closure ? f->closure->globals : vm->globals);
     Value clv = value_nil();
     clv.type = VAL_VM_FUNC;
@@ -2212,6 +2412,74 @@ static void vm_op_finally_violation(Vm *vm, VmFrame *f, Instr in) {
     cp_abort();
 }
 
+static void vm_activate_frame_source(VmFrame *f) {
+    Program *p = (f && f->closure) ? f->closure->program : NULL;
+    if (!p || !p->source_text || !p->source_path[0]) return;
+    CPErrorSource cur;
+    cp_error_source_get(&cur);
+    if (cur.text != p->source_text || strcmp(cur.path, p->source_path) != 0)
+        cp_error_source_set(p->source_path, p->source_text);
+}
+
+static void vm_op_await(Vm *vm, VmFrame *f, Instr in) {
+    (void)vm;
+    Value v = stack_pop(f);
+    if (v.type != VAL_TASK) {
+        stack_push(f, v);
+        return;
+    }
+    int64_t id64 = v.ival;
+    value_free(v);
+    if (id64 < INT_MIN || id64 > INT_MAX) {
+        cp_error_pos_set(in.line, in.col);
+        cp_report("Error line %d: await failed: invalid task\n", in.line);
+        cp_abort();
+    }
+    int id = (int)id64;
+    Value result = value_nil();
+    char error[1024];
+    int status = cp_co_await_checked(id, &result, error, sizeof(error));
+    /* await dapat men-park coroutine; source global mungkin berubah. */
+    vm_activate_frame_source(f);
+    if (status == CP_CO_AWAIT_DONE) {
+        stack_push(f, result);
+        return;
+    }
+    cp_error_pos_set(in.line, in.col);
+    if (status == CP_CO_AWAIT_FAILED)
+        cp_report("Error line %d: awaited task failed: %s\n", in.line, error);
+    else
+        cp_report("Error line %d: await failed: %s\n", in.line,
+                  error[0] ? error : "invalid task");
+    cp_abort();
+}
+
+static void vm_op_import(Vm *vm, VmFrame *f, Instr in) {
+    Proto *proto = f->proto;
+    const Value *specv = proto_const(proto, in.a, in.line, in.col);
+    const char *spec = (specv->type == VAL_STRING && specv->sval) ? specv->sval : "";
+    int spec_len = specv->slen;
+    const char *sym = NULL;
+    int sym_len = 0;
+    const char *alias = NULL;
+    int alias_len = 0;
+    if (in.b >= 0) {
+        const Value *sv = proto_const(proto, in.b, in.line, in.col);
+        sym = sv->sval ? sv->sval : "";
+        sym_len = sv->slen;
+    }
+    if (in.c >= 0) {
+        const Value *av = proto_const(proto, in.c, in.line, in.col);
+        alias = av->sval ? av->sval : "";
+        alias_len = av->slen;
+    }
+    vm->last_line = in.line;
+    vm->last_col = in.col;
+    cp_error_pos_set(in.line, in.col);
+    module_import_spec(spec, spec_len, sym, sym_len, alias, alias_len,
+                       vm_frame_env(vm, f), in.line);
+}
+
 /* ---------- eksekusi ---------- */
 
 /* Apakah instruksi ini mewakili node/operasi AST yang memperbarui g_err_pos
@@ -2245,6 +2513,8 @@ static int vm_op_updates_last(VmOp op, Instr in) {
         case OP_COMPOUND_GET:
         case OP_COMPOUND_SET:
         case OP_RUNTIME_ERROR:
+        case OP_IMPORT:
+        case OP_AWAIT:
             return 0;
         case OP_ARRAY:
         case OP_TUPLE:
@@ -2257,8 +2527,13 @@ static int vm_op_updates_last(VmOp op, Instr in) {
 }
 
 static void vm_exec_run(Vm *vm, Value *result_out) {
+    VmFrame *active = NULL;
     while (vm->frame_count > 0) {
         VmFrame *f = vm->frames[vm->frame_count - 1];
+        if (f != active) {
+            vm_activate_frame_source(f);
+            active = f;
+        }
         Proto *proto = f->proto;
         if (f->ip < 0 || f->ip >= proto->code_len)
             vm_error(0, 0, "bytecode VM kehabisan instruksi");
@@ -2403,6 +2678,12 @@ static void vm_exec_run(Vm *vm, Value *result_out) {
             case OP_RUNTIME_ERROR:
                 vm_op_runtime_error(vm, in);
                 break;
+            case OP_IMPORT:
+                vm_op_import(vm, f, in);
+                break;
+            case OP_AWAIT:
+                vm_op_await(vm, f, in);
+                break;
             case OP_TRY_BEGIN:
                 vm_op_try_begin(vm, f, in);
                 break;
@@ -2499,6 +2780,35 @@ Value vm_run_program(Program *program, Env *globals) {
     vm_exec(&vm, &result);
     cp_cleanup_pop(1);
     return result;
+}
+
+void vm_run_parsed(Node *prog, Env *globals) {
+    Program *bc = compile_program(prog);
+    CPErrorSource src;
+    cp_error_source_get(&src);
+    snprintf(bc->source_path, sizeof bc->source_path, "%s", src.path);
+    bc->source_text = src.text;
+    if (getenv("CPLUS_DISASM")) {
+        const char *want = getenv("CPLUS_DISASM");
+        if (!want[0] || strstr(src.path, want))
+            program_disassemble(bc, stderr);
+    }
+    Value r = vm_run_program(bc, globals);
+    value_free(r);
+    /* Jangan free: modul dapat menyimpan VAL_VM_FUNC closure yang menunjuk
+     * ke proto/program ini. Program dibebaskan saat shutdown/env cleanup
+     * nanti (model sama dengan AST yang tidak membebaskan node modul). */
+}
+
+int vm_value_func_name(Value v, const char **name, int *len) {
+    if (name) *name = NULL;
+    if (len) *len = 0;
+    if (v.type != VAL_VM_FUNC || !v.vmfn) return 0;
+    VmClosure *cl = (VmClosure *)v.vmfn;
+    if (!cl->proto || !cl->proto->name || cl->proto->name_len <= 0) return 0;
+    if (name) *name = cl->proto->name;
+    if (len) *len = cl->proto->name_len;
+    return 1;
 }
 
 Value vm_call_function(Value fn_value, Value *args, const char *const *names,

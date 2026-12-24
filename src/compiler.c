@@ -466,10 +466,7 @@ static void compile_call(FnCompiler *fc, Node *n) {
     Node *callee = n->left;
     if (!callee) unsupported(n, "pemanggilan tanpa fungsi");
 
-    if (callee->type == NODE_IDENT && callee->name_len == 5 &&
-        memcmp(callee->name, "spawn", 5) == 0) {
-        unsupported(n, "spawn/async");
-    }
+
 
     if (callee->type == NODE_MEMBER) {
         Node *m = callee;
@@ -555,7 +552,11 @@ static void compile_expr(FnCompiler *fc, Node *n) {
             emit(fc, OP_GET_INDEX, 0, 0, 0, 0, n);
             break;
         case NODE_UNARY: {
-            if (n->op == TOK_AWAIT) unsupported(n, "await/async");
+            if (n->op == TOK_AWAIT) {
+                compile_expr(fc, n->operand);
+                emit(fc, OP_AWAIT, 0, 0, 0, 0, n);
+                break;
+            }
             compile_expr(fc, n->operand);
             int col = 0;
             line_col_for_stmt(n, n->operand, &col);
@@ -975,9 +976,18 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
         case NODE_BLOCK:
             compile_block(fc, n);
             break;
-        case NODE_IMPORT:
-            unsupported(n, "import/modul");
+        case NODE_IMPORT: {
+            int spec_const = add_name_const(fc, n->start, n->length);
+            int sym_const = -1;
+            int alias_const = -1;
+            if (n->symbol) {
+                sym_const = add_name_const(fc, n->symbol, n->symbol_len);
+                if (n->alias)
+                    alias_const = add_name_const(fc, n->alias, n->alias_len);
+            }
+            emit(fc, OP_IMPORT, spec_const, sym_const, alias_const, 0, n);
             break;
+        }
         case NODE_TRY:
             compile_try(fc, n);
             break;
@@ -992,11 +1002,11 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
 }
 
 static void compile_function(FnCompiler *fc, Node *n) {
-    if (n->is_async) unsupported(n, "async fn");
     int proto_index = -1;
     Proto *p = program_add_proto(fc->program, &proto_index,
                                  n->name ? n->name : "<fn>");
     p->is_script = 0;
+    p->is_async = n->is_async ? 1 : 0;
     p->arity = n->arg_count;
     p->param_count = n->arg_count;
     int required = n->arg_count;

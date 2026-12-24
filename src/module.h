@@ -4,14 +4,24 @@
 #include "ast.h"
 #include "env.h"
 
+typedef void (*ModuleRunner)(Node *prog, Env *env);
+
 /* Siapkan jalur pencarian modul.
  *   argv0       : untuk menemukan folder binary (lib/ ada di sebelahnya)
  *   script_path : file .cp yang dijalankan (NULL kalau REPL) */
 void module_init(const char *argv0, const char *script_path);
 
+/* Ganti runner eksekusi modul (default: evaluator AST). VM memasang runner
+ * bytecode agar import/modul memakai backend yang sama. */
+void module_set_runner(ModuleRunner runner);
+
 /* Jalankan `import "..."`: cari file, muat sekali (cache), lalu
  * daftarkan sebagai variabel bernama sama dengan nama file. */
 void module_import(Node *n, Env *into);
+void module_import_spec(const char *spec, int spec_len,
+                        const char *symbol, int symbol_len,
+                        const char *alias, int alias_len,
+                        Env *into, int line);
 
 /* try/catch: simpan keadaan pemuat modul, dan kembalikan kalau error terjadi
  * di tengah import (modul setengah jadi dibuang, folder sekarang dipulihkan). */

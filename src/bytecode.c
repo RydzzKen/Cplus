@@ -73,6 +73,8 @@ static const char *const g_op_names[OP_OP_COUNT] = {
     [OP_UNWIND_JUMP] = "UNWIND_JUMP",
     [OP_BREAK_OUTSIDE] = "BREAK_OUTSIDE",
     [OP_FINALLY_VIOLATION] = "FINALLY_VIOLATION",
+    [OP_IMPORT] = "IMPORT",
+    [OP_AWAIT] = "AWAIT",
 };
 
 const char *vm_op_name(VmOp op) {

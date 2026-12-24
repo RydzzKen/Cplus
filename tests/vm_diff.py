@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Uji diferensial Fase 1-2: AST (default) vs --vm.
+"""Uji diferensial Fase 1-3 (parsial): AST (default) vs --vm.
 
 Cakupan:
 - sintaks & semantik inti: literal, operator, string/bytes/interpolasi,
@@ -11,8 +11,8 @@ Cakupan:
   KeyboardInterrupt, diagnostik line/kolom/caret, urutan evaluasi
   argumen/kwargs/hook, serta modul/objek native lewat harness bridge.
 - diagnostik error baris/kolom/caret harus identik (stdout, stderr, exit).
-- fitur Fase 3 (import/async/await/spawn) harus gagal kompilasi dengan
-  pesan jelas di VM.
+- Fase 3 (parsial): import/modul dan async fn/spawn/await didukung.
+  (multiprocessing lintas backend masih dalam pengerjaan).
 - uji berpasangan (pairwise) seluruh operator biner x nilai inti.
 - uji acak deterministik untuk ekspresi, kontrol alur, serta
   try/finally/with dan diagnostiknya.
@@ -1152,15 +1152,39 @@ FASE2_ERROR_CASES = [
 
 
 # ---------------------------------------------------------------------------
-# Fitur di luar Fase 2 (Fase 3): VM harus menolak saat kompilasi.
+# Fitur Fase 3 yang sudah didukung VM (smoke differential).
 # ---------------------------------------------------------------------------
 
-UNSUPPORTED_VM = [
-    ("import", "import \"math\"\nprint(1)\n"),
-    ("async_fn", "async fn f() { return 1 }\nprint(1)\n"),
-    ("await", "fn f() { return 1 }\nprint(await f())\n"),
-    ("spawn_direct", "fn f() { return 1 }\nspawn(f)\n"),
-    ("unsupported_no_output", "print(\"tidak boleh tercetak\")\nimport \"math\"\n"),
+ASYNC_CASES = [
+    ("async_basic", r'''
+async fn add(a, b) { return a + b }
+let t = add(20, 22)
+print(type(t), await t, await t, await add(40, 2), await spawn(add, 40, 2))
+'''),
+    ("async_spawn_value", r'''
+fn g(x) { return x * 2 }
+print(await spawn(g, 21))
+let s = spawn
+print(await s(g, 10))
+'''),
+    ("async_error_catch", r'''
+async fn fail() { error("boom") }
+try { await fail() } catch e { print(len(e) > 0) }
+'''),
+    ("async_nested", r'''
+async fn child(n) { return n + 1 }
+async fn parent(n) {
+  let a = await child(n)
+  let b = await child(a)
+  return b
+}
+print(await parent(10))
+'''),
+    ("spawn_non_async", r'''
+fn work(x) { return x + 5 }
+let t = spawn(work, 7)
+print(await t)
+'''),
 ]
 
 
@@ -1534,18 +1558,11 @@ def main():
             failures += 1
     print(f"  {len(FASE2_ERROR_CASES)} kasus error Fase 2 selesai")
 
-    print("== fitur Fase 3 ditolak VM")
-    for name, code in UNSUPPORTED_VM:
-        vm = run(["--vm"], code)
-        if vm.returncode == 0 or "belum mendukung" not in vm.stderr:
+    print("== Fase 3: async/spawn/await")
+    for name, code in ASYNC_CASES:
+        if check_pair(name, code) != 0:
             failures += 1
-            print(f"GAGAL {name}: seharusnya error 'belum mendukung', "
-                  f"exit={vm.returncode}, stderr={vm.stderr!r}")
-        elif "tidak boleh tercetak" in vm.stdout or vm.stdout:
-            failures += 1
-            print(f"GAGAL {name}: VM mengeksekusi sebagian program sebelum "
-                  f"error kompilasi: stdout={vm.stdout!r}")
-    print(f"  {len(UNSUPPORTED_VM)} kasus unsupported selesai")
+    print(f"  {len(ASYNC_CASES)} kasus async selesai")
 
     print("== pairwise operator biner x nilai inti")
     pair_values = [

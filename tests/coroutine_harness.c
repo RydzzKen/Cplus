@@ -1,11 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 #include "async_io.h"
+#include "compiler.h"
 #include "coroutine.h"
 #include "env.h"
 #include "error.h"
 #include "eval.h"
 #include "module.h"
 #include "parser.h"
+#include "vm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,20 +108,40 @@ static int number_at(Value array, int index, int expected) {
     return value && value->type == VAL_NUMBER && value->ival == expected;
 }
 
+static int is_fn(Value *v) {
+    return v && (v->type == VAL_FUNC || v->type == VAL_VM_FUNC);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: coroutine_harness SOURCE.cp\n");
+    int use_vm = 0;
+    const char *src_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--vm") == 0) use_vm = 1;
+        else src_path = argv[i];
+    }
+    if (!src_path) {
+        fprintf(stderr, "usage: coroutine_harness [--vm] SOURCE.cp\n");
         return 2;
     }
-    char *source = read_source(argv[1]);
+    char *source = read_source(src_path);
     if (!source) return 2;
 
-    module_init(argv[0], argv[1]);
-    cp_error_source_set(argv[1], source);
+    module_init(argv[0], src_path);
+    if (use_vm) module_set_runner(vm_run_parsed);
+    cp_error_source_set(src_path, source);
     Node *program = parse(source);
     Env *root = env_new(NULL);
     cp_co_init();
-    eval_program(program, root);
+    if (use_vm) {
+        Program *bc = compile_program(program);
+        snprintf(bc->source_path, sizeof bc->source_path, "%s", src_path);
+        bc->source_text = source;
+        Value r = vm_run_program(bc, root);
+        value_free(r);
+        /* biarkan bc hidup seperti module program */
+    } else {
+        eval_program(program, root);
+    }
 
     Value *worker = env_get_local(root, "worker", 6);
     Value *trace = env_get_local(root, "trace", 5);
@@ -133,18 +155,18 @@ int main(int argc, char **argv) {
     Value *pool_shell_worker = env_get_local(root, "pool_shell_worker", 17);
     Value *pool_quick_worker = env_get_local(root, "pool_quick_worker", 17);
     Value *pool_http_worker = env_get_local(root, "pool_http_worker", 16);
-    if (!worker || worker->type != VAL_FUNC ||
+    if (!is_fn(worker) ||
         !trace || trace->type != VAL_ARRAY ||
-        !parent || parent->type != VAL_FUNC ||
-        !recurse || recurse->type != VAL_FUNC ||
-        !import_worker || import_worker->type != VAL_FUNC ||
-        !failing_worker || failing_worker->type != VAL_FUNC ||
-        !async_error_catcher || async_error_catcher->type != VAL_FUNC ||
-        !detached_worker || detached_worker->type != VAL_FUNC ||
-        !pool_fs_worker || pool_fs_worker->type != VAL_FUNC ||
-        !pool_shell_worker || pool_shell_worker->type != VAL_FUNC ||
-        !pool_quick_worker || pool_quick_worker->type != VAL_FUNC ||
-        !pool_http_worker || pool_http_worker->type != VAL_FUNC) {
+        !is_fn(parent) ||
+        !is_fn(recurse) ||
+        !is_fn(import_worker) ||
+        !is_fn(failing_worker) ||
+        !is_fn(async_error_catcher) ||
+        !is_fn(detached_worker) ||
+        !is_fn(pool_fs_worker) ||
+        !is_fn(pool_shell_worker) ||
+        !is_fn(pool_quick_worker) ||
+        !is_fn(pool_http_worker)) {
         fprintf(stderr, "coroutine harness source is missing expected definitions\n");
         return 1;
     }
