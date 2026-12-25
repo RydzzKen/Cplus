@@ -273,6 +273,13 @@ void cp_abort(void) {
 
 int cp_exit_pending(void) { return g_exit_pending; }
 
+void cp_source_check_nul(const char *text, size_t len) {
+    if (text && len > 0 && memchr(text, '\0', len)) {
+        cp_report("Parse error: source string cannot contain null bytes\n");
+        cp_abort();
+    }
+}
+
 void cp_exit_request(int code) {
     g_exit_pending = 1;
     g_exit_code = code;

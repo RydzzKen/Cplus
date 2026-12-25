@@ -477,9 +477,10 @@ import "textkit.case"            # modules/textkit/case.cp (submodul)
 from "textkit.case" use title_case
 from "textkit.slug" use slugify as s
 from "./helper.cp" use hitung
+from "textkit.case" use title_case, snake_case as snake
 ```
 
-`from "spec" use Nama [as Alias]` hanya mengikat simbol yang diminta. Jika simbol tidak ada, error-nya
+`from "spec" use Nama [as Alias] [, Nama2 [as Alias2] ...]` hanya mengikat simbol yang diminta. Jika simbol tidak ada, error-nya
 jelas, mis. `module "textkit.case" has no symbol "title_case"`. `from`, `use`, dan `as` adalah keyword
 kontekstual (nama variabel biasa tetap bisa dipakai).
 

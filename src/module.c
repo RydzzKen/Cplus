@@ -248,7 +248,7 @@ static int resolve(const char *spec, char *out) {
     return 0;
 }
 
-static char *read_all(const char *path) {
+static char *read_all(const char *path, size_t *len_out) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -258,6 +258,7 @@ static char *read_all(const char *path) {
     size_t got = fread(buf, 1, size, f);
     buf[got] = '\0';
     fclose(f);
+    if (len_out) *len_out = got;
     return buf;
 }
 
@@ -341,12 +342,14 @@ static int module_load_resolved(const char *path, int line) {
         value_free(r);
         /* jangan free cached: closure modul bisa mereferensikannya */
     } else {
-        char *src = read_all(path);   /* sengaja tidak di-free: AST menunjuk ke sini */
+        size_t src_len = 0;
+        char *src = read_all(path, &src_len);   /* sengaja tidak di-free: AST menunjuk ke sini */
         if (!src) {
             cp_report("Error line %d: failed to read %s\n", line, path);
             cp_abort();
         }
         cp_error_source_set(path, src);
+        cp_source_check_nul(src, src_len);
         Node *prog = parse(src);
         if (vm_mode) {
             Program *bc = compile_program(prog);
@@ -445,10 +448,18 @@ void module_import_spec(const char *spec_src, int spec_len,
 }
 
 void module_import(Node *n, Env *into) {
-    module_import_spec(n->start, n->length,
-                       n->symbol, n->symbol_len,
-                       n->alias, n->alias_len,
-                       into, n->line);
+    if (n->symbol_count <= 0) {
+        module_import_spec(n->start, n->length, NULL, 0, NULL, 0, into, n->line);
+        return;
+    }
+    for (int i = 0; i < n->symbol_count; i++) {
+        const char *alias = n->aliases ? n->aliases[i] : NULL;
+        int alias_len = (n->alias_lens && alias) ? n->alias_lens[i] : 0;
+        module_import_spec(n->start, n->length,
+                           n->symbols[i], n->symbol_lens[i],
+                           alias, alias_len,
+                           into, n->line);
+    }
 }
 
 Env *module_env_for_file(const char *path) {

@@ -3,6 +3,7 @@
 #include "json.h"
 #include "env.h"
 #include "sysutil.h"
+#include "version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,11 @@ typedef struct {
 } InstalledModules;
 
 typedef struct {
+    char name[MODULE_NAME_MAX + 1];
+    char constraint[MODULE_VERSION_MAX + 1];
+} ModuleDep;
+
+typedef struct {
     char git[PATH_MAX];
     char version[MODULE_VERSION_MAX + 1];
     char commit[41];
@@ -69,6 +75,9 @@ typedef struct {
     char author[MODULE_AUTHOR_MAX + 1];
     char author_email[MODULE_AUTHOR_EMAIL_MAX + 1];
     char license[MODULE_LICENSE_MAX + 1];
+    char requires_cplus[MODULE_VERSION_MAX + 1];
+    ModuleDep *deps;
+    int dep_count;
     char **files;          /* relatif terhadap folder package (root entry) */
     int file_count;
     int package;           /* 1 = beberapa file / entry __init__.cp */
@@ -271,6 +280,9 @@ static void registry_module_free_files(RegistryModule *m) {
     m->files = NULL;
     m->file_count = 0;
     m->package = 0;
+    free(m->deps);
+    m->deps = NULL;
+    m->dep_count = 0;
 }
 
 static InstalledModule *installed_find(InstalledModules *modules, const char *name) {
@@ -1022,6 +1034,242 @@ static int registry_module_files(const char *doc, const char *name,
     return 1;
 }
 
+typedef enum {
+    VCMP_EQ = 0,
+    VCMP_GT,
+    VCMP_GE,
+    VCMP_LT,
+    VCMP_LE
+} VersionCmpOp;
+
+static int version_token_valid(const char *s, size_t len) {
+    if (!s || len == 0 || len > MODULE_VERSION_MAX) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!isalnum(c) && c != '.' && c != '-' && c != '+') return 0;
+    }
+    return 1;
+}
+
+static int version_constraint_eval(const char *version, VersionCmpOp op,
+                                   const char *want) {
+    int cmp = cp_version_cmp(version, want);
+    switch (op) {
+        case VCMP_EQ: return cmp == 0;
+        case VCMP_GT: return cmp > 0;
+        case VCMP_GE: return cmp >= 0;
+        case VCMP_LT: return cmp < 0;
+        case VCMP_LE: return cmp <= 0;
+    }
+    return 0;
+}
+
+static const char *version_cmp_op_name(VersionCmpOp op) {
+    switch (op) {
+        case VCMP_EQ: return "=";
+        case VCMP_GT: return ">";
+        case VCMP_GE: return ">=";
+        case VCMP_LT: return "<";
+        case VCMP_LE: return "<=";
+    }
+    return "?";
+}
+
+/* Validasi/satisfy constraint versi: satu atau lebih comparator dipisah
+ * spasi/koma, digabung AND. Contoh: ">=2.0.0", ">=1.2.0 <2.0.0". */
+static int version_constraint_check(const char *constraint, const char *version,
+                                    char *reason, size_t reason_cap) {
+    if (reason && reason_cap) reason[0] = '\0';
+    if (!constraint || !*constraint) return 1;
+    const char *p = constraint;
+    int saw = 0;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        VersionCmpOp op;
+        if (p[0] == '>' && p[1] == '=') { op = VCMP_GE; p += 2; }
+        else if (p[0] == '<' && p[1] == '=') { op = VCMP_LE; p += 2; }
+        else if (p[0] == '>') { op = VCMP_GT; p += 1; }
+        else if (p[0] == '<') { op = VCMP_LT; p += 1; }
+        else if (p[0] == '=') { op = VCMP_EQ; p += 1; }
+        else {
+            if (reason) snprintf(reason, reason_cap,
+                "invalid version constraint '%s'", constraint);
+            return 0;
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        const char *vstart = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != ',') p++;
+        size_t vlen = (size_t)(p - vstart);
+        if (!version_token_valid(vstart, vlen)) {
+            if (reason) snprintf(reason, reason_cap,
+                "invalid version constraint '%s'", constraint);
+            return 0;
+        }
+        char want[MODULE_VERSION_MAX + 1];
+        memcpy(want, vstart, vlen);
+        want[vlen] = '\0';
+        saw = 1;
+        if (!version_constraint_eval(version, op, want)) {
+            if (reason) snprintf(reason, reason_cap,
+                "version %s does not satisfy %s%s", version,
+                version_cmp_op_name(op), want);
+            return -1;
+        }
+    }
+    if (!saw) {
+        if (reason) snprintf(reason, reason_cap,
+            "invalid version constraint '%s'", constraint);
+        return 0;
+    }
+    return 1;
+}
+
+static int registry_module_check_requires(const char *name, const RegistryModule *module,
+                                          InstalledModules *installed_modules) {
+#ifdef CPLUS_VERSION
+    const char *current = CPLUS_VERSION;
+#else
+    const char *current = "0.0.0";
+#endif
+    if (module->requires_cplus[0]) {
+        char reason[256];
+        int ok = version_constraint_check(module->requires_cplus, current, reason, sizeof reason);
+        if (ok != 1) {
+            fprintf(stderr,
+                "cplus: module '%s@%s' requires C+ %s (current %s)\n",
+                name, module->version, module->requires_cplus, current);
+            return 0;
+        }
+    }
+    for (int i = 0; i < module->dep_count; i++) {
+        const ModuleDep *dep = &module->deps[i];
+        InstalledModule *inst = installed_find(installed_modules, dep->name);
+        if (!inst) {
+            fprintf(stderr,
+                "cplus: module '%s@%s' requires dependency '%s' %s, but it is not installed\n",
+                name, module->version, dep->name, dep->constraint);
+            return 0;
+        }
+        char reason[256];
+        int ok = version_constraint_check(dep->constraint, inst->version, reason, sizeof reason);
+        if (ok != 1) {
+            fprintf(stderr,
+                "cplus: module '%s@%s' requires dependency '%s' %s, but installed version is %s\n",
+                name, module->version, dep->name, dep->constraint, inst->version);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int registry_parse_dependencies(const char *doc, const char *name,
+                                       RegistryModule *module) {
+    module->deps = NULL;
+    module->dep_count = 0;
+    Value raw = registry_field(doc, name, "dependencies");
+    if (raw.type == VAL_NIL) {
+        value_free(raw);
+        return 1;
+    }
+    if (raw.type != VAL_STRING || !raw.sval || raw.slen <= 0) {
+        value_free(raw);
+        fprintf(stderr, "cplus: registry entry for '%s' has an invalid 'dependencies' field\n", name);
+        return 0;
+    }
+    Value arg = value_string(raw.sval, raw.slen);
+    Value obj = json_call(0, "parse", 5, &arg, 1);
+    value_free(arg);
+    value_free(raw);
+    if (obj.type != VAL_DICT) {
+        value_free(obj);
+        fprintf(stderr, "cplus: registry entry for '%s' has an invalid 'dependencies' field\n", name);
+        return 0;
+    }
+    int n = value_collection_length(obj);
+    if (n < 0) n = 0;
+    if (n > 0) {
+        module->deps = calloc((size_t)n, sizeof *module->deps);
+        if (!module->deps) { value_free(obj); return 0; }
+    }
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        const char *key = value_collection_key(obj, i);
+        int klen = value_collection_key_length(obj, i);
+        Value *v = value_collection_at(obj, i);
+        if (!key || klen <= 0 || klen > MODULE_NAME_MAX || !v || v->type != VAL_STRING ||
+            !v->sval || v->slen <= 0 || v->slen > MODULE_VERSION_MAX) {
+            fprintf(stderr, "cplus: registry entry for '%s' has an invalid dependency entry\n", name);
+            free(module->deps); module->deps = NULL; module->dep_count = 0;
+            value_free(obj);
+            return 0;
+        }
+        char depname[MODULE_NAME_MAX + 1];
+        memcpy(depname, key, (size_t)klen);
+        depname[klen] = '\0';
+        if (!valid_name(depname)) {
+            fprintf(stderr, "cplus: registry entry for '%s' has an invalid dependency name '%s'\n", name, depname);
+            free(module->deps); module->deps = NULL; module->dep_count = 0;
+            value_free(obj);
+            return 0;
+        }
+        /* duplicate check */
+        for (int j = 0; j < kept; j++) {
+            if (strcmp(module->deps[j].name, depname) == 0) {
+                fprintf(stderr, "cplus: registry entry for '%s' declares dependency '%s' more than once\n", name, depname);
+                free(module->deps); module->deps = NULL; module->dep_count = 0;
+                value_free(obj);
+                return 0;
+            }
+        }
+        char constraint[MODULE_VERSION_MAX + 1];
+        memcpy(constraint, v->sval, (size_t)v->slen);
+        constraint[v->slen] = '\0';
+        char reason[256];
+        int ok = version_constraint_check(constraint, "0.0.0", reason, sizeof reason);
+        if (ok == 0) { /* syntax invalid */
+            fprintf(stderr, "cplus: registry entry for '%s' has an invalid version constraint '%s' for dependency '%s'\n",
+                    name, constraint, depname);
+            free(module->deps); module->deps = NULL; module->dep_count = 0;
+            value_free(obj);
+            return 0;
+        }
+        snprintf(module->deps[kept].name, sizeof module->deps[kept].name, "%s", depname);
+        snprintf(module->deps[kept].constraint, sizeof module->deps[kept].constraint, "%s", constraint);
+        kept++;
+    }
+    module->dep_count = kept;
+    value_free(obj);
+    return 1;
+}
+
+static int registry_parse_requires_cplus(const char *doc, const char *name,
+                                         RegistryModule *module) {
+    module->requires_cplus[0] = '\0';
+    Value raw = registry_field(doc, name, "requires_cplus");
+    if (raw.type == VAL_NIL) {
+        value_free(raw);
+        return 1;
+    }
+    if (raw.type != VAL_STRING || !raw.sval || raw.slen <= 0 || raw.slen > MODULE_VERSION_MAX) {
+        value_free(raw);
+        fprintf(stderr, "cplus: registry entry for '%s' has an invalid 'requires_cplus' field\n", name);
+        return 0;
+    }
+    memcpy(module->requires_cplus, raw.sval, (size_t)raw.slen);
+    module->requires_cplus[raw.slen] = '\0';
+    value_free(raw);
+    char reason[256];
+    int ok = version_constraint_check(module->requires_cplus, "0.0.0", reason, sizeof reason);
+    if (ok == 0) {
+        fprintf(stderr, "cplus: registry entry for '%s' has an invalid 'requires_cplus' constraint '%s'\n",
+                name, module->requires_cplus);
+        module->requires_cplus[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
 static int registry_module_lookup(const char *doc, const char *name,
                                   RegistryModule *module) {
     Value git = registry_field(doc, name, "git");
@@ -1074,14 +1322,24 @@ static int registry_module_lookup(const char *doc, const char *name,
     value_free(entry);
     value_free(version);
     value_free(app);
-    int files_ok = 1;
-    if (valid && !registry_module_files(doc, name, module)) {
-        registry_module_free_files(module);
+    int reported = 0;
+    if (valid && !registry_parse_requires_cplus(doc, name, module)) {
         valid = 0;
-        files_ok = 0;
+        reported = 1;
     }
-    if (!valid && files_ok)
-        fprintf(stderr, "cplus: registry entry for '%s' is missing or invalid\n", name);
+    if (valid && !registry_parse_dependencies(doc, name, module)) {
+        valid = 0;
+        reported = 1;
+    }
+    if (valid && !registry_module_files(doc, name, module)) {
+        valid = 0;
+        reported = 1; /* registry_module_files prints its own error */
+    }
+    if (!valid) {
+        registry_module_free_files(module);
+        if (!reported)
+            fprintf(stderr, "cplus: registry entry for '%s' is missing or invalid\n", name);
+    }
     return valid;
 }
 
@@ -1404,8 +1662,10 @@ static int fetch_registry_index(const char *temp, char registry_dir[PATH_MAX],
         fprintf(stderr, "cplus: temporary registry path is too long\n");
         return 0;
     }
+    const char *registry_url = getenv("CPLUS_REGISTRY_URL");
+    if (!registry_url || !*registry_url) registry_url = REGISTRY_URL;
     char *clone[] = { "git", "clone", "--quiet", "--depth", "1",
-                      REGISTRY_URL, registry_dir, NULL };
+                      (char *)registry_url, registry_dir, NULL };
     if (!sys_run(clone)) {
         fprintf(stderr, "cplus: could not fetch the C+ module registry (check git and network)\n");
         return 0;
@@ -1744,6 +2004,8 @@ int package_install(const char *name) {
         candidates_free(&candidates);
         ok = 0;
     }
+    if (ok && !registry_module_check_requires(name, &module, &installed_modules))
+        ok = 0;
     if (ok && module.app) {
         app = 1;
         if (!launcher_preflight(name, app_path, sizeof app_path)) ok = 0;
@@ -2296,6 +2558,10 @@ int package_update(int name_count, char *const names[], int yes, int force) {
         UpdatePlan *plan = &plans[i];
         char package_root[PATH_MAX], entry_path[PATH_MAX], stage[PATH_MAX];
         char new_checksum[17];
+        if (!registry_module_check_requires(plan->name, &plan->latest, &installed)) {
+            result = 1;
+            continue;
+        }
         if (!fetch_module_entry(temp, plan->name, &plan->latest, i + 1,
                                 package_root, entry_path)) {
             result = 1;

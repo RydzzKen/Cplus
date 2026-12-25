@@ -581,11 +581,12 @@ import "textkit.case"            # modules/textkit/case.cp (submodul, tanpa auto
 from "textkit.case" use title_case   # ambil satu simbol saja
 from "textkit.slug" use slugify as s
 from "./helper.cp" use hitung         # path relatif juga didukung
+from "textkit.case" use title_case, snake_case as snake
 ```
 
 `import "name"` tetap kompatibel dengan modul satu file (`name.cp`). Pencarian modul juga mencakup library standar, folder `modules/` di samping skrip utama, dan `~/.local/share/cplus/modules/`.
 
-Dimuat sekali walau di-import berkali-kali. Path absolut, segmen `..`, dan import melingkar ditolak. Jika simbol yang diminta `from ... use ...` tidak ada, C+ memberi error jelas seperti `module "textkit.case" has no symbol "title_case"`.
+Dimuat sekali walau di-import berkali-kali. Path absolut, segmen `..`, dan import melingkar ditolak. `from "spec" use Nama [as Alias] [, ...]` bisa mengambil beberapa simbol sekaligus. Jika simbol yang diminta tidak ada, C+ memberi error jelas seperti `module "textkit.case" has no symbol "title_case"`.
 
 ### Modul eksternal
 
@@ -645,6 +646,14 @@ atau paket multi-file dengan `__init__.cp` dan field `files` di registry. Paket 
 menyalin file yang terdaftar di `files` (path relatif aman, tanpa symlink/traversal). Registry saat ini
 menyediakan `float_utils`, dengan fungsi pembulatan, clamp, interpolasi, dan perbandingan float dengan
 toleransi.
+Registry juga dapat mencantumkan field opsional `requires_cplus` (constraint versi interpreter,
+mis. `">=2.0.0"`) dan `dependencies` (objek nama modul registry ke constraint versinya, mis.
+`{"socket": ">=0.2.0"}`). Comparator yang didukung: `>=`, `>`, `<=`, `<`, dan `=`; beberapa
+comparator dipisah spasi atau koma serta digabung dengan AND, dan batas atas opsional (contoh
+`">=0.2.0, <1.0.0"`). Saat `install`/`update`, C+ menolak modul dengan pesan jelas bila versi
+interpreter atau dependency terpasang tidak memenuhi syarat. Dependency belum dipasang otomatis
+(harus sudah terpasang), dan karena registry menyimpan satu versi terbaru per modul, constraint
+dengan batas atas hanya dicek terhadap versi tersebut.
 Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file sementara dibuat di
 `$HOME/.cache/cplus/tmp` agar tidak bergantung pada akses ke `/tmp`.
 

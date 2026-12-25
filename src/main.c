@@ -23,7 +23,7 @@
 /* ============================================================
  * Baca seluruh isi file ke buffer (di-malloc, caller free)
  * ============================================================ */
-static char *read_file(const char *path) {
+static char *read_file(const char *path, size_t *len_out) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "cplus: cannot open '%s': %s\n", path, strerror(errno)); exit(1); }
     fseek(f, 0, SEEK_END);
@@ -34,10 +34,11 @@ static char *read_file(const char *path) {
     size_t got = fread(buf, 1, size, f);
     buf[got] = '\0';
     fclose(f);
+    if (len_out) *len_out = got;
     return buf;
 }
 
-static char *read_stdin(void) {
+static char *read_stdin(size_t *len_out) {
     size_t cap = 4096, len = 0;
     char *buf = malloc(cap);
     if (!buf) { perror("malloc"); exit(1); }
@@ -60,6 +61,7 @@ static char *read_stdin(void) {
     }
     if (ferror(stdin)) { free(buf); perror("cplus: read stdin"); exit(1); }
     buf[len] = '\0';
+    if (len_out) *len_out = len;
     return buf;
 }
 
@@ -465,8 +467,10 @@ int main(int argc, char **argv) {
         }
         if (!in || !out) { fprintf(stderr, "Usage: cplus compile <file.cp> -o <file.cpc>\n"); return 2; }
         module_init(argv[0], in);
-        char *src = read_file(in);
+        size_t src_len = 0;
+        char *src = read_file(in, &src_len);
         cp_error_source_set(in, src);
+        cp_source_check_nul(src, src_len);
         Node *prog = parse(src);
         Program *bc = compile_program(prog);
         snprintf(bc->source_path, sizeof bc->source_path, "%s", in);
@@ -516,8 +520,10 @@ int main(int argc, char **argv) {
 
     if (check_path) {
         module_init(argv[0], check_path);
-        char *src = check_from_stdin ? read_stdin() : read_file(check_path);
+        size_t src_len = 0;
+        char *src = check_from_stdin ? read_stdin(&src_len) : read_file(check_path, &src_len);
         cp_error_source_set(check_path, src);
+        cp_source_check_nul(src, src_len);
         (void)parse(src);             /* jangan eval: check harus bebas efek samping */
         free(src);
         return 0;
@@ -617,6 +623,7 @@ int main(int argc, char **argv) {
         }
         eval_set_args(argc - i - 1, argv + i + 1);
         char *src = NULL;
+        size_t src_len = 0;
         Program *bc = NULL;
         Node *prog = NULL;
         Env *env = env_new(NULL);
@@ -628,8 +635,9 @@ int main(int argc, char **argv) {
                 Value r = vm_run_program(bc, env);
                 value_free(r);
             } else {
-                src = read_file(path);
+                src = read_file(path, &src_len);
                 cp_error_source_set(path, src);
+                cp_source_check_nul(src, src_len);
                 prog = parse(src);
                 bc = compile_program(prog);
                 snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
@@ -640,8 +648,9 @@ int main(int argc, char **argv) {
                 value_free(r);
             }
         } else {
-            src = read_file(path);
+            src = read_file(path, &src_len);
             cp_error_source_set(path, src);
+            cp_source_check_nul(src, src_len);
             prog = parse(src);
             eval_program(prog, env);
         }

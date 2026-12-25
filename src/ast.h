@@ -72,12 +72,13 @@ struct Node {
     int is_async;        /* NODE_FUNC: call schedules a coroutine */
     Node *value;
 
-    /* NODE_IMPORT: `import "spec"` (symbol == NULL) atau
-     * `from "spec" use SYMBOL [as ALIAS]`. */
-    const char *symbol;
-    int symbol_len;
-    const char *alias;
-    int alias_len;
+    /* NODE_IMPORT: `import "spec"` (symbol_count == 0) atau
+     * `from "spec" use NAME [as ALIAS] [, NAME [as ALIAS]]...`. */
+    const char **symbols;
+    int *symbol_lens;
+    const char **aliases;      /* NULL entry bila tanpa alias */
+    int *alias_lens;
+    int symbol_count;
 
     /* block / program: list of statements */
     Node **stmts;

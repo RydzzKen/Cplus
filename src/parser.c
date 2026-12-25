@@ -1046,30 +1046,53 @@ static Node *parse_statement(Parser *p) {
             cp_abort();
         }
         advance(p); /* contextual 'use' */
-        Token *sym = peek(p);
-        if (sym->type != TOK_IDENT) {
-            cp_report("Parse error line %d: 'use' requires a symbol name, found %s "
-                      "(e.g. from \"rich.panel\" use Panel)\n",
-                      sym->line, token_desc(sym));
-            cp_abort();
-        }
-        advance(p);
+
         Node *n = new_node(NODE_IMPORT, t);
         n->start = s->start + 1;
         n->length = s->length - 2;
-        n->symbol = sym->start;
-        n->symbol_len = sym->length;
-        if (is_contextual(peek(p), "as")) {
-            advance(p); /* contextual 'as' */
-            Token *alias = peek(p);
-            if (alias->type != TOK_IDENT) {
-                cp_report("Parse error line %d: alias after 'as' requires a name, found %s\n",
-                          alias->line, token_desc(alias));
+        int cap = 4;
+        n->symbols = malloc(sizeof(const char *) * (size_t)cap);
+        n->symbol_lens = malloc(sizeof(int) * (size_t)cap);
+        n->aliases = calloc((size_t)cap, sizeof(const char *));
+        n->alias_lens = calloc((size_t)cap, sizeof(int));
+        n->symbol_count = 0;
+
+        while (1) {
+            Token *sym = peek(p);
+            if (sym->type != TOK_IDENT) {
+                cp_report("Parse error line %d: 'use' requires a symbol name, found %s "
+                          "(e.g. from \"rich.panel\" use Panel)\n",
+                          sym->line, token_desc(sym));
                 cp_abort();
             }
             advance(p);
-            n->alias = alias->start;
-            n->alias_len = alias->length;
+            if (n->symbol_count >= cap) {
+                cap *= 2;
+                n->symbols = realloc(n->symbols, sizeof(const char *) * (size_t)cap);
+                n->symbol_lens = realloc(n->symbol_lens, sizeof(int) * (size_t)cap);
+                n->aliases = realloc(n->aliases, sizeof(const char *) * (size_t)cap);
+                n->alias_lens = realloc(n->alias_lens, sizeof(int) * (size_t)cap);
+                for (int k = n->symbol_count; k < cap; k++) { n->aliases[k] = NULL; n->alias_lens[k] = 0; }
+            }
+            int idx = n->symbol_count;
+            n->symbols[idx] = sym->start;
+            n->symbol_lens[idx] = sym->length;
+            n->aliases[idx] = NULL;
+            n->alias_lens[idx] = 0;
+            if (is_contextual(peek(p), "as")) {
+                advance(p); /* contextual 'as' */
+                Token *alias = peek(p);
+                if (alias->type != TOK_IDENT) {
+                    cp_report("Parse error line %d: alias after 'as' requires a name, found %s\n",
+                              alias->line, token_desc(alias));
+                    cp_abort();
+                }
+                advance(p);
+                n->aliases[idx] = alias->start;
+                n->alias_lens[idx] = alias->length;
+            }
+            n->symbol_count++;
+            if (!match(p, TOK_COMMA)) break;
         }
         return n;
     }

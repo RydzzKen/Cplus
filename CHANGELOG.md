@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `from "modul" use ...` now supports multiple symbols in one statement, including per-symbol aliases (for example `from "modul" use a, b as bb`).
+- Registry metadata can declare optional `requires_cplus` and `dependencies` version constraints; `cplus install` and `cplus update` reject modules when the interpreter version or an installed registry dependency does not satisfy them.
+
+### Fixed
+
+- Source inputs containing NUL bytes are now rejected before parsing with `source string cannot contain null bytes`, regardless of file extension. This also prevents `cplus compile` from silently producing broken output when given an already-compiled `.cpc` file.
+
 ## [2.0.0] - 2026-12-24
 
 Generation 2: the bytecode VM backend is now the default, with `.cpc` and bytecode caching.

@@ -2,6 +2,7 @@
 #define CPLUS_ERROR_H
 
 #include <setjmp.h>
+#include <stddef.h>
 
 typedef void (*CPCleanupFn)(void *arg);
 
@@ -28,6 +29,10 @@ void cp_error_source_restore(const CPErrorSource *source);
  * - mode file: program berhenti (exit 1)
  * - mode REPL: lompat balik ke prompt (sesi tidak mati) */
 CP_NORETURN void cp_abort(void);
+
+/* Tolak buffer source yang memuat NUL sebelum parser membacanya. Panjang
+ * byte eksplisit dipakai supaya NUL di tengah tidak dianggap akhir string. */
+void cp_source_check_nul(const char *text, size_t len);
 
 /* exit([code]): minta program berhenti. Sinyal ini melewati blok `finally`
  * (yang tetap dijalankan) tetapi tidak dapat ditangkap `catch`. Saat tidak ada

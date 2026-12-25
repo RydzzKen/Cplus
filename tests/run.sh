@@ -5024,6 +5024,33 @@ out=$("$CPC_TMP/hello.cpc" 2>&1)
 rm -f "$CPC_TMP/hello.cp"
 out=$("$CPLUS" execute "$CPC_TMP/hello.cpc" 2>&1)
 [ "$out" = "hello cpc" ] || { echo "GAGAL execute cpc tanpa source: $out"; exit 1; }
+# NUL byte dalam source ditolak sebelum parsing (tidak bergantung ekstensi)
+expect_err "compile: input .cpc ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" compile "$CPC_TMP/hello.cpc" -o "$CPC_TMP/chain.cpc"
+[ ! -e "$CPC_TMP/chain.cpc" ] || { echo "GAGAL compile .cpc membuat output"; exit 1; }
+printf 'print("ok")\n\000' > "$CPC_TMP/nul.cp"
+expect_err "run VM: source NUL ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" "$CPC_TMP/nul.cp"
+expect_err "run AST: source NUL ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" --ast "$CPC_TMP/nul.cp"
+expect_err "compile: source NUL ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" compile "$CPC_TMP/nul.cp" -o "$CPC_TMP/nul.cpc"
+[ ! -e "$CPC_TMP/nul.cpc" ] || { echo "GAGAL compile source NUL membuat output"; exit 1; }
+expect_err "check: source NUL ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" --check "$CPC_TMP/nul.cp"
+nul_stdin_err=$(printf 'print("ok")\n\000' | "$CPLUS" --check-stdin nul-stdin.cp 2>&1 >/dev/null)
+nul_stdin_rc=$?
+case "$nul_stdin_err" in
+    *"source string cannot contain null bytes"*)
+        [ "$nul_stdin_rc" -eq 1 ] && ok "check-stdin: source NUL ditolak" \
+            || bad "check-stdin: source NUL ditolak" "exit $nul_stdin_rc, diharapkan 1" ;;
+    *) bad "check-stdin: source NUL ditolak" "stderr: [$nul_stdin_err]" ;;
+esac
+mkdir -p "$CPC_TMP/nulmod/modules"
+printf 'print("ok")\n\000' > "$CPC_TMP/nulmod/modules/bad.cp"
+printf 'import "bad"\n' > "$CPC_TMP/nulmod/main.cp"
+expect_err "module: source NUL ditolak" "source string cannot contain null bytes" 1 \
+    "$CPLUS" "$CPC_TMP/nulmod/main.cp"
 # auto cache (butuh opt-in cache)
 CACHE_DIR="$CPC_TMP/cache"
 rm -rf "$CACHE_DIR"
@@ -5103,6 +5130,144 @@ chmod 755 "$CPC_TMP/rocache"
 [ "$out" = "ro" ] || { echo "GAGAL read-only cache fallback: $out"; exit 1; }
 rm -rf "$CPC_TMP"
 echo "  ok    cpc cache/cli"
+
+# ---------- from ... use multi-symbol ----------
+echo "== from ... use =="
+FROM_TMP=$(mktemp -d)
+mkdir -p "$FROM_TMP/modules"
+cat > "$FROM_TMP/modules/modul.cp" << 'CP'
+fn modul1() { return 1 }
+fn modul2() { return 2 }
+fn modul3() { return 3 }
+CP
+cat > "$FROM_TMP/main.cp" << 'CP'
+from "modul" use modul1, modul2, modul3
+print(modul1())
+print(modul2())
+print(modul3())
+CP
+expect_eq "from use: multi-symbol VM" "$(printf '1\n2\n3\n')" "$("$CPLUS" "$FROM_TMP/main.cp" 2>&1)"
+expect_eq "from use: multi-symbol AST" "$(printf '1\n2\n3\n')" "$("$CPLUS" --ast "$FROM_TMP/main.cp" 2>&1)"
+cat > "$FROM_TMP/alias.cp" << 'CP'
+from "modul" use modul1 as a, modul2, modul3 as c
+print(a())
+print(modul2())
+print(c())
+CP
+expect_eq "from use: alias campuran VM" "$(printf '1\n2\n3\n')" "$("$CPLUS" "$FROM_TMP/alias.cp" 2>&1)"
+expect_eq "from use: alias campuran AST" "$(printf '1\n2\n3\n')" "$("$CPLUS" --ast "$FROM_TMP/alias.cp" 2>&1)"
+cat > "$FROM_TMP/single.cp" << 'CP'
+from "modul" use modul1
+print(modul1())
+CP
+expect_eq "from use: satu simbol VM" "1" "$("$CPLUS" "$FROM_TMP/single.cp" 2>&1)"
+expect_eq "from use: satu simbol AST" "1" "$("$CPLUS" --ast "$FROM_TMP/single.cp" 2>&1)"
+cat > "$FROM_TMP/missing.cp" << 'CP'
+from "modul" use modul1, tidak_ada
+CP
+expect_err "from use: simbol tidak ada" "has no symbol \"tidak_ada\"" 1 "$CPLUS" "$FROM_TMP/missing.cp"
+expect_err "from use: simbol tidak ada AST" "has no symbol \"tidak_ada\"" 1 "$CPLUS" --ast "$FROM_TMP/missing.cp"
+cat > "$FROM_TMP/trailing.cp" << 'CP'
+from "modul" use modul1,
+CP
+expect_err "from use: trailing comma" "requires a symbol name" 1 "$CPLUS" --check "$FROM_TMP/trailing.cp"
+rm -rf "$FROM_TMP"
+
+
+# ---------- registry requires_cplus / dependencies ----------
+echo "== registry requires/dependencies =="
+REG_TMP=$(mktemp -d)
+mkdir -p "$REG_TMP/modules/fake"
+cat > "$REG_TMP/modules/fake/fake.cp" << 'CP'
+fn hello() { return "ok" }
+CP
+git -C "$REG_TMP" init -q
+git -C "$REG_TMP" config user.email test@example.com
+git -C "$REG_TMP" config user.name Test
+git -C "$REG_TMP" add modules/fake/fake.cp
+git -C "$REG_TMP" commit -qm init
+REG_COMMIT=$(git -C "$REG_TMP" rev-parse HEAD)
+cat > "$REG_TMP/index.json" << JSON
+{
+  "schema_version": 2,
+  "modules": {
+    "neednew": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "requires_cplus": ">=99.0.0"
+    },
+    "needold": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "requires_cplus": ">=2.0.0"
+    },
+    "needdep": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "dependencies": {"somedep": ">=1.0.0"}
+    },
+    "badrange": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "requires_cplus": ">=2.0.0 <1.0.0"
+    }
+  }
+}
+JSON
+git -C "$REG_TMP" add index.json
+git -C "$REG_TMP" commit -qm index
+
+REG_HOME=$(mktemp -d)
+mkdir -p "$REG_HOME/.local/share/cplus/modules"
+# manifest kosong
+# no manifest file
+
+expect_err "install requires_cplus too new" "requires C+ >=99.0.0" 1 \
+    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install neednew
+
+expect_err "install missing dependency" "requires dependency 'somedep' >=1.0.0, but it is not installed" 1 \
+    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep
+
+expect_err "install requires_cplus unsatisfied range" "requires C+ >=2.0.0 <1.0.0" 1 \
+    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install badrange
+
+# dependency terpasang tapi versi tidak cocok
+cat > "$REG_HOME/.local/share/cplus/modules/somedep.cp" << 'CP'
+fn x() { return 1 }
+CP
+printf 'CPLUS-MODULES\t1\nsomedep\t0.1.0\t%s\t0000000000000000\n' "$REG_COMMIT" > "$REG_HOME/.local/share/cplus/modules/.cplus-manifest"
+expect_err "install dependency version mismatch" "requires dependency 'somedep' >=1.0.0, but installed version is 0.1.0" 1 \
+    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep
+
+# dependency terpasang dan cocok: check lolos, lalu gagal di fetch (URL modul palsu)
+printf 'CPLUS-MODULES\t1\nsomedep\t1.2.0\t%s\t0000000000000000\n' "$REG_COMMIT" > "$REG_HOME/.local/share/cplus/modules/.cplus-manifest"
+dep_ok_out=$(env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep 2>&1 || true)
+case "$dep_ok_out" in
+    *"requires dependency"*) bad "install dependency satisfied passes requires check" "$dep_ok_out" ;;
+    *"could not clone repository for module 'needdep'"*) ok "install dependency satisfied passes requires check" ;;
+    *) bad "install dependency satisfied passes requires check" "$dep_ok_out" ;;
+esac
+
+# requires_cplus satisfied (current >=2.0.0): check lolos, lalu gagal di fetch
+REG_HOME2=$(mktemp -d)
+mkdir -p "$REG_HOME2/.local/share/cplus/modules"
+# no manifest file (missing is ok)
+req_ok_out=$(env HOME="$REG_HOME2" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needold 2>&1 || true)
+case "$req_ok_out" in
+    *"requires C+"*) bad "install requires_cplus satisfied passes requires check" "$req_ok_out" ;;
+    *"could not clone repository for module 'needold'"*) ok "install requires_cplus satisfied passes requires check" ;;
+    *) bad "install requires_cplus satisfied passes requires check" "$req_ok_out" ;;
+esac
+
+rm -rf "$REG_TMP" "$REG_HOME" "$REG_HOME2"
 
 echo
 echo "$pass lulus, $fail gagal"

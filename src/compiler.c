@@ -978,14 +978,17 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
             break;
         case NODE_IMPORT: {
             int spec_const = add_name_const(fc, n->start, n->length);
-            int sym_const = -1;
-            int alias_const = -1;
-            if (n->symbol) {
-                sym_const = add_name_const(fc, n->symbol, n->symbol_len);
-                if (n->alias)
-                    alias_const = add_name_const(fc, n->alias, n->alias_len);
+            if (n->symbol_count <= 0) {
+                emit(fc, OP_IMPORT, spec_const, -1, -1, 0, n);
+            } else {
+                for (int i = 0; i < n->symbol_count; i++) {
+                    int sym_const = add_name_const(fc, n->symbols[i], n->symbol_lens[i]);
+                    int alias_const = -1;
+                    if (n->aliases && n->aliases[i])
+                        alias_const = add_name_const(fc, n->aliases[i], n->alias_lens[i]);
+                    emit(fc, OP_IMPORT, spec_const, sym_const, alias_const, 0, n);
+                }
             }
-            emit(fc, OP_IMPORT, spec_const, sym_const, alias_const, 0, n);
             break;
         }
         case NODE_TRY:
