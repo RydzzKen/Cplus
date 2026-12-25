@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v2.0.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v2.1.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -33,6 +33,7 @@ Ringkasan sintaks dan fitur C+ v2.0.0. Untuk penjelasan lebih panjang dan contoh
 - [Modul crypto](#modul-crypto)
 - [Modul secret](#modul-secret)
 - [Modul inquirer (paket external)](#modul-inquirer-paket-external)
+- [Modul cptorch (paket external)](#modul-cptorch-paket-external)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Multiprocessing](#multiprocessing)
 - [Threading](#threading)
@@ -678,12 +679,35 @@ process.write("Halo")            # tanpa newline
 process.write(", dunia\n")
 process.write_err("pesan error\n")
 process.flush()
+
+let p = process.spawn(["/bin/sh", "-c", "read x; printf 'got:%s' \"$x\""])
+process.write(p, "halo\n")
+let out = process.read(p, 64, 2000)
+print(str(out), process.wait(p, 2000))
+process.close(p)
 ```
 
-Fungsi: `write(data)` menulis string/bytes ke stdout tanpa newline lalu flush, `write_err(data)` sama
-untuk stderr, dan `flush()` mem-flush keduanya. `data` boleh string atau bytes dan boleh berisi byte
-NUL.
-Gunakan modul ini untuk animasi ketik per karakter; untuk output biasa tetap pakai `print`.
+Output mentah: `write(data)` menulis string/bytes ke stdout tanpa newline lalu flush, `write_err(data)`
+sama untuk stderr, dan `flush()` mem-flush keduanya. `data` boleh string atau bytes dan boleh berisi
+byte NUL. Gunakan ini untuk animasi ketik per karakter; untuk output biasa tetap pakai `print`.
+
+Proses eksternal persisten (tanpa shell):
+
+- `spawn(argv)` menjalankan program dengan argv array dan pipe stdin/stdout/stderr; mengembalikan
+  handle atau `nil` (cek `last_error()`). `argv` tidak pernah lewat shell; environment diwarisi.
+- `read(handle [, max [, timeout_ms]])` / `read_err(...)` membaca bytes atau `nil`; `max` default
+  65536 (maks 1 MiB). `timeout_ms` default `-1` (tanpa batas), `0` langsung kembali.
+- `write(handle, data)` adalah overload: menulis string/bytes ke stdin proses dan mengembalikan
+  jumlah byte atau `nil`. `write(data)` tetap menulis ke stdout C+.
+- `wait(handle [, timeout_ms])` mengembalikan kode keluar atau `nil`; `kill(handle [, signal])`
+  mengirim sinyal (default SIGTERM) ke process group dan PID; `close(handle)` menghentikan,
+  menunggu sebentar, SIGKILL bila perlu, lalu reap; `pid(handle)` mengembalikan PID.
+- Operasi gagal mengembalikan `nil`/`false` dengan `last_error()`: `none`, `timeout`, `would_block`,
+  `closed`, `not_running`, atau pesan OS. Argumen salah tipe tetap menjadi error C+ yang dapat
+  ditangkap `try/catch`.
+- Handle dimiliki PID pembuatnya; `fork` membuang tabel handle di child tanpa menghentikan proses
+  parent. Cleanup exit interpreter menghentikan dan me-reap semua proses yang tersisa. Untuk
+  perintah shell sekali jalan gunakan modul `shell`.
 
 ## Web server dengan net dan harbor
 
@@ -1194,6 +1218,44 @@ let pin = inquirer.secret("PIN:", {"mask": "*"})
   dan membutuhkan terminal interaktif `/dev/tty`. `inquirer_native.is_tty()` melaporkan apakah
   stdout terhubung ke terminal. Mode raw dipulihkan setelah tombol, error, atau sinyal; `Ctrl+C`
   menjadi error `KeyboardInterrupt` yang dapat ditangkap.
+
+## Modul cptorch (paket external)
+
+Paket registry `cptorch` menyediakan operasi tensor dan inference functional/handle-based. Facade C+
+menjalankan worker backend di proses terpisah lewat TCP `127.0.0.1` memakai primitif `process` dan
+`net`; build interpreter tidak membutuhkan dependensi tambahan. Pasang dengan `cplus install cptorch`
+(perlu C+ `>=2.1.0`). Worker memerlukan Python 3; tanpa backend tensor, `doctor()` melaporkan
+`available: false` dengan pesan jelas dan operasi tensor/model menghasilkan error
+`BackendUnavailable`.
+
+```cplus
+import "cptorch"
+
+let x = cptorch.tensor([[1.0, 2.0], [3.0, 4.0]], {"dtype": "float32"})
+let w = cptorch.tensor([[0.5], [0.5]])
+let y = cptorch.matmul(x, w)
+print(cptorch.shape(y), cptorch.tolist(y))
+cptorch.close(x); cptorch.close(w); cptorch.close(y)
+let info = cptorch.doctor()
+print(info["available"], info["message"])
+cptorch.shutdown()
+```
+
+- `tensor(data [, opts])` / `zeros(shape [, opts])` / `ones(shape [, opts])` membuat handle
+  dictionary opaque (`handle`, `dtype`, `shape`, `device`, `kind`); dtype `float32`, `float64`,
+  `int64`, `bool`; device default `cpu`.
+- `add`, `sub`, `mul`, `matmul`, `relu`, `softmax(t [, dim])`, `reshape(t, shape)` mengembalikan
+  handle baru; `tolist`, `shape`, `dtype`, `device` membaca metadata; `close(handle)` memilih
+  operasi close sesuai `kind` (`tensor`/`model`).
+- `load_model(path [, opts])` menerima format aman `torchscript` atau `onnx` (via `onnxruntime`);
+  `forward(model, input)` mengembalikan handle tensor. Format pickle/weights-only ditolak.
+- `start([opts])` / `shutdown()` mengatur lifecycle worker; opsi `worker`, `python`,
+  `handshake_timeout_ms`, `request_timeout_ms`, `shutdown_timeout_ms`. Timeout, crash, EOF, atau
+  respons protokol invalid menutup koneksi, menghentikan dan me-reap worker, lalu melempar error C+
+  yang dapat ditangkap `try/catch`.
+- Error worker memakai prefix `cptorch:` dengan tipe `InvalidArgument`, `ShapeMismatch`,
+  `UnknownHandle`, `UnsupportedDtype`, `UnsupportedOp`, `ModelNotFound`, `UnsafeModelFormat`,
+  `BackendUnavailable`, `InternalError`. `doctor([opts])` tidak melempar error saat start gagal.
 
 ## Waktu dan tanggal
 

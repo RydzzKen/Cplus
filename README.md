@@ -9,7 +9,7 @@
     <img src="https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
   <img src="https://img.shields.io/badge/Language-C11-blue.svg" alt="Language C11">
-  <img src="https://img.shields.io/badge/Version-2.0.0-orange.svg" alt="Version 2.0.0">
+  <img src="https://img.shields.io/badge/Version-2.1.0-orange.svg" alt="Version 2.1.0">
   <img src="https://img.shields.io/badge/Platform-Linux-lightgrey.svg" alt="Platform Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License">
 </p>
@@ -69,7 +69,7 @@ for i in range(10) {
 - Modul `argparse` (bawaan): `create`, `add`, `find_spec`, `usage`, `set_help`, `convert_value`, dan `parse` untuk flag panjang/pendek, tipe `string`/`int`/`float`/`bool`, nilai default, flag wajib, `--flag=nilai`, `--`, serta `-h`/`--help`
 - Modul `logging` terstruktur: level DEBUG–CRITICAL, instance logger, handler console/file/fungsi, dan field dictionary
 - Modul `compression_native` (butuh zlib): gzip, zlib, raw deflate, `crc32`, dan `adler32`
-- Modul `process` untuk output mentah tanpa newline: `write`, `write_err`, dan `flush`
+- Modul `process` untuk output mentah tanpa newline (`write`, `write_err`, `flush`) dan pipeline proses eksternal tanpa shell (`spawn`, `read`, `read_err`, `write` stdin, `wait`, `kill`, `close`, `pid`, `last_error`)
 - Builtin `float()` dan `ord()`, plus `text.chars()` untuk memecah string UTF-8 per karakter
 - `try` / `catch` / `finally` untuk menangani error dan membersihkan resource, plus
   `exit([code])` untuk berhenti dengan kode status, `error(pesan)` untuk error yang dapat ditangkap,
@@ -780,6 +780,28 @@ Warna tiap bagian dapat diatur lewat `"style": {"pointer": "yellow", "highlighte
 berkedip di bawah daftar. Mode raw terminal dipulihkan setelah tombol, error, atau `Ctrl+C`, dan
 `Ctrl+C` menghasilkan error `KeyboardInterrupt` yang dapat ditangkap `try/catch`.
 
+Paket external **`cptorch`** menyediakan operasi tensor dan inference functional/handle-based
+(`tensor`, `zeros`, `ones`, `add`/`sub`/`mul`, `matmul`, `relu`, `softmax`, `reshape`,
+`load_model`/`forward`, `doctor`). Facade C+ menjalankan worker backend di proses terpisah lewat
+loopback memakai primitif generik `process` dan `net`; build interpreter tidak membutuhkan
+dependensi tambahan. Pasang dengan `cplus install cptorch` (perlu C+ `>=2.1.0`). Worker memakai
+Python 3 dan backend opsional; tanpa backend tensor, `doctor()` melaporkan `available: false`
+dengan pesan jelas dan operasi tensor/model menghasilkan error `BackendUnavailable`. Source paket ada
+di [`cplus-registry/packages/cptorch`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/cptorch).
+
+```cplus
+import "cptorch"
+
+let x = cptorch.tensor([[1.0, 2.0], [3.0, 4.0]], {"dtype": "float32"})
+let w = cptorch.tensor([[0.5], [0.5]])
+let y = cptorch.matmul(x, w)
+print(cptorch.shape(y), cptorch.tolist(y))
+cptorch.close(x)
+cptorch.close(w)
+cptorch.close(y)
+cptorch.shutdown()
+```
+
 ### Argumen baris perintah
 
 ```
@@ -1443,8 +1465,8 @@ proses C+; `run` menangkap stdout/stderr, sedangkan `exec` meneruskannya langsun
 **Hati-hati**: perintah berjalan dengan hak akses pengguna. Jangan menyusun `cmd` dari input tak
 tepercaya tanpa escape; lebih aman memanggil perintah tetap dengan argumen yang sudah divalidasi.
 
-**`process`** (bawaan, ditulis dalam C; POSIX). Menulis output mentah tanpa newline atau format
-tambahan, berguna untuk animasi ketik per karakter:
+**`process`** (bawaan, ditulis dalam C; POSIX). Menulis output mentah tanpa newline serta mengelola
+proses eksternal persisten (spawn tanpa shell, stdin/stdout/stderr berupa pipeline biner):
 
 ```
 import "process"
@@ -1453,16 +1475,44 @@ process.write("Halo")        # langsung tampil, tanpa newline
 process.write(", dunia\n")
 process.write_err("pesan ke stderr\n")
 process.flush()
+
+let p = process.spawn(["/bin/sh", "-c", "read baris; printf 'terima:%s' \"$baris\""])
+if p == nil {
+  print("gagal spawn:", process.last_error())
+} else {
+  process.write(p, "halo\n")           # overload: tulis ke stdin proses
+  let out = process.read(p, 64, 2000)  # bytes, atau nil (lihat last_error)
+  print(str(out), process.wait(p, 2000))
+  process.close(p)
+}
 ```
 
 | Fungsi | Keterangan |
 |---|---|
 | `process.write(data)` | tulis string/bytes ke stdout tanpa newline, lalu flush |
+| `process.write(handle, data)` | tulis string/bytes ke stdin proses; hasil jumlah byte atau `nil` |
 | `process.write_err(data)` | tulis string/bytes ke stderr tanpa newline, lalu flush |
 | `process.flush()` | flush stdout dan stderr |
+| `process.spawn(argv)` | jalankan program tanpa shell; handle proses atau `nil` |
+| `process.read(handle [, max [, timeout_ms]])` | baca stdout (bytes) atau `nil`; `max` default 65536, maksimum 1 MiB |
+| `process.read_err(handle [, max [, timeout_ms]])` | sama untuk stderr |
+| `process.wait(handle [, timeout_ms])` | kode keluar, atau `nil` saat timeout |
+| `process.kill(handle [, signal])` | kirim sinyal ke process group dan PID; `true`/`false` |
+| `process.close(handle)` | hentikan (bila masih hidup), tunggu sebentar, SIGKILL bila perlu, lalu reap |
+| `process.pid(handle)` | PID proses, atau `nil` bila sudah ditutup |
+| `process.last_error()` | status operasi terakhir: `none`, `timeout`, `would_block`, `closed`, `not_running`, atau pesan OS |
 
 `data` boleh string atau bytes dan boleh berisi byte NUL. Berbeda dengan `print`, tidak ada pemisah spasi
 atau newline yang ditambahkan. Untuk input pengguna tetap gunakan `input`/`secret`.
+`timeout_ms` default `-1` (tanpa batas); `0` langsung kembali (`would_block` untuk read/write/wait,
+`timeout` untuk poll dengan batas waktu). `spawn` memakai `posix_spawnp` dengan pipe `CLOEXEC`, process
+group sendiri, dan mewarisi environment; argv tidak pernah dieksekusi lewat shell. Kegagalan I/O
+mengembalikan `nil`/`false` plus `last_error()` (dapat diperiksa tanpa `try`), sedangkan argumen
+bertipe salah atau tidak valid tetap melempar error C+ yang dapat ditangkap `try`/`catch`. Handle
+proses dimiliki PID pembuatnya; setelah `fork`, child membuang tabel handle warisan tanpa menghentikan
+proses milik parent. Semua proses yang masih hidup dihentikan dan di-reap saat `process.close`,
+`process_shutdown`, atau cleanup exit interpreter, sehingga tidak meninggalkan proses zombie. Untuk
+perintah shell sekali jalan dengan penangkapan stdout/stderr, gunakan modul `shell`.
 
 **`net`** (bawaan, ditulis dalam C; POSIX, IPv4). Primitif socket untuk membangun server/client sendiri:
 
@@ -1808,7 +1858,7 @@ src/
   datetime.[ch] modul bawaan `time` dan `datetime`
   json.[ch]     modul bawaan `json` (parse, baca, dan tulis JSON)
   regexp.[ch]   modul bawaan `regex` (POSIX ERE)
-  process.[ch]  modul bawaan `process` (output mentah stdout/stderr)
+  process.[ch]  modul bawaan `process` (output mentah dan spawn/pipeline proses eksternal)
   fs.[ch]       modul bawaan `fs` (file biner dan direktori)
   sqlite.[ch]   driver native internal untuk paket external `sqlite`
   supervisor.[ch] driver native internal untuk paket external `supervisor`
@@ -1894,7 +1944,8 @@ Catatan: `.cpc` adalah format bytecode versi/arsitektur tertentu (bukan paket st
   single-threaded; `shared_memory` hanya blok byte; `Value`/`Array` hanya numerik. `forkserver`
   saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten. `class`/subclassing
   `Process`/`Pool` belum diimplementasikan.
-- Paket eksternal saat ini hanya mendukung satu file `.cp`; belum ada dependency otomatis.
+- Dependency paket registry belum dipasang otomatis (harus sudah terpasang); paket multi-file
+  didukung lewat entry `__init__.cp` dan daftar `files`.
 - Supervisor bersifat kooperatif: tidak ada kill preemptif, link, mailbox, atau reset global saat restart.
 - Baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.
 

@@ -259,6 +259,106 @@ expect_err "process.write teks string" "requires text to be a string" 1 \
     "$CPLUS" -e 'import "process"; process.write(1)'
 expect_err "process.flush tanpa argumen" "requires 0 argument(s)" 1 \
     "$CPLUS" -e 'import "process"; process.flush("x")'
+
+echo "== process spawn / pipeline =="
+P_TMP=$(mktemp -d)
+cat > "$P_TMP/basic.cp" << 'CP'
+import "process"
+let p = process.spawn(["/bin/sh", "-c", "printf out; printf err >&2; exit 3"])
+if p == nil { error("spawn gagal: " + process.last_error()) }
+let out = process.read(p, 64, 2000)
+let err = process.read_err(p, 64, 2000)
+let pid = process.pid(p)
+let code = process.wait(p, 2000)
+let closed = process.close(p)
+print(str(out), str(err), code, pid > 0, closed)
+CP
+cat > "$P_TMP/stdin.cp" << 'CP'
+import "process"
+let p = process.spawn(["/bin/sh", "-c", "read line; printf 'got:%s' \"$line\""])
+if p == nil { error("spawn gagal: " + process.last_error()) }
+let n = process.write(p, "halo dunia\n")
+let out = process.read(p, 64, 2000)
+let code = process.wait(p, 2000)
+let closed = process.close(p)
+print(n, str(out), code, closed)
+let again = process.read(p)
+print(again == nil, process.last_error())
+CP
+cat > "$P_TMP/timeout.cp" << 'CP'
+import "process"
+let p = process.spawn(["/bin/sh", "-c", "sleep 5"])
+if p == nil { error("spawn gagal: " + process.last_error()) }
+let a = process.read(p, 8, 0)
+print(a == nil, process.last_error())
+let b = process.read(p, 8, 60)
+print(b == nil, process.last_error())
+let killed = process.kill(p)
+let code = process.wait(p, 2000)
+print(killed, code != nil)
+print(process.close(p))
+print(process.kill(p), process.last_error())
+print(process.close(p), process.last_error())
+CP
+cat > "$P_TMP/spawn_error.cp" << 'CP'
+import "process"
+let bad = process.spawn(["/no/such/cplus-process-xyz"])
+let e = process.last_error()
+print(bad == nil, substr(e, 0, 6), len(e) > 6)
+CP
+cat > "$P_TMP/close.cp" << 'CP'
+import "process"
+let p = process.spawn(["/bin/sh", "-c", "sleep 5"])
+if p == nil { error("spawn gagal: " + process.last_error()) }
+let pid = process.pid(p)
+print(process.close(p))
+print(pid)
+CP
+cat > "$P_TMP/fork.cp" << 'CP'
+import "process"
+import "multiprocessing"
+let p = process.spawn(["/bin/sh", "-c", "sleep 0.2; printf alive"])
+if p == nil { error("spawn gagal: " + process.last_error()) }
+let q = multiprocessing.Queue()
+fn child(q) { q.put("child-ok") }
+let mp = multiprocessing.Process(child, [q])
+mp.start()
+let msg = q.get(2000)
+let joined = mp.join(2000)
+let out = process.read(p, 64, 3000)
+let code = process.wait(p, 2000)
+let closed = process.close(p)
+print(msg, joined, str(out), code, closed)
+mp.close()
+q.close()
+CP
+expect_eq "process.spawn stdout/stderr/wait" "out err 3 true true" \
+    "$("$CPLUS" "$P_TMP/basic.cp")"
+expect_eq "process.spawn stdin pipeline" "11 got:halo dunia 0 true
+true closed" \
+    "$("$CPLUS" "$P_TMP/stdin.cp")"
+expect_eq "process timeout/would_block/kill" "true would_block
+true timeout
+true true
+true
+false closed
+false closed" \
+    "$("$CPLUS" "$P_TMP/timeout.cp")"
+expect_eq "process spawn gagal" "true spawn: true" \
+    "$("$CPLUS" "$P_TMP/spawn_error.cp")"
+close_out=$("$CPLUS" "$P_TMP/close.cp" 2>&1)
+close_rc=$?
+close_pid=$(printf '%s\n' "$close_out" | tail -1)
+if [ "$close_rc" -eq 0 ] && [ "$(printf '%s\n' "$close_out" | head -1)" = "true" ] &&
+    [ -n "$close_pid" ] && ! kill -0 "$close_pid" 2>/dev/null; then
+    ok "process.close menghentikan dan me-reap proses"
+else
+    bad "process.close menghentikan dan me-reap proses" "output=[$close_out] rc=$close_rc pid=$close_pid"
+fi
+expect_eq "process fork aman dari child" "child-ok true alive 0 true" \
+    "$("$CPLUS" "$P_TMP/fork.cp")"
+rm -rf "$P_TMP"
+
 expect_eq "text.chars urutan UTF-8 invalid" "2 3 2 4" \
     "$("$CPLUS" -e 'import "text"; import "crypto"; print(len(text.chars(crypto.hex_decode("c080"))), len(text.chars(crypto.hex_decode("eda080"))), len(text.chars(crypto.hex_decode("f09f"))), len(text.chars(crypto.hex_decode("f4908080"))))')"
 expect_eq "warna prompt REPL" "$expected_version - type 'exit' or press Ctrl+D to quit
@@ -5268,6 +5368,233 @@ case "$req_ok_out" in
 esac
 
 rm -rf "$REG_TMP" "$REG_HOME" "$REG_HOME2"
+
+# ---------- paket external cptorch (mock/fault worker, tanpa PyTorch) ----------
+echo "== modul cptorch (external) =="
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "  skip  cptorch (python3 tidak ada)"
+else
+    CPT_TMP=$(mktemp -d)
+    mkdir -p "$CPT_TMP/repo/pkg/cptorch"
+    cp tests/fixtures/cptorch/package/__init__.cp "$CPT_TMP/repo/pkg/cptorch/__init__.cp"
+    cp tests/fixtures/cptorch/package/worker.py "$CPT_TMP/repo/pkg/cptorch/worker.py"
+    cp tests/fixtures/cptorch/package/README.md "$CPT_TMP/repo/pkg/cptorch/README.md"
+    git -C "$CPT_TMP/repo" init -q
+    git -C "$CPT_TMP/repo" config user.email test@example.com
+    git -C "$CPT_TMP/repo" config user.name Test
+    git -C "$CPT_TMP/repo" add pkg/cptorch
+    git -C "$CPT_TMP/repo" commit -qm pkg
+    CPT_SHA=$(git -C "$CPT_TMP/repo" rev-parse HEAD)
+    cat > "$CPT_TMP/repo/index.json" << JSON
+{
+  "schema_version": 2,
+  "modules": {
+    "cptorch": {
+      "git": "https://github.com/RydzzKen/cplus-registry.git",
+      "version": "0.1.0",
+      "commit": "$CPT_SHA",
+      "entry": "pkg/cptorch/__init__.cp",
+      "files": ["__init__.cp", "worker.py", "README.md"],
+      "requires_cplus": ">=2.1.0",
+      "description": "Tensor dan inference lewat worker eksternal"
+    }
+  }
+}
+JSON
+    git -C "$CPT_TMP/repo" add index.json
+    git -C "$CPT_TMP/repo" commit -qm index
+
+    CPT_HOME=$(mktemp -d)
+    env HOME="$CPT_HOME" git config --global \
+        url."file://$CPT_TMP/repo".insteadOf "https://github.com/RydzzKen/cplus-registry.git"
+    cpt_install_out=$(env HOME="$CPT_HOME" CPLUS_REGISTRY_URL="file://$CPT_TMP/repo" \
+        "$CPLUS" install cptorch 2>&1)
+    case "$cpt_install_out" in
+        *"Installed cptorch@0.1.0"*) ok "cptorch install dari registry" ;;
+        *) bad "cptorch install dari registry" "output=[$cpt_install_out]" ;;
+    esac
+    if [ -f "$CPT_HOME/.local/share/cplus/modules/cptorch/__init__.cp" ] &&
+       [ -f "$CPT_HOME/.local/share/cplus/modules/cptorch/worker.py" ] &&
+       [ -f "$CPT_HOME/.local/share/cplus/modules/cptorch/README.md" ]; then
+        ok "cptorch memasang file paket"
+    else
+        bad "cptorch memasang file paket" "file paket tidak lengkap"
+    fi
+
+    MOCK="$PWD/tests/fixtures/cptorch/mock_worker.py"
+    FAULT="$PWD/tests/fixtures/cptorch/fault_worker.py"
+    cat > "$CPT_TMP/tensor.cp" << CP
+import "cptorch"
+let opts = {"worker": "$MOCK", "handshake_timeout_ms": 5000, "request_timeout_ms": 5000, "shutdown_timeout_ms": 2000}
+print("version", cptorch.version())
+print("start", cptorch.start(opts))
+let d = cptorch.doctor()
+print("doctor", d["backend"], d["available"], d["torch"], d["cuda"], type(d["message"]) == "string")
+let x = cptorch.tensor([[1.0, 2.0], [3.0, 4.0]], {"dtype": "float32"})
+print("meta", type(x) == "dictionary", x["kind"], cptorch.shape(x), cptorch.dtype(x), cptorch.device(x))
+let row = cptorch.tolist(x)
+print("tolist", row[0][0], row[0][1], row[1][0], row[1][1])
+let y = cptorch.tensor([[10.0, 20.0], [30.0, 40.0]])
+let s = cptorch.add(x, y)
+let dif = cptorch.sub(x, y)
+let prod = cptorch.mul(x, y)
+print("arith", cptorch.tolist(s)[0][0], cptorch.tolist(dif)[1][1], cptorch.tolist(prod)[0][1])
+let mm = cptorch.matmul(x, y)
+print("matmul", cptorch.tolist(mm)[0][0], cptorch.tolist(mm)[0][1], cptorch.tolist(mm)[1][0], cptorch.tolist(mm)[1][1])
+let neg = cptorch.tensor([-2.0, 0.0, 3.0])
+let rl = cptorch.relu(neg)
+print("relu", cptorch.tolist(rl)[0], cptorch.tolist(rl)[1], cptorch.tolist(rl)[2])
+let sm = cptorch.softmax(cptorch.tensor([1.0, 1.0]))
+let smd = cptorch.softmax(cptorch.tensor([1.0, 1.0]), {"dim": 0})
+print("softmax", cptorch.tolist(sm)[0], cptorch.tolist(smd)[1])
+let rs = cptorch.reshape(x, [4])
+print("reshape", cptorch.shape(rs)[0], cptorch.tolist(rs)[3])
+let ones = cptorch.ones([2, 2], {"dtype": "float64"})
+let zeros = cptorch.zeros([2, 2], {"dtype": "float64"})
+print("ones", cptorch.dtype(ones), cptorch.tolist(ones)[1][1], cptorch.tolist(zeros)[0][0])
+let ib = cptorch.tensor([1, 2], {"dtype": "int64"})
+let bl = cptorch.tensor([true, false], {"dtype": "bool"})
+print("types", cptorch.dtype(ib), cptorch.tolist(ib)[1], cptorch.dtype(bl), cptorch.tolist(bl)[1])
+let model = cptorch.load_model("model.mock", {"format": "mock"})
+let md_out = cptorch.forward(model, x)
+print("model", model["kind"], len(cptorch.shape(model)), cptorch.dtype(model), cptorch.device(model), cptorch.tolist(md_out)[0][1])
+let a = cptorch.tensor([1.0, 2.0])
+let b = cptorch.tensor([1.0])
+let mismatch = ""
+try { cptorch.add(a, b) } catch e { mismatch = str(e) }
+print("shape_error", "ShapeMismatch" in mismatch)
+let bad_dtype = ""
+try { cptorch.tensor([1.0], {"dtype": "float16"}) } catch e { bad_dtype = str(e) }
+print("dtype_error", "UnsupportedDtype" in bad_dtype)
+let notfound = ""
+try { cptorch.load_model("notfound.mock", {"format": "mock"}) } catch e { notfound = str(e) }
+print("model_notfound", "ModelNotFound" in notfound)
+let unsafe = ""
+try { cptorch.load_model("model.pkl") } catch e { unsafe = str(e) }
+print("model_unsafe", "UnsafeModelFormat" in unsafe)
+print("close", cptorch.close(model), cptorch.close(x))
+let stale = ""
+try { cptorch.tolist(x) } catch e { stale = str(e) }
+print("stale_error", "UnknownHandle" in stale)
+print("shutdown", cptorch.shutdown())
+print("shutdown_again", cptorch.shutdown())
+print("restart", cptorch.start(opts))
+print("restart_shutdown", cptorch.shutdown())
+CP
+    cpt_expected='version 0.1.0
+start true
+doctor mock true nil false true
+meta true tensor [2, 2] float32 cpu
+tolist 1 2 3 4
+arith 11 -36 40
+matmul 70 100 150 220
+relu 0 0 3
+softmax 0.5 0.5
+reshape 4 4
+ones float64 1 0
+types int64 2 bool false
+model model 0 model cpu 2
+shape_error true
+dtype_error true
+model_notfound true
+model_unsafe true
+close true true
+stale_error true
+shutdown true
+shutdown_again true
+restart true
+restart_shutdown true'
+    cpt_vm=$(env HOME="$CPT_HOME" "$CPLUS" "$CPT_TMP/tensor.cp" 2>&1)
+    expect_eq "cptorch tensor dasar VM" "$cpt_expected" "$cpt_vm"
+    cpt_ast=$(env HOME="$CPT_HOME" "$CPLUS" --ast "$CPT_TMP/tensor.cp" 2>&1)
+    expect_eq "cptorch tensor dasar AST" "$cpt_expected" "$cpt_ast"
+
+    cat > "$CPT_TMP/real.cp" << 'CP'
+import "cptorch"
+let d = cptorch.doctor()
+print("doctor_fields", type(d["python"]) == "string", type(d["torch"]) == "string" or d["torch"] == nil, type(d["cuda"]) == "boolean", type(d["message"]) == "string", len(d["message"]) > 0)
+print("available_kind", type(d["available"]) == "boolean")
+let ok = true
+if d["available"] {
+  let t = cptorch.tensor([1.0, 2.0])
+  if cptorch.tolist(t)[0] != 1.0 { ok = false }
+  cptorch.close(t)
+} else {
+  let caught = ""
+  try { cptorch.tensor([1.0, 2.0]) } catch e { caught = str(e) }
+  if not ("BackendUnavailable" in caught) { ok = false }
+}
+print("behavior", ok)
+print("shutdown", cptorch.shutdown())
+CP
+    cpt_real_expected='doctor_fields true true true true true
+available_kind true
+behavior true
+shutdown true'
+    cpt_real=$(env HOME="$CPT_HOME" "$CPLUS" "$CPT_TMP/real.cp" 2>&1)
+    expect_eq "cptorch worker asli doctor/tanpa torch" "$cpt_real_expected" "$cpt_real"
+
+    cat > "$CPT_TMP/fault.cp" << 'CP'
+import "cptorch"
+let mode = arg(0)
+let worker = arg(1)
+let opts = {"worker": worker, "handshake_timeout_ms": 350, "request_timeout_ms": 250, "shutdown_timeout_ms": 250}
+let err = ""
+if mode == "ok" {
+  cptorch.start(opts)
+  print("started")
+} else if mode == "crash_start" or mode == "hang_start" {
+  try { cptorch.start(opts) } catch e { err = str(e) }
+  print(err)
+} else if mode == "hang_shutdown" {
+  cptorch.start(opts)
+  try { cptorch.shutdown() } catch e { err = str(e) }
+  print(err)
+  print(cptorch.shutdown())
+} else {
+  cptorch.start(opts)
+  try { cptorch.tensor([1.0]) } catch e { err = str(e) }
+  print(err)
+}
+CP
+
+    check_cpt_fault() {
+        f_name=$1; f_mode=$2; f_pattern=$3
+        f_pidfile="$CPT_TMP/pid_$f_mode"
+        rm -f "$f_pidfile"
+        f_out=$(env HOME="$CPT_HOME" CPTORCH_TEST_MODE="$f_mode" CPTORCH_TEST_PIDFILE="$f_pidfile" \
+            "$CPLUS" "$CPT_TMP/fault.cp" "$f_mode" "$FAULT" 2>&1)
+        f_rc=$?
+        case "$f_out" in
+            *"$f_pattern"*) f_err_ok=1 ;;
+            *) f_err_ok=0 ;;
+        esac
+        if [ "$f_rc" -eq 0 ] && [ "$f_err_ok" -eq 1 ]; then
+            ok "cptorch fault $f_name error"
+        else
+            bad "cptorch fault $f_name error" "rc=$f_rc output=[$f_out]"
+        fi
+        if [ -s "$f_pidfile" ]; then
+            f_pid=$(cat "$f_pidfile")
+            if kill -0 "$f_pid" 2>/dev/null; then
+                bad "cptorch fault $f_name reaped" "worker $f_pid masih hidup/zombie"
+            else
+                ok "cptorch fault $f_name reaped"
+            fi
+        else
+            bad "cptorch fault $f_name reaped" "pidfile kosong"
+        fi
+    }
+    check_cpt_fault "startup-crash" "crash_start" "exited before ready"
+    check_cpt_fault "startup-timeout" "hang_start" "did not announce a ready port within 350 ms"
+    check_cpt_fault "request-timeout" "hang_request" "timed out during 'tensor_create' after 250 ms"
+    check_cpt_fault "request-crash" "crash_request" "closed the connection during 'tensor_create'"
+    check_cpt_fault "shutdown-timeout" "hang_shutdown" "timed out during 'shutdown' after 250 ms"
+    check_cpt_fault "protocol-id" "wrong_id" "protocol error: response id mismatch"
+    check_cpt_fault "protocol-json" "bad_json" "protocol error: invalid response header"
+    check_cpt_fault "exit-cleanup" "ok" "started"
+    rm -rf "$CPT_TMP" "$CPT_HOME"
+fi
 
 echo
 echo "$pass lulus, $fail gagal"

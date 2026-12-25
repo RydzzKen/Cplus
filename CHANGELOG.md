@@ -1,11 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.0] - 2026-12-25
 
 ### Added
 
+- `process.spawn(argv)` starts persistent external programs without a shell, with binary stdin/stdout/stderr pipelines: `read`, `read_err`, `write(handle, data)`, `wait`, `kill`, `close`, `pid`, and `last_error` with timeout/non-blocking support. Handles are owned per PID, are discarded safely after `fork`, and live children are terminated, reaped, and cleaned up at exit without zombies.
 - `from "modul" use ...` now supports multiple symbols in one statement, including per-symbol aliases (for example `from "modul" use a, b as bb`).
 - Registry metadata can declare optional `requires_cplus` and `dependencies` version constraints; `cplus install` and `cplus update` reject modules when the interpreter version or an installed registry dependency does not satisfy them.
+- External `cptorch` registry package provides functional, handle-based tensor/model operations through a loopback worker started with the generic `process`/`net` primitives; core builds still require no Python/PyTorch dependencies and tests use stdlib mock/fault workers.
 
 ### Fixed
 

@@ -11,6 +11,7 @@
 #include "coroutine.h"
 #include "async_io.h"
 #include "multiprocessing_native.h"
+#include "process.h"
 #include "compiler.h"
 #include "vm.h"
 #include <errno.h>
@@ -134,6 +135,7 @@ static void repl(void) {
                     cp_io_shutdown();
                     cp_cleanup_thread_cleanup();
                     mp_process_shutdown();
+                    process_shutdown();
                     env_force_free(env);
                     env_thread_cleanup();
                     return;
@@ -149,6 +151,7 @@ static void repl(void) {
                 cp_io_shutdown();
                 cp_cleanup_thread_cleanup();
                 mp_process_shutdown();
+                process_shutdown();
                 env_force_free(env);
                 env_thread_cleanup();
                 return;
@@ -512,6 +515,7 @@ int main(int argc, char **argv) {
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
+        process_shutdown();
         env_force_free(env);
         program_free(bc);
         env_thread_cleanup();
@@ -561,6 +565,7 @@ int main(int argc, char **argv) {
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
+        process_shutdown();
         env_force_free(env);
         if (bc) program_free(bc);
         env_thread_cleanup();
@@ -606,6 +611,7 @@ int main(int argc, char **argv) {
             cp_io_shutdown();
             cp_cleanup_thread_cleanup();
             mp_process_shutdown();
+            process_shutdown();
             env_force_free(env);
             program_free(bc);
             env_thread_cleanup();
@@ -658,6 +664,7 @@ int main(int argc, char **argv) {
         cp_io_shutdown();
         cp_cleanup_thread_cleanup();
         mp_process_shutdown();
+        process_shutdown();
         env_force_free(env);
         env_thread_cleanup();
         if (bc) {
