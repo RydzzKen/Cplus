@@ -7,6 +7,7 @@ typedef struct {
     Token  *tokens;
     int     count;
     int     pos;
+    int     block_depth;   /* 0 di top-level; >0 di dalam blok/fungsi */
 } Parser;
 
 Node *parse(const char *source);

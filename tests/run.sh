@@ -5273,6 +5273,100 @@ CP
 expect_err "from use: trailing comma" "requires a symbol name" 1 "$CPLUS" --check "$FROM_TMP/trailing.cp"
 rm -rf "$FROM_TMP"
 
+# ---------- export modul ----------
+echo "== export modul =="
+EXPORT_TMP=$(mktemp -d)
+mkdir -p "$EXPORT_TMP/modules"
+cat > "$EXPORT_TMP/modules/pustaka.cp" << 'CP'
+let privat = 7
+fn rahasia() { return privat }
+export fn publik(x) { return x + rahasia() }
+export let nilai = 42
+export async fn ambil() { return 99 }
+CP
+cat > "$EXPORT_TMP/main.cp" << 'CP'
+import "pustaka"
+from "pustaka" use publik as p, nilai, ambil
+print(pustaka.publik(1), pustaka.nilai)
+print(p(2), nilai)
+print(await ambil())
+CP
+EXPORT_EXPECTED=$(printf '8 42\n9 42\n99')
+expect_eq "export: akses publik VM" "$EXPORT_EXPECTED" "$("$CPLUS" "$EXPORT_TMP/main.cp" 2>&1)"
+expect_eq "export: akses publik AST" "$EXPORT_EXPECTED" "$("$CPLUS" --ast "$EXPORT_TMP/main.cp" 2>&1)"
+expect_eq "export: --check valid" "" "$("$CPLUS" --check "$EXPORT_TMP/modules/pustaka.cp" 2>&1)"
+cat > "$EXPORT_TMP/private_member.cp" << 'CP'
+import "pustaka"
+print(pustaka.privat)
+CP
+expect_err "export: member privat VM" "does not export member 'privat'" 1 \
+    "$CPLUS" "$EXPORT_TMP/private_member.cp"
+expect_err "export: member privat AST" "does not export member 'privat'" 1 \
+    "$CPLUS" --ast "$EXPORT_TMP/private_member.cp"
+cat > "$EXPORT_TMP/private_symbol.cp" << 'CP'
+from "pustaka" use rahasia
+CP
+expect_err "export: from use simbol privat VM" "does not export symbol \"rahasia\"" 1 \
+    "$CPLUS" "$EXPORT_TMP/private_symbol.cp"
+expect_err "export: from use simbol privat AST" "does not export symbol \"rahasia\"" 1 \
+    "$CPLUS" --ast "$EXPORT_TMP/private_symbol.cp"
+cat > "$EXPORT_TMP/private_set.cp" << 'CP'
+import "pustaka"
+pustaka.privat = 9
+CP
+expect_err "export: assignment privat VM" "does not export member 'privat'" 1 \
+    "$CPLUS" "$EXPORT_TMP/private_set.cp"
+expect_err "export: assignment privat AST" "does not export member 'privat'" 1 \
+    "$CPLUS" --ast "$EXPORT_TMP/private_set.cp"
+cat > "$EXPORT_TMP/public_set.cp" << 'CP'
+import "pustaka"
+pustaka.nilai = 5
+print(pustaka.nilai)
+CP
+expect_eq "export: assignment publik VM" "5" "$("$CPLUS" "$EXPORT_TMP/public_set.cp" 2>&1)"
+expect_eq "export: assignment publik AST" "5" "$("$CPLUS" --ast "$EXPORT_TMP/public_set.cp" 2>&1)"
+cat > "$EXPORT_TMP/modules/lama.cp" << 'CP'
+fn biasa() { return "ok" }
+let nilai_lama = 3
+CP
+cat > "$EXPORT_TMP/legacy.cp" << 'CP'
+import "lama"
+from "lama" use biasa, nilai_lama
+print(lama.biasa(), lama.nilai_lama, biasa(), nilai_lama)
+CP
+expect_eq "export: modul tanpa export tetap terbuka VM" "ok 3 ok 3" \
+    "$("$CPLUS" "$EXPORT_TMP/legacy.cp" 2>&1)"
+expect_eq "export: modul tanpa export tetap terbuka AST" "ok 3 ok 3" \
+    "$("$CPLUS" --ast "$EXPORT_TMP/legacy.cp" 2>&1)"
+cat > "$EXPORT_TMP/contextual.cp" << 'CP'
+export fn f() { return 1 }
+let export = 3
+export = export + 1
+print(export, f())
+CP
+expect_eq "export: contextual keyword" "4 1" "$("$CPLUS" "$EXPORT_TMP/contextual.cp" 2>&1)"
+cat > "$EXPORT_TMP/nested_fn.cp" << 'CP'
+fn f() {
+  export fn g() { return 1 }
+}
+CP
+expect_err "export: di dalam fungsi ditolak" "export is only allowed at the top level" 1 \
+    "$CPLUS" --check "$EXPORT_TMP/nested_fn.cp"
+cat > "$EXPORT_TMP/nested_block.cp" << 'CP'
+if true {
+  export let x = 1
+}
+CP
+expect_err "export: di dalam blok ditolak" "export is only allowed at the top level" 1 \
+    "$CPLUS" --check "$EXPORT_TMP/nested_block.cp"
+expect_eq "export: cache run pertama" "$EXPORT_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$EXPORT_TMP/cache" "$CPLUS" "$EXPORT_TMP/main.cp" 2>&1)"
+expect_eq "export: cache run kedua" "$EXPORT_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$EXPORT_TMP/cache" "$CPLUS" "$EXPORT_TMP/main.cp" 2>&1)"
+expect_err "export: privat tetap ditolak dari cache" "does not export member 'privat'" 1 \
+    env CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$EXPORT_TMP/cache" "$CPLUS" "$EXPORT_TMP/private_member.cp"
+rm -rf "$EXPORT_TMP"
+
 
 # ---------- registry requires_cplus / dependencies ----------
 echo "== registry requires/dependencies =="

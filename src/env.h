@@ -127,6 +127,12 @@ struct Env {
     int    cap;
     int    refs;        /* pemilik: scope + setiap closure/modul yang memegangnya */
     const char *native; /* nama modul bawaan (mis. "http"), NULL untuk env biasa */
+    /* Nama yang diekspor modul. export_count > 0 berarti modul strict:
+     * hanya nama di daftar ini yang boleh diakses dari luar. */
+    char **export_names;
+    int   *export_lens;
+    int    export_count;
+    int    export_cap;
 };
 
 Env  *env_new(Env *parent);
@@ -140,5 +146,7 @@ void  env_define(Env *e, const char *name, int len, Value v);
 Value *env_get(Env *e, const char *name, int len);
 Value *env_get_local(Env *e, const char *name, int len);  /* hanya scope ini */
 int    env_assign(Env *e, const char *name, int len, Value v);
+void   env_mark_export(Env *e, const char *name, int len);
+int    env_is_exported(const Env *e, const char *name, int len);
 
 #endif

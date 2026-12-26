@@ -70,6 +70,7 @@ struct Node {
     const char *name;
     int name_len;
     int is_async;        /* NODE_FUNC: call schedules a coroutine */
+    int is_exported;     /* deklarasi top-level diawali `export` */
     Node *value;
 
     /* NODE_IMPORT: `import "spec"` (symbol_count == 0) atau

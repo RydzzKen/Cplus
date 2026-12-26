@@ -96,10 +96,48 @@ Program *program_new(void) {
     return calloc(1, sizeof(Program));
 }
 
+int program_add_export(Program *program, const char *name, int len) {
+    if (!program || !name || len <= 0) return 0;
+    for (int i = 0; i < program->export_count; i++) {
+        if (program->export_lens[i] == len &&
+            memcmp(program->export_names[i], name, (size_t)len) == 0)
+            return 0;
+    }
+    if (program->export_count >= program->export_cap) {
+        int next = program->export_cap ? program->export_cap * 2 : 8;
+        char **next_names = realloc(program->export_names,
+                                    sizeof(char *) * (size_t)next);
+        int *next_lens = realloc(program->export_lens,
+                                 sizeof(int) * (size_t)next);
+        if (!next_names || !next_lens) {
+            cp_report("Error: out of memory compiling module exports\n");
+            cp_abort();
+        }
+        program->export_names = next_names;
+        program->export_lens = next_lens;
+        program->export_cap = next;
+    }
+    char *copy = malloc((size_t)len + 1);
+    if (!copy) {
+        cp_report("Error: out of memory compiling module exports\n");
+        cp_abort();
+    }
+    memcpy(copy, name, (size_t)len);
+    copy[len] = '\0';
+    program->export_names[program->export_count] = copy;
+    program->export_lens[program->export_count] = len;
+    program->export_count++;
+    return 1;
+}
+
 void program_free(Program *program) {
     if (!program) return;
     vm_program_cleanup(program);
     free(program->source_text_owned);
+    for (int i = 0; i < program->export_count; i++)
+        free(program->export_names[i]);
+    free(program->export_names);
+    free(program->export_lens);
     for (int i = 0; i < program->count; i++) {
         Proto *p = program->protos[i];
         if (!p) continue;
@@ -354,7 +392,7 @@ uint32_t cpc_build_hash(void) {
 #else
         "|nozlib"
 #endif
-        "|cpc1";
+        "|cpc2";
     uint32_t h2 = fnv1a32(cfg, strlen(cfg));
     return h ^ (h2 * 0x9e3779b1u);
 }
@@ -455,6 +493,11 @@ static int program_encode_cpc(const Program *program, WBuf *w) {
     if (program->source_text) slen = (int)strlen(program->source_text);
     wb_u32(w, (uint32_t)slen);
     if (slen > 0) wb_bytes(w, program->source_text, (size_t)slen);
+
+    wb_u32(w, (uint32_t)(program->export_count < 0 ? 0 : program->export_count));
+    for (int i = 0; i < program->export_count && !w->oom; i++) {
+        wb_str(w, program->export_names[i], program->export_lens[i]);
+    }
 
     for (int i = 0; i < program->count && !w->oom; i++) {
         Proto *pr = program->protos[i];
@@ -621,6 +664,22 @@ Program *program_load_cpc(const char *path, char *err, size_t errcap) {
         src[src_len] = '\0';
         prog->source_text_owned = src;
         prog->source_text = src;
+    }
+
+    uint32_t export_count = rb_u32(&r);
+    if (r.err || export_count > 100000) {
+        program_free(prog); free(data); set_err(err, errcap, "corrupt .cpc exports"); return NULL;
+    }
+    for (uint32_t k = 0; k < export_count; k++) {
+        uint32_t nl = rb_u32(&r);
+        if (r.err || nl > 1000000) {
+            program_free(prog); free(data); set_err(err, errcap, "corrupt .cpc exports"); return NULL;
+        }
+        const unsigned char *nb = nl ? rb_bytes(&r, nl) : (const unsigned char *)"";
+        if (r.err) {
+            program_free(prog); free(data); set_err(err, errcap, "corrupt .cpc exports"); return NULL;
+        }
+        program_add_export(prog, (const char *)nb, (int)nl);
     }
 
     for (uint32_t pi = 0; pi < proto_count; pi++) {

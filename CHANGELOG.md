@@ -4,6 +4,7 @@
 
 ### Added
 
+- Top-level `export` declarations for C+ modules: `export fn`, `export async fn`, and `export let`. Modules that declare at least one export expose only exported names through `mod.name` and `from "mod" use name`; non-exported names remain private while modules without any `export` keep the legacy all-public behavior. Export metadata is preserved in `.cpc` bytecode (`CPC_FORMAT_VERSION` 2).
 - `process.spawn(argv)` starts persistent external programs without a shell, with binary stdin/stdout/stderr pipelines: `read`, `read_err`, `write(handle, data)`, `wait`, `kill`, `close`, `pid`, and `last_error` with timeout/non-blocking support. Handles are owned per PID, are discarded safely after `fork`, and live children are terminated, reaped, and cleaned up at exit without zombies.
 - `from "modul" use ...` now supports multiple symbols in one statement, including per-symbol aliases (for example `from "modul" use a, b as bb`).
 - Registry metadata can declare optional `requires_cplus` and `dependencies` version constraints; `cplus install` and `cplus update` reject modules when the interpreter version or an installed registry dependency does not satisfy them.

@@ -815,6 +815,7 @@ static Node *parse_block(Parser *p) {
     int cap = 8;
     n->stmts = malloc(sizeof(Node*) * cap);
     n->stmt_count = 0;
+    p->block_depth++;
 
     skip_newlines(p);
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
@@ -831,6 +832,7 @@ static Node *parse_block(Parser *p) {
         cp_abort();
     }
     advance(p);
+    p->block_depth--;
     return n;
 }
 
@@ -877,6 +879,21 @@ static int is_contextual(Token *t, const char *word) {
            memcmp(t->start, word, (size_t)len) == 0;
 }
 
+/* `export` adalah contextual keyword: hanya deklarasi top-level yang diawali
+ * `export fn`, `export async fn`, atau `export let`. Variabel bernama `export`
+ * (export = ..., export(), export.foo) tetap sah. */
+static int is_export_statement(Parser *p) {
+    Token *t = peek(p);
+    if (!is_contextual(t, "export")) return 0;
+    if (p->pos + 1 >= p->count) return 0;
+    Token *next = &p->tokens[p->pos + 1];
+    if (next->type == TOK_LET || next->type == TOK_FUNC) return 1;
+    if (next->type == TOK_ASYNC && p->pos + 2 < p->count &&
+        p->tokens[p->pos + 2].type == TOK_FUNC)
+        return 1;
+    return 0;
+}
+
 /* operator assignment majemuk (+=, -=, ...) -> operator biner dasarnya */
 static int compound_base_op(TokenType t, TokenType *op) {
     switch (t) {
@@ -892,6 +909,24 @@ static int compound_base_op(TokenType t, TokenType *op) {
 static Node *parse_statement(Parser *p) {
     skip_newlines(p);
     Token *t = peek(p);
+
+    if (is_export_statement(p)) {
+        if (p->block_depth > 0) {
+            cp_report("Parse error line %d: export is only allowed at the top level of a module\n",
+                      t->line);
+            cp_abort();
+        }
+        advance(p); /* contextual 'export' */
+        Node *decl = parse_statement(p);
+        if (!decl || decl->is_exported || !decl->name || decl->name_len <= 0 ||
+            (decl->type != NODE_LET && decl->type != NODE_FUNC)) {
+            cp_report("Parse error line %d: export must be followed by fn, async fn, or let\n",
+                      t->line);
+            cp_abort();
+        }
+        decl->is_exported = 1;
+        return decl;
+    }
 
     if (t->type == TOK_LET) {
         advance(p);
@@ -1237,6 +1272,7 @@ Node *parse_expression_source(const char *source, int line) {
     p.tokens = toks;
     p.count = count;
     p.pos = 0;
+    p.block_depth = 0;
     Node *e = parse_expr(&p);
     if (!check(&p, TOK_EOF)) {
         cp_report("Parse error line %d: invalid expression '${%.120s}', found %s\n",
@@ -1268,6 +1304,7 @@ Node *parse(const char *source) {
     p.tokens = toks;
     p.count = count;
     p.pos = 0;
+    p.block_depth = 0;
 
     Node *prog = new_node(NODE_PROGRAM, &p.tokens[0]);
     int cap = 16;

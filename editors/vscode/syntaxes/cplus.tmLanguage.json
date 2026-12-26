@@ -173,7 +173,7 @@
     },
     "keywords": {
       "name": "keyword.control.cplus",
-      "match": "\\b(?:let|if|else|while|for|in|fn|async|import|return|try|catch|finally|break|continue)\\b"
+      "match": "\\b(?:let|if|else|while|for|in|fn|async|import|export|return|try|catch|finally|break|continue)\\b"
     },
     "constants": {
       "name": "constant.language.cplus",

@@ -1683,6 +1683,11 @@ Value cp_member_get(Value o, const char *name, int name_len, int line, int col) 
                   line, name_len, name);
         cp_abort();
     }
+    if (!env_is_exported(o.env, name, name_len)) {
+        cp_report("Error line %d: module does not export member '%.*s'\n",
+                  line, name_len, name);
+        cp_abort();
+    }
     return value_copy(*v);
 }
 
@@ -1713,6 +1718,11 @@ void cp_member_set(Value obj, const char *name, int name_len, Value rhs,
         return;
     }
     if (obj.type == VAL_MODULE) {
+        if (!env_is_exported(obj.env, name, name_len)) {
+            cp_report("Error line %d: module does not export member '%.*s'\n",
+                      line, name_len, name);
+            cp_abort();
+        }
         env_define(obj.env, name, name_len, value_copy(rhs));
         return;
     }

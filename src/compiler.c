@@ -1102,8 +1102,11 @@ Program *compile_program(Node *program) {
 
     if (program->type == NODE_PROGRAM) {
         for (int i = 0; i < program->stmt_count; i++) {
-            root_fc.top_stmt_line = program->stmts[i]->line;
-            compile_stmt(&root_fc, program->stmts[i]);
+            Node *st = program->stmts[i];
+            if (st && st->is_exported && st->name && st->name_len > 0)
+                program_add_export(prog, st->name, st->name_len);
+            root_fc.top_stmt_line = st->line;
+            compile_stmt(&root_fc, st);
         }
     } else {
         root_fc.top_stmt_line = program->line;

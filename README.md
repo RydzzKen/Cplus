@@ -54,6 +54,8 @@ for i in range(10) {
 - Operator `+ - * / %`, perbandingan, `and` / `or` / `not` (dengan short-circuit), dan assignment
   majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
+- **Export modul**: `export fn`, `export async fn`, dan `export let` membatasi simbol publik modul;
+  modul tanpa `export` tetap kompatibel dengan semua deklarasi top-level terbuka
 - `__FILE__` berisi path absolut file yang sedang dieksekusi; nilainya mengikuti modul tempat kode ditulis
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`, `logging`, `pathlib`, `itertools`)
 - Modul `pathlib` untuk path POSIX berbasis objek: atribut `name`/`stem`/`suffix`/`parts`/`parent`,
@@ -548,14 +550,28 @@ variabel `catch`.
 
 ### Modul
 
-Satu file `.cp` adalah satu modul. Semua `let` dan `fn` di tingkat atas file bisa diakses dari luar.
+Satu file `.cp` adalah satu modul. Deklarasi `let` dan `fn` di tingkat atas dapat diakses melalui
+nama modul. Tambahkan `export` pada deklarasi top-level untuk menandai antarmuka publik modul:
 
-```
+```cplus
 # modules/geometri.cp
-fn luas_persegi(s) { return s * s }
+let pi = 3.14159
+
+fn bantu(x) { return x }
+
+export fn luas_persegi(s) { return s * s }
+export fn luas_lingkaran(r) { return pi * r * r }
+export let versi = 1
+export async fn ambil_versi() { return versi }
 ```
 
-```
+Jika modul memiliki minimal satu deklarasi `export`, modul menjadi *strict*: hanya nama yang
+diekspor yang bisa diakses lewat `geometri.luas_persegi` maupun `from "geometri" use ...`;
+nama lain seperti `pi` dan `bantu` tetap privat. Modul lama tanpa `export` tetap terbuka seperti
+sebelumnya. `export` hanya boleh di level top-level dan bersifat contextual keyword, sehingga nama
+variabel biasa `export` tetap sah.
+
+```cplus
 # main.cp
 import "math"               # library standar
 import "geometri"           # modules/geometri.cp di samping skrip utama
@@ -1921,7 +1937,6 @@ Catatan: `.cpc` adalah format bytecode versi/arsitektur tertentu (bukan paket st
   luar, mis. `"${f("x")}"` — dan boleh berisi `}`. Escape NUL (`\0`, `\x00`, `\u0000`) tetap
   tidak didukung di literal string; gunakan literal `bytes` (`b"..."`) atau nilai `bytes` runtime
   untuk data biner.
-- Belum ada `export`: semua nama di tingkat atas modul terbuka.
 - Fungsi modul native C (mis. `json.parse`, `http.get`) belum bisa dipakai sebagai nilai;
   yang bisa hanya fungsi bawaan global (`print`, `len`, ...) dan fungsi dari modul C+
   seperti `math.sqrt`.

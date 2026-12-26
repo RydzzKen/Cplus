@@ -3,7 +3,7 @@ const { spawn } = require("child_process");
 
 const KEYWORDS = [
   "let", "fn", "if", "else", "while", "for", "in", "return", "import",
-  "try", "catch", "finally", "break", "continue", "and", "or", "not",
+  "export", "try", "catch", "finally", "break", "continue", "and", "or", "not",
 ];
 
 const BUILTINS = [

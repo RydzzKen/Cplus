@@ -461,6 +461,28 @@ print(math.sqrt(25))
 Satu file `.cp` adalah satu modul. Deklarasi `let` dan `fn` di tingkat atas dapat diakses melalui
 nama modul.
 
+Gunakan `export` pada deklarasi top-level untuk menandai antarmuka publik modul:
+
+```cplus
+# modules/geometri.cp
+let pi = 3.14159
+
+fn normalisasi(x) { return x }
+
+export fn luas_lingkaran(r) {
+  return pi * r * r
+}
+
+export let versi = 1
+export async fn ambil_versi() { return versi }
+```
+
+Jika modul memiliki minimal satu deklarasi `export`, modul menjadi *strict*: hanya nama yang
+diekspor yang dapat diakses lewat `geometri.luas_lingkaran` maupun `from "geometri" use ...`;
+akses ke nama lain menghasilkan error. Modul lama tanpa `export` tetap terbuka seperti
+sebelumnya. `export` hanya boleh di level top-level dan bersifat contextual keyword, sehingga nama
+variabel biasa `export` tetap sah. Modul native tidak terpengaruh aturan ini.
+
 Paket multi-file (opsional) memakai folder dengan entry `__init__.cp`:
 
 ```text
@@ -1509,7 +1531,6 @@ Catatan: `.cpc` tervalidasi versi/build/arsitektur; cache stale/corrupt/read-onl
   `9223372036854775808` hanya sah sebagai magnitudo `-9223372036854775808`). Overflow
   aritmetika dilaporkan sebagai error runtime `integer overflow` (bisa ditangkap
   `try/catch`), bukan wrap/crash. Float memakai presisi `double`.
-- Belum ada `export`; deklarasi tingkat atas modul dapat diakses melalui modul.
 - Fungsi modul native seperti `json.parse` belum dapat dipakai sebagai nilai fungsi.
 - Modul `regex` memakai POSIX ERE: tanpa lazy quantifier, lookaround, named group, atau `\d`;
   pola/teks (string atau bytes) tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.

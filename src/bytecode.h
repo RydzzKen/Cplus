@@ -143,15 +143,21 @@ typedef struct Program {
     char source_path[4096];
     const char *source_text;
     char *source_text_owned;
+    /* Nama top-level yang dideklarasikan dengan `export` (metadata modul). */
+    char **export_names;
+    int *export_lens;
+    int export_count;
+    int export_cap;
 } Program;
 
 /* Format .cpc (Fase 4). */
 #define CPC_MAGIC "CPC\0"
-#define CPC_FORMAT_VERSION 1u
+#define CPC_FORMAT_VERSION 2u
 #define CPC_FLAG_LITTLE_ENDIAN_64 1u
 
 Program *program_new(void);
 void program_free(Program *program);
+int program_add_export(Program *program, const char *name, int len);
 void vm_program_cleanup(Program *program);
 Proto *program_add_proto(Program *program, int *out_index, const char *name);
 int proto_add_const(Proto *proto, Value value);

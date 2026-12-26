@@ -296,6 +296,24 @@ static int module_base_name(const char *path, const char **base) {
     return blen;
 }
 
+/* Daftarkan nama export modul dari AST ke env modul. Parser menjamin
+ * `export` hanya muncul di level top-level. */
+static void module_register_node_exports(Env *env, Node *prog) {
+    if (!prog || prog->type != NODE_PROGRAM) return;
+    for (int i = 0; i < prog->stmt_count; i++) {
+        Node *st = prog->stmts[i];
+        if (st && st->is_exported && st->name && st->name_len > 0)
+            env_mark_export(env, st->name, st->name_len);
+    }
+}
+
+/* Bytecode (termasuk hasil cache .cpc) menyimpan nama export di Program. */
+static void module_register_program_exports(Env *env, Program *prog) {
+    if (!prog) return;
+    for (int i = 0; i < prog->export_count; i++)
+        env_mark_export(env, prog->export_names[i], prog->export_lens[i]);
+}
+
 /* Muat path yang sudah absolute (hasil realpath) ke cache modul. */
 static int module_load_resolved(const char *path, int line) {
     for (int i = 0; i < g_mod_count; i++) {
@@ -338,6 +356,7 @@ static int module_load_resolved(const char *path, int line) {
     if (cached) {
         cp_error_source_set(cached->source_path[0] ? cached->source_path : path,
                             cached->source_text ? cached->source_text : "");
+        module_register_program_exports(g_mods[idx].env, cached);
         Value r = vm_run_program(cached, g_mods[idx].env);
         value_free(r);
         /* jangan free cached: closure modul bisa mereferensikannya */
@@ -356,10 +375,12 @@ static int module_load_resolved(const char *path, int line) {
             snprintf(bc->source_path, sizeof bc->source_path, "%s", path);
             bc->source_text = src;
             cpc_cache_store(path, bc);
+            module_register_program_exports(g_mods[idx].env, bc);
             Value r = vm_run_program(bc, g_mods[idx].env);
             value_free(r);
             /* jangan free bc/src */
         } else {
+            module_register_node_exports(g_mods[idx].env, prog);
             module_run(prog, g_mods[idx].env);
         }
     }
@@ -415,6 +436,11 @@ void module_import_spec(const char *spec_src, int spec_len,
         Value *v = env_get(mod, symbol, symbol_len);
         if (!v) {
             cp_report("Error line %d: module \"%s\" has no symbol \"%.*s\"\n",
+                      line, spec, symbol_len, symbol);
+            cp_abort();
+        }
+        if (!env_is_exported(mod, symbol, symbol_len)) {
+            cp_report("Error line %d: module \"%s\" does not export symbol \"%.*s\"\n",
                       line, spec, symbol_len, symbol);
             cp_abort();
         }

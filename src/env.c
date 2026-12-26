@@ -549,6 +549,10 @@ static void env_destroy(Env *e) {
     }
     free(e->names);
     free(e->values);
+    for (int i = 0; i < e->export_count; i++)
+        free(e->export_names[i]);
+    free(e->export_names);
+    free(e->export_lens);
     free(e);
 }
 
@@ -690,6 +694,51 @@ Value *env_get(Env *e, const char *name, int len) {
         if (v) return v;
     }
     return NULL;
+}
+
+void env_mark_export(Env *e, const char *name, int len) {
+    if (!e || !name || len <= 0) return;
+    for (int i = 0; i < e->export_count; i++) {
+        if (e->export_lens[i] == len &&
+            memcmp(e->export_names[i], name, (size_t)len) == 0)
+            return;
+    }
+    if (e->export_count >= e->export_cap) {
+        int next = e->export_cap ? e->export_cap * 2 : 8;
+        char **next_names = realloc(e->export_names,
+                                    sizeof(char *) * (size_t)next);
+        int *next_lens = realloc(e->export_lens,
+                                 sizeof(int) * (size_t)next);
+        if (!next_names || !next_lens) {
+            cp_report("Error: out of memory storing module exports\n");
+            cp_abort();
+        }
+        e->export_names = next_names;
+        e->export_lens = next_lens;
+        e->export_cap = next;
+    }
+    char *copy = malloc((size_t)len + 1);
+    if (!copy) {
+        cp_report("Error: out of memory storing module exports\n");
+        cp_abort();
+    }
+    memcpy(copy, name, (size_t)len);
+    copy[len] = '\0';
+    e->export_names[e->export_count] = copy;
+    e->export_lens[e->export_count] = len;
+    e->export_count++;
+}
+
+/* Modul tanpa deklarasi export mempertahankan perilaku lama: semua nama
+ * top-level terlihat. Modul strict hanya mengizinkan nama yang diekspor. */
+int env_is_exported(const Env *e, const char *name, int len) {
+    if (!e || e->export_count == 0) return 1;
+    for (int i = 0; i < e->export_count; i++) {
+        if (e->export_lens[i] == len &&
+            memcmp(e->export_names[i], name, (size_t)len) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 /* ubah variabel yang SUDAH ada (cari di scope sekarang lalu ke parent).
