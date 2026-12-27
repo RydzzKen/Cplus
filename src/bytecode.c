@@ -85,6 +85,8 @@ static const char *const g_op_names[OP_OP_COUNT] = {
     [OP_FINALLY_VIOLATION] = "FINALLY_VIOLATION",
     [OP_IMPORT] = "IMPORT",
     [OP_AWAIT] = "AWAIT",
+    [OP_MAKE_CLASS] = "MAKE_CLASS",
+    [OP_SUPER_MEMBER] = "SUPER_MEMBER",
 };
 
 const char *vm_op_name(VmOp op) {
@@ -392,7 +394,7 @@ uint32_t cpc_build_hash(void) {
 #else
         "|nozlib"
 #endif
-        "|cpc2";
+        "|cpc3";
     uint32_t h2 = fnv1a32(cfg, strlen(cfg));
     return h ^ (h2 * 0x9e3779b1u);
 }

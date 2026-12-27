@@ -8,6 +8,7 @@ typedef struct {
     int     count;
     int     pos;
     int     block_depth;   /* 0 di top-level; >0 di dalam blok/fungsi */
+    int     in_method;     /* 1 saat memparse body method (super valid) */
 } Parser;
 
 Node *parse(const char *source);

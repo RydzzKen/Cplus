@@ -363,10 +363,19 @@ static void value_to_text(Buf *b, Value v, int line, const char *fn) {
         case VAL_NIL:
             break;
         default:
-            cp_report("Error line %d: csv.%s() cannot write a %s value as a "
-                      "CSV field\n", line, fn,
-                      v.type == VAL_ARRAY ? "array" :
-                      v.type == VAL_DICT ? "dictionary" : "non-scalar");
+            if (v.type == VAL_CLASS || v.type == VAL_INSTANCE ||
+                v.type == VAL_BOUND_METHOD) {
+                const char *kind = v.type == VAL_CLASS ? "class" :
+                                   v.type == VAL_INSTANCE ? "instance" :
+                                   "bound method";
+                cp_report("Error line %d: csv.%s() cannot write value of type %s "
+                          "as a CSV field\n", line, fn, kind);
+            } else {
+                cp_report("Error line %d: csv.%s() cannot write a %s value as a "
+                          "CSV field\n", line, fn,
+                          v.type == VAL_ARRAY ? "array" :
+                          v.type == VAL_DICT ? "dictionary" : "non-scalar");
+            }
             cp_abort();
     }
 }

@@ -14,6 +14,7 @@ Ringkasan sintaks dan fitur C+ v2.1.0. Untuk penjelasan lebih panjang dan contoh
 - [Operator](#operator)
 - [Kondisi dan perulangan](#kondisi-dan-perulangan)
 - [Fungsi dan closure](#fungsi-dan-closure)
+- [Class dan OOP](#class-dan-oop)
 - [Error: try, catch, dan finally](#error-try-catch-dan-finally)
 - [Fungsi bawaan](#fungsi-bawaan)
 - [Modul](#modul)
@@ -129,6 +130,7 @@ print("Halo, ${nama}!")
 | Range | `range(1, 10, 2)` |
 | Fungsi | `fn(x) { return x * 2 }` |
 | Task | `let t = async fn() { return 42 }()` |
+| Class / instance | `class A { ... }`, `A(...)`; `type(A)` = `"class"`, `type(A())` = `"A"` |
 
 Kondisi memakai truthiness: `false`, `nil`, angka nol, string/bytes kosong, dan
 array/dictionary/tuple/set/range kosong dianggap salah; nilai lainnya dianggap benar. `and` dan
@@ -373,6 +375,51 @@ print(sapa("Ayu"), sapa("Budi", "Hai"))
   (mis. `json.parse`) tetap hanya bisa dipanggil langsung.
 - Closure mengingat variabel dari scope tempat fungsi dibuat.
 
+## Class dan OOP
+
+```cplus
+class Hewan {
+  fn __init__(self, nama, suara = "...") {
+    self.nama = nama
+    self.suara = suara
+  }
+  fn bicara(self) { return self.nama + ":" + self.suara }
+  async fn tunggu(self) { return self.nama }
+}
+
+class Kucing extends Hewan {
+  fn __init__(self, nama) { super.__init__(nama, "meong") }
+  fn bicara(self) { return super.bicara() + "!" }
+}
+
+let k = Kucing("Mimi")
+print(k.bicara())             # Mimi:meong!
+let f = k.bicara              # bound method: self otomatis
+let u = Kucing.bicara         # unbound method: self eksplisit
+print(f(), u(k))              # Mimi:meong! Mimi:meong!
+print(type(k), type(Kucing))  # Kucing class
+print(k, Kucing, k.bicara)    # <instance Kucing> <class Kucing> <bound method Kucing.bicara>
+print(await k.tunggu())       # Mimi
+```
+
+- `class Nama [extends Parent] { ... }` hanya di level top-level; body hanya berisi `fn`/`async fn`
+  dengan nama unik. Parent boleh nama class atau member modul (mis. `extends lib.Dasar`).
+- `self` wajib menjadi parameter pertama setiap method. Method bisa punya default/kwargs dan
+  `async`; `__init__` sinkron, dipanggil otomatis oleh `Nama(...)`, dan harus mengembalikan `nil`.
+- Field instance dinamis (`self.x = v`). Membaca `obj.x` mencari field instance → method
+  class/parent → `__getattr__` → error. Menulis `obj.x = v` memanggil `__setattr__` bila ada;
+  `raw_setattr(obj, "x", v)` melewati hook tersebut.
+- Akses method lewat instance menghasilkan bound method; lewat class menghasilkan unbound method.
+  `super.m(...)` mencari mulai parent defining class dan mengikat `self` yang sama.
+- Hook instance: `__init__`, `__getattr__`, `__setattr__`, `__len__`, `__getindex__`,
+  `__setindex__`, `__enter__`, `__exit__`. `with` memanggil `__exit__(self, err)` dengan `nil` atau
+  pesan error (sama seperti dictionary).
+- Profil objek: `type(instance)` = nama class, `type(class)` = `"class"`, `type(bound method)` =
+  `"function"`. Instance/class/bound method memakai `==` identitas, unhashable (tidak bisa jadi key
+  dictionary/set), dan tidak bisa di-JSON atau di-marshal multiprocessing.
+- Class immutable saat ini (`Kelas.x = ...` error). Privasi member hanya konvensi `_nama`; batas
+  API modul tetap lewat `export` (`export class` didukung).
+
 ## Error: try, catch, dan finally
 
 ```cplus
@@ -430,9 +477,10 @@ try {
 | `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
 | `float(x)` | Ubah angka/string desimal ke float; `nil` jika tidak bisa |
 | `str(x)` | Ubah nilai ke string; untuk bytes menyalin byte mentah apa adanya |
-| `type(x)` | Nama tipe: `number`, `float`, `string`, `bytes`, `boolean`, `nil`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, atau `module` |
-| `spawn(fn, ...)` | Jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
-| `len(x)` | Panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, atau jumlah angka range |
+| `type(x)` | Nama tipe: `number`, `float`, `string`, `bytes`, `boolean`, `nil`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, `class`, nama class untuk instance, atau `module` |
+| `spawn(fn, ...)` | Jadwalkan fungsi biasa atau bound method sebagai coroutine; hasilnya `task` |
+| `raw_setattr(obj, nama, nilai)` | Tulis field instance tanpa memanggil `__setattr__`; error bila bukan instance |
+| `len(x)` | Panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, jumlah angka range, atau hasil hook `__len__` instance |
 | `substr(s, mulai, jumlah)` | Ambil potongan string atau bytes; indeks mulai dari 0 |
 | `push(array, nilai)` | Tambah `nilai` di akhir array |
 | `keys(dictionary)` | Array berisi nama-nama key (string atau bytes) |
@@ -475,6 +523,10 @@ export fn luas_lingkaran(r) {
 
 export let versi = 1
 export async fn ambil_versi() { return versi }
+export class Lingkaran {
+  fn __init__(self, r) { self.r = r }
+  fn luas(self) { return luas_lingkaran(self.r) }
+}
 ```
 
 Jika modul memiliki minimal satu deklarasi `export`, modul menjadi *strict*: hanya nama yang
@@ -1341,8 +1393,8 @@ arr.close(); v.close()
 - `Process(target, args [, name [, method]])`: `start`, `join`, `is_alive`, `terminate`, `kill`,
   `close`, `pid`, `exitcode`, `error()`, `daemon`, `name`. Target boleh closure pada `fork`.
 - `Queue([maxsize])`: `put(v [, timeout_ms])`, `get([timeout_ms])`, `empty()`, `qsize()`, `close()`.
-  Nilai harus JSON-marshallable; `bytes`, `tuple`, `set`, dan `range` belum didukung marshal.
-  `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
+  Nilai harus JSON-marshallable; `bytes`, `tuple`, `set`, `range`, serta class/instance/bound method
+  ditolak dengan error jelas. `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
 - `Pool(n)`: `map`, `starmap`, `apply`, `close`, `join`, `terminate`, `with`. Worker di-fork per
   pemanggilan map/starmap/apply, jadi target boleh closure dan tidak ada worker persisten.
 - Sync lintas proses: `Lock()`, `Event()`, `Semaphore(n)`, `Barrier(n)`; semua timeout dalam milidetik.
@@ -1357,10 +1409,12 @@ arr.close(); v.close()
   dengan `if __name__ == "__main__"` dan pakai target fungsi top-level dengan argumen JSON-marshallable.
   `forkserver` saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten.
   Marshal multiprocessing (Queue/Pipe/Pool/Manager) belum mendukung `bytes`, `tuple`, `set`, atau
-  `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`.
+  `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`. Class,
+  instance, dan bound method juga tidak dapat di-marshal.
 - `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda,
-  atau supervisor aktif); pelanggaran adalah error keras. `class`/subclassing `Process`
-  belum tersedia. Builtin `spawn(fn, ...)` adalah scheduler coroutine, bukan start method.
+  atau supervisor aktif); pelanggaran adalah error keras. Bahasa C+ sudah memiliki `class` untuk
+  OOP, tetapi subclassing `Process`/`Pool` (`class X(Process)`) belum tersedia. Builtin
+  `spawn(fn, ...)` adalah scheduler coroutine, bukan start method.
 
 ## Threading
 
@@ -1535,5 +1589,9 @@ Catatan: `.cpc` tervalidasi versi/build/arsitektur; cache stale/corrupt/read-onl
 - Modul `regex` memakai POSIX ERE: tanpa lazy quantifier, lookaround, named group, atau `\d`;
   pola/teks (string atau bytes) tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.
 - Literal string menolak byte NUL; gunakan literal `bytes` (`b"..."`) atau nilai `bytes` runtime.
+- OOP: class hanya top-level, single inheritance, tanpa class attribute/static method,
+  metaclass, abstract/interface, operator overload, `isinstance`/`classof`, atau cycle collector.
+  Member privat hanya konvensi `_nama`, class immutable, dan instance/class/bound method tidak
+  dapat dihash, di-JSON, atau di-marshal multiprocessing. `class X(Process)` belum didukung.
 - Tidak ada operator pangkat; gunakan `math.pow`.
 - C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.

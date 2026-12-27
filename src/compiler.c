@@ -546,6 +546,11 @@ static void compile_expr(FnCompiler *fc, Node *n) {
                  add_name_const(fc, n->name, n->name_len),
                  0, 0, 0, n);
             break;
+        case NODE_SUPER_MEMBER:
+            emit(fc, OP_SUPER_MEMBER,
+                 add_name_const(fc, n->name, n->name_len),
+                 0, 0, 0, n);
+            break;
         case NODE_INDEX:
             compile_expr(fc, n->left);
             compile_expr(fc, n->right);
@@ -886,6 +891,7 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
             Node *target = n->left;
             compile_expr(fc, target->left);
             Node *pos_node = target->left;
+            int is_member = 0;
             if (target->type == NODE_INDEX) {
                 compile_expr(fc, target->right);
                 pos_node = target->right;
@@ -894,17 +900,35 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
                      proto_add_const(fc->proto,
                                      value_string(target->name, target->name_len)),
                      0, 0, 0, target);
+                is_member = 1;
             } else {
                 unsupported(n, "compound assignment");
             }
             int get_col = 0;
             line_col_for_stmt(n, pos_node, &get_col);
-            emit_at(fc, OP_COMPOUND_GET, 0, 0, 0, 0, n->line, get_col);
+            emit_at(fc, OP_COMPOUND_GET, 0, 0, 0, is_member, n->line, get_col);
             compile_expr(fc, n->value);
             VmOp op = binary_opcode(n->op);
             if (op == OP_OP_COUNT) unsupported(n, "operator compound assignment");
             emit(fc, op, 0, 0, 0, 0, n);
-            emit(fc, OP_COMPOUND_SET, 0, 0, 0, 0, n);
+            emit(fc, OP_COMPOUND_SET, 0, 0, 0, is_member, n);
+            break;
+        }
+        case NODE_CLASS: {
+            if (n->left) compile_expr(fc, n->left);
+            else emit(fc, OP_NIL, 0, 0, 0, 0, n);
+            for (int i = 0; i < n->arg_count; i++) {
+                Node *m = n->args[i];
+                emit(fc, OP_CONST,
+                     proto_add_const(fc->proto,
+                                     value_string(m->name, m->name_len)),
+                     0, 0, 0, m);
+                compile_function(fc, m);
+            }
+            emit(fc, OP_MAKE_CLASS, n->arg_count,
+                 add_name_const(fc, n->name, n->name_len), 0, 0,
+                 n->left ? n->left : n);
+            emit_define_name(fc, n->name, n->name_len, n);
             break;
         }
         case NODE_FUNC:

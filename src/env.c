@@ -1,4 +1,5 @@
 #include "env.h"
+#include "object.h"
 #include "context.h"
 #include "error.h"
 #include <limits.h>
@@ -20,6 +21,7 @@ static Value base(ValueType t) {
     x.type = t; x.ival = 0; x.fval = 0; x.sval = NULL; x.slen = 0;
     x.fn = NULL; x.vmfn = NULL; x.env = NULL; x.collection = NULL;
     x.rstart = 0; x.rstop = 0; x.rstep = 1;
+    x.klass = NULL; x.inst = NULL; x.bound = NULL;
     return x;
 }
 
@@ -268,6 +270,9 @@ int value_equals(Value a, Value b) {
         case VAL_BUILTIN: return a.ival == b.ival;
         case VAL_TASK:   return a.ival == b.ival;
         case VAL_MODULE: return a.env == b.env;
+        case VAL_CLASS: return a.klass == b.klass;
+        case VAL_INSTANCE: return a.inst == b.inst;
+        case VAL_BOUND_METHOD: return a.bound == b.bound;
         case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
         case VAL_RANGE:
             return a.rstart == b.rstart && a.rstop == b.rstop && a.rstep == b.rstep;
@@ -363,6 +368,9 @@ Value value_copy(Value v) {
         env_capture(v.env);
     if (v.type == VAL_VM_FUNC && v.vmfn)
         cp_vm_closure_retain(v.vmfn);
+    if (v.type == VAL_CLASS) cp_class_retain(v.klass);
+    if (v.type == VAL_INSTANCE) cp_instance_retain(v.inst);
+    if (v.type == VAL_BOUND_METHOD) cp_bound_method_retain(v.bound);
     return v;
 }
 
@@ -417,6 +425,9 @@ void value_free(Value v) {
         env_uncapture(v.env);
     if (v.type == VAL_VM_FUNC && v.vmfn)
         cp_vm_closure_release(v.vmfn);
+    if (v.type == VAL_CLASS) cp_class_release(v.klass);
+    if (v.type == VAL_INSTANCE) cp_instance_release(v.inst);
+    if (v.type == VAL_BOUND_METHOD) cp_bound_method_release(v.bound);
     if ((v.type == VAL_ARRAY || v.type == VAL_DICT ||
          v.type == VAL_TUPLE || v.type == VAL_SET) && v.collection &&
         --v.collection->refs == 0) {
@@ -457,6 +468,20 @@ void value_print(Value v) {
         case VAL_VM_FUNC: printf("<fn>"); break;
         case VAL_BUILTIN: printf("<fn>"); break;
         case VAL_TASK:   printf("<task>"); break;
+        case VAL_CLASS:
+            if (v.klass) printf("<class %s>", v.klass->name ? v.klass->name : "?");
+            else printf("<class>");
+            break;
+        case VAL_INSTANCE:
+            if (v.inst && v.inst->klass) printf("<instance %s>", v.inst->klass->name ? v.inst->klass->name : "?");
+            else printf("<instance>");
+            break;
+        case VAL_BOUND_METHOD:
+            if (v.bound && v.bound->owner)
+                printf("<bound method %s.%.*s>", v.bound->owner->name ? v.bound->owner->name : "?",
+                       v.bound->name_len, v.bound->name ? v.bound->name : "");
+            else printf("<bound method>");
+            break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
             if (rt) fwrite(rt, 1, (size_t)value_response_text_length(v), stdout);
@@ -595,6 +620,7 @@ static int collection_refs_env(Value v, Env *target, int depth) {
 }
 
 static int value_refs_env(Value v, Env *target, int depth) {
+    if (depth > 16) return 0;
     if (v.type == VAL_FUNC || v.type == VAL_MODULE) {
         for (Env *cur = v.env; cur; cur = cur->parent)
             if (cur == target) return 1;
@@ -603,6 +629,25 @@ static int value_refs_env(Value v, Env *target, int depth) {
     if (v.type == VAL_ARRAY || v.type == VAL_DICT ||
         v.type == VAL_TUPLE || v.type == VAL_SET)
         return collection_refs_env(v, target, depth);
+    /* Object buatan user hanya bisa menahan Env lewat method (closure) dan
+     * field. Batasi ke object yang refs-nya 1 seperti collection agar object
+     * yang juga dipegang scope lain tidak ikut dihitung sebagai milik env. */
+    if (v.type == VAL_CLASS && v.klass && v.klass->refs == 1) {
+        int n = 0;
+        for (int i = 0; i < v.klass->method_count; i++)
+            n += value_refs_env(v.klass->methods[i].fn, target, depth + 1);
+        return n;
+    }
+    if (v.type == VAL_INSTANCE && v.inst && v.inst->refs == 1) {
+        int n = 0;
+        for (int i = 0; i < v.inst->field_count; i++)
+            n += value_refs_env(v.inst->fields[i].value, target, depth + 1);
+        return n;
+    }
+    if (v.type == VAL_BOUND_METHOD && v.bound && v.bound->refs == 1) {
+        return value_refs_env(v.bound->fn, target, depth + 1) +
+               value_refs_env(v.bound->self, target, depth + 1);
+    }
     return 0;
 }
 

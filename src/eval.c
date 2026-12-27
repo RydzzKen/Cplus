@@ -25,6 +25,7 @@
 #include "error.h"
 #include "context.h"
 #include "coroutine.h"
+#include "object.h"
 #include "vm.h"
 #include <inttypes.h>
 #include <limits.h>
@@ -52,9 +53,56 @@ enum { SIG_NONE = 0, SIG_BREAK, SIG_CONTINUE, SIG_RETURN };
 static CP_TLS Value g_ret;        /* nilai return yang sedang "terbang" */
 static CP_TLS int   g_depth = 0;  /* kedalaman panggilan fungsi */
 
+/* Konteks method sementara (owner + self) untuk super.member. Tidak disimpan
+ * di class/method supaya tidak membentuk siklus refcount. */
+typedef struct MethodCtx {
+    ClassObj *owner;
+    Value self;
+    struct MethodCtx *prev;
+} MethodCtx;
+static CP_TLS MethodCtx *g_method_ctx = NULL;
+
 static Value eval_expr(Node *n, Env *env);
 static int   eval_stmt(Node *n, Env *env);
 static Value builtin_spawn(Node *call, Env *env);
+
+static void cleanup_method_ctx(void *arg) {
+    MethodCtx *ctx = (MethodCtx *)arg;
+    g_method_ctx = ctx->prev;
+    value_free(ctx->self);
+    ctx->self = value_nil();
+}
+
+static void method_ctx_enter(MethodCtx *ctx, ClassObj *owner, Env *scope) {
+    Value self = value_nil();
+    if (scope) {
+        Value *slot = env_get_local(scope, "self", 4);
+        if (slot) self = value_copy(*slot);
+    }
+    ctx->owner = owner;
+    ctx->self = self;
+    ctx->prev = g_method_ctx;
+    g_method_ctx = ctx;
+    cp_cleanup_push(cleanup_method_ctx, ctx);
+}
+
+static Value make_bound_method_value(Value fn, Value self, ClassObj *owner,
+                                     int is_unbound, const char *name, int name_len) {
+    BoundMethod *bm = cp_bound_method_new(fn, self, owner, is_unbound, name, name_len);
+    Value out = value_bound_method(bm);
+    cp_bound_method_release(bm);
+    return out;
+}
+
+static int instance_find_method_value(Value obj, const char *name, int name_len,
+                                      Value *out) {
+    if (obj.type != VAL_INSTANCE || !obj.inst) return 0;
+    ClassObj *owner = NULL;
+    MethodEntry *m = cp_class_find_method(obj.inst->klass, name, name_len, &owner);
+    if (!m) return 0;
+    if (out) *out = make_bound_method_value(m->fn, obj, owner, 0, name, name_len);
+    return 1;
+}
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -138,7 +186,7 @@ static int   is_truthy(Value c);   /* consumes (frees) its argument */
 
 /* teks dari sebuah nilai (hasil malloc, caller free); panjang di *out_len */
 char *cp_value_to_text(Value v, int *out_len) {
-    char tmp[32];
+    char tmp[512];
     const char *t = "";
     int len = 0;
     switch (v.type) {
@@ -152,6 +200,27 @@ char *cp_value_to_text(Value v, int *out_len) {
         case VAL_VM_FUNC: t = "<fn>"; break;
         case VAL_BUILTIN: t = "<fn>"; break;
         case VAL_TASK:   t = "<task>"; break;
+        case VAL_CLASS:
+            snprintf(tmp, sizeof tmp, "<class %s>",
+                     v.klass && v.klass->name ? v.klass->name : "?");
+            t = tmp;
+            break;
+        case VAL_INSTANCE:
+            snprintf(tmp, sizeof tmp, "<instance %s>",
+                     v.inst && v.inst->klass && v.inst->klass->name
+                         ? v.inst->klass->name : "?");
+            t = tmp;
+            break;
+        case VAL_BOUND_METHOD:
+            if (v.bound && v.bound->owner) {
+                snprintf(tmp, sizeof tmp, "<bound method %s.%.*s>",
+                         v.bound->owner->name ? v.bound->owner->name : "?",
+                         v.bound->name_len, v.bound->name ? v.bound->name : "");
+                t = tmp;
+            } else {
+                t = "<bound method>";
+            }
+            break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
             t = rt ? rt : "<module>";
@@ -193,7 +262,22 @@ const char *cp_value_type_name(Value v) {
         case VAL_TUPLE:  return "tuple";
         case VAL_SET:    return "set";
         case VAL_RANGE:  return "range";
+        case VAL_CLASS:  return "class";
+        case VAL_INSTANCE:
+            return (v.inst && v.inst->klass && v.inst->klass->name)
+                ? v.inst->klass->name : "instance";
+        case VAL_BOUND_METHOD: return "function";
         default:         return "unknown";
+    }
+}
+
+int cp_value_is_callable(Value v) {
+    switch (v.type) {
+        case VAL_FUNC:         return v.fn != NULL;
+        case VAL_VM_FUNC:      return v.vmfn != NULL;
+        case VAL_BOUND_METHOD: return v.bound != NULL;
+        case VAL_CLASS:        return v.klass != NULL;
+        default:               return 0;
     }
 }
 
@@ -943,9 +1027,29 @@ static Env *bind_eval_function_scope(Node *fn, Value *args,
     return scope;
 }
 
-Value cp_call_ast_values(Value fn_value, Value *args,
-                         const char *const *names, const int *lens,
-                         int nargs, int line, int col) {
+static Value run_ast_body(Node *fn, Env *scope, ClassObj *owner) {
+    MethodCtx ctx;
+    int has_ctx = owner != NULL;
+    if (has_ctx) method_ctx_enter(&ctx, owner, scope);
+    Value result = value_nil();
+    for (int i = 0; i < fn->then_branch->stmt_count; i++) {
+        int sig = eval_stmt(fn->then_branch->stmts[i], scope);
+        if (sig == SIG_RETURN) { result = g_ret; g_ret = value_nil(); break; }
+        if (sig != SIG_NONE) {
+            cp_report("Error line %d: break/continue outside while\n",
+                      fn->then_branch->stmts[i]->line);
+            cp_abort();
+        }
+        cp_co_checkpoint();
+    }
+    if (has_ctx) cp_cleanup_pop(1);
+    return result;
+}
+
+static Value cp_call_ast_values_ctx(Value fn_value, Value *args,
+                                    const char *const *names, const int *lens,
+                                    int nargs, int line, int col,
+                                    ClassObj *owner) {
     cp_error_pos_set(line, col);
     Node *fn = fn_value.fn;
     if (!fn) {
@@ -964,21 +1068,201 @@ Value cp_call_ast_values(Value fn_value, Value *args,
     cp_cleanup_push(cleanup_value_free, &f);
     Env *scope = bind_eval_function_scope(fn, args, names, lens,
                                           nargs, f.env, line, col);
-    Value result = value_nil();
-    for (int i = 0; i < fn->then_branch->stmt_count; i++) {
-        int sig = eval_stmt(fn->then_branch->stmts[i], scope);
-        if (sig == SIG_RETURN) { result = g_ret; g_ret = value_nil(); break; }
-        if (sig != SIG_NONE) {
-            cp_report("Error line %d: break/continue outside while\n",
-                      fn->then_branch->stmts[i]->line);
-            cp_abort();
-        }
-        cp_co_checkpoint();
-    }
+    Value result = run_ast_body(fn, scope, owner);
     eval_depth_leave();
     eval_scope_release(scope);
     cp_cleanup_pop(1);
     return result;
+}
+
+Value cp_call_ast_values(Value fn_value, Value *args,
+                         const char *const *names, const int *lens,
+                         int nargs, int line, int col) {
+    return cp_call_ast_values_ctx(fn_value, args, names, lens, nargs,
+                                  line, col, NULL);
+}
+
+typedef struct {
+    Value *vals;
+    int count;
+    const char **names;
+    int *lens;
+} EvalCallArgs;
+
+static void cleanup_eval_call_args(void *arg) {
+    EvalCallArgs *c = (EvalCallArgs *)arg;
+    for (int i = 0; i < c->count; i++) value_free(c->vals[i]);
+    free(c->vals);
+    free(c->names);
+    free(c->lens);
+    c->vals = NULL;
+    c->names = NULL;
+    c->lens = NULL;
+    c->count = 0;
+}
+
+static int call_names_have_kw(const char *const *names, int nargs) {
+    if (!names) return 0;
+    for (int i = 0; i < nargs; i++)
+        if (names[i]) return 1;
+    return 0;
+}
+
+/* Validasi panggilan yang menyisipkan self implisit (bound method) atau
+ * konstruktor sebelum argumen dievaluasi, menyerupai panggilan fungsi biasa. */
+static void validate_ast_call_effective(Value fn_value, int prepend_self,
+                                        const char *const *names, const int *lens,
+                                        int nargs, int line, int col) {
+    if (fn_value.type != VAL_FUNC || !fn_value.fn) return;
+    if (!prepend_self) {
+        cp_ast_validate_call(fn_value, names, lens, nargs, line, col);
+        return;
+    }
+    int total = nargs + 1;
+    const char **eff_names = NULL;
+    int *eff_lens = NULL;
+    if (names) {
+        eff_names = calloc((size_t)(total > 0 ? total : 1), sizeof(const char *));
+        eff_lens = calloc((size_t)(total > 0 ? total : 1), sizeof(int));
+        if (!eff_names || !eff_lens) {
+            free(eff_names);
+            free(eff_lens);
+            cp_report("Error line %d: out of memory preparing call\n", line);
+            cp_abort();
+        }
+        eff_names[0] = NULL;
+        eff_lens[0] = 0;
+        for (int i = 0; i < nargs; i++) {
+            eff_names[i + 1] = names[i];
+            eff_lens[i + 1] = lens ? lens[i] : (names[i] ? (int)strlen(names[i]) : 0);
+        }
+    }
+    cp_ast_validate_call(fn_value, eff_names, eff_lens, total, line, col);
+    free(eff_names);
+    free(eff_lens);
+}
+
+static Value invoke_bound_method_value(Value bm_value, Value *args,
+                                       const char *const *names, const int *lens,
+                                       int nargs, int line, int col) {
+    if (bm_value.type != VAL_BOUND_METHOD || !bm_value.bound) {
+        cp_report("Error line %d: not a method (got %s)\n",
+                  line, cp_value_type_name(bm_value));
+        cp_abort();
+    }
+    BoundMethod *bm = bm_value.bound;
+    if (bm->fn.type == VAL_VM_FUNC && bm->fn.vmfn)
+        return vm_call_bound_method(bm_value, args, names, lens, nargs, line, col);
+    if (bm->fn.type != VAL_FUNC || !bm->fn.fn) {
+        cp_report("Error line %d: method target is not callable (got %s)\n",
+                  line, cp_value_type_name(bm->fn));
+        cp_abort();
+    }
+
+    int prepend = bm->is_unbound ? 0 : 1;
+    int total = nargs + prepend;
+    EvalCallArgs eff;
+    memset(&eff, 0, sizeof eff);
+    eff.vals = calloc((size_t)(total > 0 ? total : 1), sizeof(Value));
+    if (total > 0 && !eff.vals) {
+        cp_report("Error line %d: out of memory preparing method call\n", line);
+        cp_abort();
+    }
+    if (names) {
+        eff.names = calloc((size_t)(total > 0 ? total : 1), sizeof(const char *));
+        eff.lens = calloc((size_t)(total > 0 ? total : 1), sizeof(int));
+        if (!eff.names || !eff.lens) {
+            free(eff.vals);
+            free(eff.names);
+            free(eff.lens);
+            cp_report("Error line %d: out of memory preparing method call\n", line);
+            cp_abort();
+        }
+    }
+    eff.count = total;
+    cp_cleanup_push(cleanup_eval_call_args, &eff);
+    if (prepend) {
+        eff.vals[0] = value_copy(bm->self);
+        if (names) {
+            eff.names[0] = NULL;
+            eff.lens[0] = 0;
+        }
+    }
+    for (int i = 0; i < nargs; i++) {
+        int dst = i + prepend;
+        eff.vals[dst] = value_copy(args[i]);
+        if (names) {
+            eff.names[dst] = names[i];
+            eff.lens[dst] = lens ? lens[i] : (names[i] ? (int)strlen(names[i]) : 0);
+        }
+    }
+    Value result = cp_call_ast_values_ctx(bm->fn, eff.vals, eff.names, eff.lens,
+                                          total, line, col, bm->owner);
+    cp_cleanup_pop(1);
+    return result;
+}
+
+static Value class_construct(Value cls_value, Value *args,
+                             const char *const *names, const int *lens,
+                             int nargs, int line, int col) {
+    cp_error_pos_set(line, col);
+    if (cls_value.type != VAL_CLASS || !cls_value.klass) {
+        cp_report("Error line %d: not a class (got %s)\n",
+                  line, cp_value_type_name(cls_value));
+        cp_abort();
+    }
+    ClassObj *klass = cls_value.klass;
+    ClassObj *owner = NULL;
+    MethodEntry *init = cp_class_find_method(klass, "__init__", 8, &owner);
+
+    if (!init) {
+        if (nargs > 0 || call_names_have_kw(names, nargs)) {
+            cp_report("Error line %d: class \"%s\" takes no arguments, got %d\n",
+                      line, klass->name ? klass->name : "?", nargs);
+            cp_abort();
+        }
+    } else if ((init->fn.type == VAL_FUNC && init->fn.fn && init->fn.fn->is_async) ||
+               (init->fn.type == VAL_VM_FUNC && vm_value_func_is_async(init->fn))) {
+        cp_report("Error line %d: method '__init__' cannot be async\n", line);
+        cp_abort();
+    }
+
+    Instance *inst = cp_instance_new(klass);
+    Value instv = value_instance(inst);
+    cp_instance_release(inst);
+    cp_cleanup_push(cleanup_value_free, &instv);
+    if (!init) {
+        cp_cleanup_pop(0);
+        return instv;
+    }
+
+    Value bmv = make_bound_method_value(init->fn, instv, owner, 0, "__init__", 8);
+    cp_cleanup_push(cleanup_value_free, &bmv);
+    Value init_result = invoke_bound_method_value(bmv, args, names, lens,
+                                                  nargs, line, col);
+    cp_cleanup_pop(1);   /* bmv */
+    if (init_result.type != VAL_NIL) {
+        value_free(init_result);
+        cp_error_pos_set(line, col);
+        cp_report("Error line %d: __init__() must return nil\n", line);
+        cp_abort();
+    }
+    value_free(init_result);
+    cp_cleanup_pop(0);   /* instv: kembalikan ke pemanggil */
+    return instv;
+}
+
+Value cp_construct_class(Value cls_value, Value *args,
+                         const char *const *names, const int *lens,
+                         int nargs, int line, int col) {
+    return class_construct(cls_value, args, names, lens, nargs, line, col);
+}
+
+Value cp_invoke_bound_method(Value bm_value, Value *args,
+                             const char *const *names, const int *lens,
+                             int nargs, int line, int col) {
+    return invoke_bound_method_value(bm_value, args, names, lens, nargs,
+                                     line, col);
 }
 
 /* Panggil Value fungsi dari scheduler / C. Argumen dipinjam (caller tetap
@@ -994,6 +1278,12 @@ Value eval_call_value_ex(Value fn_value, const Value *args,
         return vm_call_function(fn_value, (Value *)args, names, lens,
                                 nargs, line, 1);
     }
+    if (fn_value.type == VAL_BOUND_METHOD)
+        return invoke_bound_method_value(fn_value, (Value *)args, names, lens,
+                                         nargs, line, 1);
+    if (fn_value.type == VAL_CLASS)
+        return class_construct(fn_value, (Value *)args, names, lens,
+                               nargs, line, 1);
     cp_error_pos_set(line, 1);
     if (fn_value.type != VAL_FUNC || !fn_value.fn) {
         cp_report("Error: coroutine target must be a function (got %s)\n",
@@ -1009,7 +1299,7 @@ int cp_builtin_id_for_name(const char *name, int len) {
         "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
         "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error",
         "bytes", "tuple", "set", "range", "add", "remove", "discard", "contains",
-        "set_add", "set_remove", "set_discard", "set_contains"
+        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr"
     };
     for (int i = 0; i < CP_BI_COUNT; i++)
         if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
@@ -1022,7 +1312,7 @@ const char *cp_builtin_name(int id) {
         "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
         "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error",
         "bytes", "tuple", "set", "range", "add", "remove", "discard", "contains",
-        "set_add", "set_remove", "set_discard", "set_contains"
+        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr"
     };
     if (id < 0 || id >= CP_BI_COUNT) return "?";
     return names[id];
@@ -1224,6 +1514,26 @@ static Value core_len(Value v, int line) {
         Value *hook = value_dict_get(v, "__len__", 7);
         if (hook && (hook->type == VAL_FUNC || hook->type == VAL_VM_FUNC))
             return eval_call_value(*hook, NULL, 0, line);
+    }
+    if (v.type == VAL_INSTANCE) {
+        Value hook;
+        if (instance_find_method_value(v, "__len__", 7, &hook)) {
+            cp_cleanup_push(cleanup_value_free, &hook);
+            Value res = eval_call_value(hook, NULL, 0, line);
+            cp_cleanup_pop(1);
+            if (res.type != VAL_NUMBER) {
+                value_free(res);
+                cp_error_pos_set(line, 0);
+                cp_report("Error line %d: __len__() must return a number\n", line);
+                cp_abort();
+            }
+            return res;
+        }
+        const char *cls = (v.inst && v.inst->klass && v.inst->klass->name)
+            ? v.inst->klass->name : "?";
+        cp_report("Error line %d: instance of \"%s\" has no __len__ method\n",
+                  line, cls);
+        cp_abort();
     }
     if (v.type == VAL_STRING || v.type == VAL_BYTES)
         return value_number(v.slen);
@@ -1603,6 +1913,25 @@ Value cp_builtin_core(int id, Value *args, int argc, int line) {
         case CP_BI_SET_DISCARD: return core_set_discard(args, argc, "discard", line);
         case CP_BI_CONTAINS:
         case CP_BI_SET_CONTAINS: return core_contains(args, argc, line);
+        case CP_BI_RAW_SETATTR: {
+            bi_need_args("raw_setattr", 3, argc, line);
+            Value obj = args[0], name = args[1];
+            if (obj.type != VAL_INSTANCE || !obj.inst) {
+                const char *got = cp_value_type_name(obj);
+                cp_report("Error line %d: raw_setattr() requires an instance as first argument, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            if (name.type != VAL_STRING && name.type != VAL_BYTES) {
+                const char *got = cp_value_type_name(name);
+                cp_report("Error line %d: raw_setattr() requires a string member name, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            cp_instance_set_field_copy(obj.inst, name.sval ? name.sval : "",
+                                       name.slen, args[2]);
+            return value_nil();
+        }
         default:
             cp_report("Error line %d: unknown builtin function\n", line);
             cp_abort();
@@ -1622,15 +1951,17 @@ static Value builtin_spawn(Node *call, Env *env) {
                   call->line);
         cp_abort();
     }
-    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC) {
+    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC &&
+        fn.type != VAL_BOUND_METHOD) {
         const char *got = cp_value_type_name(fn);
         value_free(fn);
         cp_report("Error line %d: spawn() requires a function, got %s\n",
                   call->line, got);
         cp_abort();
     }
-    if (fn.type == VAL_VM_FUNC) {
-        /* jalur VM: jalankan target via eval_call_value yang mendukung VM. */
+    if (fn.type == VAL_VM_FUNC || fn.type == VAL_BOUND_METHOD) {
+        /* jalur VM/bound method: jalankan target via eval_call_value yang
+         * mendukung VM, class, dan bound method. */
         int nargs = call->arg_count - 1;
         Value *args = nargs > 0 ? malloc(sizeof(Value) * (size_t)nargs) : NULL;
         for (int i = 0; i < nargs; i++) args[i] = eval_expr(call->args[i + 1], env);
@@ -1657,6 +1988,47 @@ Value cp_member_get(Value o, const char *name, int name_len, int line, int col) 
             if (found) return out;
             value_free(out);
         }
+    }
+    if (o.type == VAL_INSTANCE) {
+        Instance *inst = o.inst;
+        if (!inst || !inst->klass) {
+            cp_report("Error line %d: invalid instance\n", line);
+            cp_abort();
+        }
+        Value *field = cp_instance_get_field(inst, name, name_len);
+        if (field) return value_copy(*field);
+        ClassObj *owner = NULL;
+        MethodEntry *m = cp_class_find_method(inst->klass, name, name_len, &owner);
+        if (m)
+            return make_bound_method_value(m->fn, o, owner, 0, name, name_len);
+        Value getattr_hook;
+        if (instance_find_method_value(o, "__getattr__", 11, &getattr_hook)) {
+            cp_cleanup_push(cleanup_value_free, &getattr_hook);
+            Value key = value_string(name, name_len);
+            cp_cleanup_push(cleanup_value_free, &key);
+            Value args[1] = { key };
+            Value res = eval_call_value(getattr_hook, args, 1, line);
+            cp_cleanup_pop(1);
+            cp_cleanup_pop(1);
+            return res;
+        }
+        cp_report("Error line %d: instance of \"%s\" has no member \"%.*s\"\n",
+                  line, inst->klass->name ? inst->klass->name : "?", name_len, name);
+        cp_abort();
+    }
+    if (o.type == VAL_CLASS) {
+        ClassObj *klass = o.klass;
+        if (!klass) {
+            cp_report("Error line %d: invalid class\n", line);
+            cp_abort();
+        }
+        ClassObj *owner = NULL;
+        MethodEntry *m = cp_class_find_method(klass, name, name_len, &owner);
+        if (m)
+            return make_bound_method_value(m->fn, value_nil(), owner, 1, name, name_len);
+        cp_report("Error line %d: class \"%s\" has no member \"%.*s\"\n",
+                  line, klass->name ? klass->name : "?", name_len, name);
+        cp_abort();
     }
     if (o.type == VAL_DICT) {
         Value *v = value_dict_get(o, name, name_len);
@@ -1703,6 +2075,32 @@ void cp_member_set(Value obj, const char *name, int name_len, Value rhs,
             cp_abort();
         }
     }
+    if (obj.type == VAL_INSTANCE) {
+        Value setattr_hook;
+        if (instance_find_method_value(obj, "__setattr__", 11, &setattr_hook)) {
+            cp_cleanup_push(cleanup_value_free, &setattr_hook);
+            Value key = value_string(name, name_len);
+            cp_cleanup_push(cleanup_value_free, &key);
+            Value args[2] = { key, rhs };
+            Value res = eval_call_value(setattr_hook, args, 2, line);
+            value_free(res);
+            cp_cleanup_pop(1);
+            cp_cleanup_pop(1);
+            return;
+        }
+        if (!obj.inst) {
+            cp_report("Error line %d: invalid instance\n", line);
+            cp_abort();
+        }
+        cp_instance_set_field_copy(obj.inst, name, name_len, rhs);
+        return;
+    }
+    if (obj.type == VAL_CLASS) {
+        ClassObj *klass = obj.klass;
+        cp_report("Error line %d: cannot assign member '%.*s' on class \"%s\" (classes are immutable)\n",
+                  line, name_len, name, klass && klass->name ? klass->name : "?");
+        cp_abort();
+    }
     if (obj.type == VAL_DICT) {
         Value *hook = value_dict_get(obj, "__setattr__", 11);
         if (hook && (hook->type == VAL_FUNC || hook->type == VAL_VM_FUNC)) {
@@ -1736,6 +2134,21 @@ Value cp_index_get(Value obj, Value key, int line, int col) {
     cp_error_pos_set(line, col);
     Value out = value_nil();
     if (mp_native_index_get(obj, key, &out)) return out;
+    if (obj.type == VAL_INSTANCE) {
+        Value hook;
+        if (!instance_find_method_value(obj, "__getindex__", 12, &hook)) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __getindex__ method\n",
+                      line, cls);
+            cp_abort();
+        }
+        cp_cleanup_push(cleanup_value_free, &hook);
+        Value args[1] = { key };
+        out = eval_call_value(hook, args, 1, line);
+        cp_cleanup_pop(1);
+        return out;
+    }
     if (obj.type == VAL_ARRAY && key.type == VAL_NUMBER) {
         int64_t i = key.ival;
         int64_t len = value_collection_length(obj);
@@ -1798,6 +2211,22 @@ Value cp_index_get(Value obj, Value key, int line, int col) {
 void cp_index_set(Value obj, Value key, Value rhs, int line, int col) {
     cp_error_pos_set(line, col);
     if (mp_native_index_set(obj, key, rhs)) return;
+    if (obj.type == VAL_INSTANCE) {
+        Value hook;
+        if (!instance_find_method_value(obj, "__setindex__", 12, &hook)) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __setindex__ method\n",
+                      line, cls);
+            cp_abort();
+        }
+        cp_cleanup_push(cleanup_value_free, &hook);
+        Value args[2] = { key, rhs };
+        Value res = eval_call_value(hook, args, 2, line);
+        value_free(res);
+        cp_cleanup_pop(1);
+        return;
+    }
     if (obj.type == VAL_BYTES || obj.type == VAL_TUPLE || obj.type == VAL_RANGE) {
         const char *ot = cp_value_type_name(obj);
         cp_report("Error line %d: cannot assign to %s (immutable)\n", line, ot);
@@ -1927,13 +2356,22 @@ static int assign_compound(Node *n, Env *env) {
     else key = value_string(n->left->name, n->left->name_len);
     cp_cleanup_push(cleanup_value_free, &key);
 
-    Value cur = cp_compound_get(obj, key, n->line, n->col);
+    int member_obj = n->left->type == NODE_MEMBER &&
+                     (obj.type == VAL_INSTANCE || obj.type == VAL_CLASS);
+    Value cur = member_obj
+        ? cp_member_get(obj, n->left->name, n->left->name_len,
+                        n->line, n->col)
+        : cp_compound_get(obj, key, n->line, n->col);
     cp_cleanup_push(cleanup_value_free, &cur);
     Value rhs = eval_expr(n->value, env);
     cp_cleanup_push(cleanup_value_free, &rhs);
     Value out = cp_binary_apply(n->op, cur, rhs, n->line, n->col);
     cp_cleanup_push(cleanup_value_free, &out);
-    cp_compound_set(obj, key, out, n->line, n->col);
+    if (member_obj)
+        cp_member_set(obj, n->left->name, n->left->name_len, out,
+                      n->line, n->col);
+    else
+        cp_compound_set(obj, key, out, n->line, n->col);
     cp_cleanup_pop(1);
     cp_cleanup_pop(1);
     cp_cleanup_pop(1);
@@ -1964,6 +2402,21 @@ Value cp_compound_get(Value obj, Value key, int line, int col) {
         Value cur = value_nil();
         if (!mp_native_index_get(obj, key, &cur))
             cur = value_nil();
+        return cur;
+    }
+    if (obj.type == VAL_INSTANCE) {
+        Value hook;
+        if (!instance_find_method_value(obj, "__getindex__", 12, &hook)) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __getindex__ method\n",
+                      line, cls);
+            cp_abort();
+        }
+        cp_cleanup_push(cleanup_value_free, &hook);
+        Value gargs[1] = { key };
+        Value cur = eval_call_value(hook, gargs, 1, line);
+        cp_cleanup_pop(1);
         return cur;
     }
     if (obj.type == VAL_BYTES || obj.type == VAL_TUPLE || obj.type == VAL_RANGE) {
@@ -2010,6 +2463,22 @@ void cp_compound_set(Value obj, Value key, Value rhs, int line, int col) {
             cp_report("Error line %d: native index is out of range\n", line);
             cp_abort();
         }
+        return;
+    }
+    if (obj.type == VAL_INSTANCE) {
+        Value hook;
+        if (!instance_find_method_value(obj, "__setindex__", 12, &hook)) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __setindex__ method\n",
+                      line, cls);
+            cp_abort();
+        }
+        cp_cleanup_push(cleanup_value_free, &hook);
+        Value sargs[2] = { key, rhs };
+        Value res = eval_call_value(hook, sargs, 2, line);
+        value_free(res);
+        cp_cleanup_pop(1);
         return;
     }
     Value *sethook = NULL;
@@ -2272,6 +2741,106 @@ static Value call_set_method(Node *n, Env *env, Value set) {
     return out;
 }
 
+static int value_callable_is_async(Value v) {
+    if (v.type == VAL_FUNC && v.fn) return v.fn->is_async ? 1 : 0;
+    if (v.type == VAL_VM_FUNC && v.vmfn) return vm_value_func_is_async(v);
+    if (v.type == VAL_BOUND_METHOD && v.bound)
+        return value_callable_is_async(v.bound->fn);
+    return 0;
+}
+
+static Value call_class_node(Value f, Node *n, Env *env) {
+    cp_cleanup_push(cleanup_value_free, &f);
+    int argc = n->arg_count;
+    Value *vals = calloc((size_t)(argc ? argc : 1), sizeof(Value));
+    if (!vals) {
+        cp_report("Error line %d: out of memory preparing call\n", n->line);
+        cp_abort();
+    }
+    ValueArgsCleanup cleanup = { .values = vals, .count = 0 };
+    cp_cleanup_push(cleanup_value_args, &cleanup);
+    for (int i = 0; i < argc; i++) {
+        vals[i] = eval_expr(n->args[i], env);
+        cleanup.count++;
+    }
+    err_node_pos(n->left);
+    Value result = class_construct(f, vals, n->arg_names, n->arg_name_lens,
+                                   argc, n->line, n->left->col);
+    cp_cleanup_pop(1);
+    cp_cleanup_pop(1);
+    return result;
+}
+
+static Value call_bound_method_node(Value f, Node *n, Env *env) {
+    cp_cleanup_push(cleanup_value_free, &f);
+    if (!f.bound) {
+        cp_report("Error line %d: invalid bound method\n", n->line);
+        cp_abort();
+    }
+    BoundMethod *bm = f.bound;
+    int argc = n->arg_count;
+    validate_ast_call_effective(bm->fn, bm->is_unbound ? 0 : 1,
+                                n->arg_names, n->arg_name_lens,
+                                argc, n->line, n->left->col);
+    if (value_callable_is_async(f)) {
+        Value *vals = calloc((size_t)(argc ? argc : 1), sizeof(Value));
+        if (!vals) {
+            cp_report("Error line %d: out of memory preparing async call\n", n->line);
+            cp_abort();
+        }
+        ValueArgsCleanup cleanup = { .values = vals, .count = 0 };
+        cp_cleanup_push(cleanup_value_args, &cleanup);
+        for (int i = 0; i < argc; i++) {
+            vals[i] = eval_expr(n->args[i], env);
+            cleanup.count++;
+        }
+        const char **names_copy = NULL;
+        int *lens_copy = NULL;
+        if (call_has_kwargs(n)) {
+            names_copy = calloc((size_t)argc, sizeof(const char *));
+            lens_copy = calloc((size_t)argc, sizeof(int));
+            if (!names_copy || !lens_copy) {
+                free(names_copy); free(lens_copy);
+                cp_report("Error line %d: out of memory preparing async call\n", n->line);
+                cp_abort();
+            }
+            for (int i = 0; i < argc; i++) {
+                names_copy[i] = n->arg_names ? n->arg_names[i] : NULL;
+                lens_copy[i] = n->arg_name_lens ? n->arg_name_lens[i] : 0;
+            }
+        }
+        Value fn_copy = value_copy(f);
+        int id = cp_co_spawn_ex(fn_copy, vals, argc, names_copy, lens_copy);
+        cleanup.values = NULL;
+        cleanup.count = 0;
+        cp_cleanup_pop(1);
+        cp_cleanup_pop(1);
+        if (id < 0) {
+            cp_report("Error line %d: could not create async task\n", n->line);
+            cp_abort();
+        }
+        return value_task(id);
+    }
+    Value *vals = calloc((size_t)(argc ? argc : 1), sizeof(Value));
+    if (!vals) {
+        cp_report("Error line %d: out of memory preparing method call\n", n->line);
+        cp_abort();
+    }
+    ValueArgsCleanup cleanup = { .values = vals, .count = 0 };
+    cp_cleanup_push(cleanup_value_args, &cleanup);
+    for (int i = 0; i < argc; i++) {
+        vals[i] = eval_expr(n->args[i], env);
+        cleanup.count++;
+    }
+    err_node_pos(n->left);
+    Value result = invoke_bound_method_value(f, vals, n->arg_names,
+                                             n->arg_name_lens, argc,
+                                             n->line, n->left->col);
+    cp_cleanup_pop(1);
+    cp_cleanup_pop(1);
+    return result;
+}
+
 static Value eval_call(Node *n, Env *env) {
     Value f;
     if (n->left->type == NODE_MEMBER) {
@@ -2321,6 +2890,12 @@ static Value eval_call(Node *n, Env *env) {
         int id = (int)f.ival;
         value_free(f);
         return call_builtin_value(id, n, env);
+    }
+    if (f.type == VAL_CLASS) {
+        return call_class_node(f, n, env);
+    }
+    if (f.type == VAL_BOUND_METHOD) {
+        return call_bound_method_node(f, n, env);
     }
     if (f.type == VAL_VM_FUNC && f.vmfn) {
         cp_cleanup_push(cleanup_value_free, &f);
@@ -2387,6 +2962,56 @@ static CP_NOINLINE Value eval_await(Node *n, Env *env) {
     cp_abort();
 }
 
+static int eval_class_stmt(Node *n, Env *env) {
+    ClassObj *parent = NULL;
+    if (n->left) {
+        Value pv = eval_expr(n->left, env);
+        if (pv.type != VAL_CLASS || !pv.klass) {
+            const char *got = cp_value_type_name(pv);
+            cp_report("Error line %d: class '%.*s' can only extend another class, got %s\n",
+                      n->line, n->name_len, n->name, got);
+            value_free(pv);
+            cp_abort();
+        }
+        parent = pv.klass;
+        cp_class_retain(parent);
+        value_free(pv);
+    }
+    ClassObj *klass = cp_class_new(n->name, n->name_len, parent);
+    cp_class_release(parent);
+    Value cls_value = value_class(klass);
+    cp_class_release(klass);
+    cp_cleanup_push(cleanup_value_free, &cls_value);
+    for (int i = 0; i < n->arg_count; i++) {
+        Node *m = n->args[i];
+        Value fn = value_func(m, env);
+        cp_class_add_method(klass, m->name, m->name_len, fn);
+    }
+    env_define(env, n->name, n->name_len, value_copy(cls_value));
+    cp_cleanup_pop(1);
+    return SIG_NONE;
+}
+
+static Value eval_super_member(Node *n) {
+    if (!g_method_ctx || !g_method_ctx->owner) {
+        cp_report("Error line %d: super can only be used inside a class method\n",
+                  n->line);
+        cp_abort();
+    }
+    ClassObj *owner = g_method_ctx->owner;
+    ClassObj *found_owner = NULL;
+    MethodEntry *m = cp_class_find_method(owner->parent, n->name, n->name_len,
+                                          &found_owner);
+    if (!m) {
+        cp_report("Error line %d: super in class \"%s\" has no member '%.*s'\n",
+                  n->line, owner->name ? owner->name : "?",
+                  n->name_len, n->name);
+        cp_abort();
+    }
+    return make_bound_method_value(m->fn, g_method_ctx->self, found_owner, 0,
+                                   n->name, n->name_len);
+}
+
 static Value eval_expr(Node *n, Env *env) {
     use_node_source(n);
     switch (n->type) {
@@ -2416,6 +3041,7 @@ static Value eval_expr(Node *n, Env *env) {
             value_free(o);   /* member_of mengembalikan salinan */
             return m;
         }
+        case NODE_SUPER_MEMBER: return eval_super_member(n);
         case NODE_INDEX: return index_of(n, env);
         case NODE_ARRAY: {
             Value a = value_collection(VAL_ARRAY);
@@ -2634,19 +3260,48 @@ static CP_NOINLINE int eval_with_item(Node *n, int idx, Env *env) {
     Value obj = eval_expr(n->managers[idx], env);
     cp_cleanup_push(cleanup_value_free, &obj);
     err_node_pos(n);
-    if (obj.type != VAL_DICT) {
+    Value enter_fn = value_nil();
+    Value exit_fn = value_nil();
+    if (obj.type == VAL_INSTANCE) {
+        ClassObj *towner = NULL;
+        MethodEntry *em = obj.inst && obj.inst->klass
+            ? cp_class_find_method(obj.inst->klass, "__enter__", 9, &towner)
+            : NULL;
+        if (!em) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __enter__ method\n",
+                      n->line, cls);
+            cp_abort();
+        }
+        ClassObj *xowner = NULL;
+        MethodEntry *xm = cp_class_find_method(obj.inst->klass, "__exit__", 8, &xowner);
+        if (!xm) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __exit__ method\n",
+                      n->line, cls);
+            cp_abort();
+        }
+        enter_fn = make_bound_method_value(em->fn, obj, towner, 0, "__enter__", 9);
+        cp_cleanup_push(cleanup_value_free, &enter_fn);
+        exit_fn = make_bound_method_value(xm->fn, obj, xowner, 0, "__exit__", 8);
+        cp_cleanup_push(cleanup_value_free, &exit_fn);
+    } else if (obj.type == VAL_DICT) {
+        Value *enter = with_protocol_field(n, obj, "__enter__", 9);
+        Value *exitp = with_protocol_field(n, obj, "__exit__", 8);
+        /* Simpan salinan hook agar tetap valid walau __enter__ mengubah dict. */
+        enter_fn = value_copy(*enter);
+        cp_cleanup_push(cleanup_value_free, &enter_fn);
+        exit_fn = value_copy(*exitp);
+        cp_cleanup_push(cleanup_value_free, &exit_fn);
+    } else {
         cp_report("Error line %d: with protocol requires a dictionary with '__enter__' and '__exit__', got %s\n",
                   n->line, cp_value_type_name(obj));
         cp_abort();
     }
-    Value *enter = with_protocol_field(n, obj, "__enter__", 9);
-    Value *exitp = with_protocol_field(n, obj, "__exit__", 8);
-
-    /* Simpan salinan __exit__ agar tetap valid walau __enter__ mengubah dict. */
-    Value exit_fn = value_copy(*exitp);
-    cp_cleanup_push(cleanup_value_free, &exit_fn);
     Env *scope = eval_scope_new(env);
-    Value entered = eval_call_value(*enter, NULL, 0, n->line);
+    Value entered = eval_call_value(enter_fn, NULL, 0, n->line);
     if (n->manager_aliases[idx]) {
         env_define(scope, n->manager_aliases[idx],
                    n->manager_alias_lens[idx], entered);
@@ -2677,6 +3332,7 @@ static CP_NOINLINE int eval_with_item(Node *n, int idx, Env *env) {
         }
         eval_scope_release(scope);
         cp_cleanup_pop(1);   /* exit_fn */
+        cp_cleanup_pop(1);   /* enter_fn */
         cp_cleanup_pop(1);   /* obj */
         return sig;
     }
@@ -2693,6 +3349,7 @@ static CP_NOINLINE int eval_with_item(Node *n, int idx, Env *env) {
     with_call_exit(exit_fn, pending, n->line);
     eval_scope_release(scope);
     cp_cleanup_pop(1);       /* exit_fn */
+    cp_cleanup_pop(1);       /* enter_fn */
     cp_cleanup_pop(1);       /* obj */
     if (exiting) cp_abort();
     if (strcmp(pending, "KeyboardInterrupt") == 0) cp_sigint_mark_exit();
@@ -2850,6 +3507,8 @@ static int eval_stmt(Node *n, Env *env) {
             }
             return SIG_NONE;
         }
+        case NODE_CLASS:
+            return eval_class_stmt(n, env);
         case NODE_RETURN: {
             value_free(g_ret);
             g_ret = n->value ? eval_expr(n->value, env) : value_nil();
@@ -2893,7 +3552,7 @@ static int eval_stmt(Node *n, Env *env) {
 static void exec_top(Node *stmt, Env *env, int echo) {
     if (echo) {
         switch (stmt->type) {
-            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_MEMBER_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_RETURN:
+            case NODE_LET: case NODE_ASSIGN: case NODE_INDEX_ASSIGN: case NODE_MEMBER_ASSIGN: case NODE_COMPOUND_ASSIGN: case NODE_FUNC: case NODE_CLASS: case NODE_RETURN:
             case NODE_IMPORT: case NODE_IF: case NODE_WHILE: case NODE_FOR: case NODE_TRY:
             case NODE_WITH: case NODE_BREAK: case NODE_CONTINUE:
                 break;

@@ -169,11 +169,11 @@
     },
     "builtins": {
       "name": "support.function.builtin.cplus",
-      "match": "\\b(?:print|input|int|str|type|len|substr|argc|arg|range|spawn|exit)(?=\\s*\\()"
+      "match": "\\b(?:print|input|int|str|type|len|substr|argc|arg|range|spawn|exit|raw_setattr)(?=\\s*\\()"
     },
     "keywords": {
       "name": "keyword.control.cplus",
-      "match": "\\b(?:let|if|else|while|for|in|fn|async|import|export|return|try|catch|finally|break|continue)\\b"
+      "match": "\\b(?:let|if|else|while|for|in|fn|async|class|extends|super|import|export|return|try|catch|finally|break|continue)\\b"
     },
     "constants": {
       "name": "constant.language.cplus",

@@ -99,14 +99,17 @@ target diketahui. Karena itu target boleh closure/anonim, tetapi worker tidak
 persisten, tidak ada `apply_async`, dan overhead fork dibayar per pemanggilan.
 Ini divergensi yang disengaja dari CPython.
 
-### Siklus refcount dan `class`
+### Siklus refcount dan subclassing `Process`/`Pool`
 
-`class`/subclassing `Process`/`Pool` opsional dan ditunda. Bila nanti
-diimplementasikan, instance↔closure yang siklik akan diterima sebagai kebocoran
-yang didokumentasikan, bukan ditutup dengan cycle collector mark-sweep. Sampai
-saat ini tidak ada instance `class`, dan skor paritas dihitung jujur tanpa
-`class`. Facade yang memakai `self` dict tetap memutus siklus lewat `close()`;
-proxy Manager hanya menangkap handle/id numerik sehingga tidak membentuk siklus.
+Bahasa C+ sudah memiliki `class` untuk OOP (single inheritance, method,
+bound/unbound method, hook protokol). Namun subclassing native `Process`/`Pool`
+(`class X(Process)`) tetap opsional dan ditunda. Bila nanti diimplementasikan,
+instance↔closure yang siklik akan diterima sebagai kebocoran yang
+didokumentasikan, bukan ditutup dengan cycle collector mark-sweep. Sampai saat
+ini belum ada subclass `Process`/`Pool`, dan skor paritas dihitung jujur tanpa
+kemampuan subclassing native tersebut. Facade yang memakai `self` dict tetap
+memutus siklus lewat `close()`; proxy Manager hanya menangkap handle/id numerik
+sehingga tidak membentuk siklus.
 
 ### Reaping per pid
 
@@ -158,13 +161,14 @@ Penilaian: tiap item 0–100%; skor = rata-rata persentase / 12.
 | 9 | `current_process`/`active_children` | MainProcess + view child; tanpa objek current di child | 95 |
 | 10 | `cpu_count`/`get_context` | cpu_count + context dict + set_start_method/get_context; tanpa context per-method state terpisah | 90 |
 | 11 | `spawn`/`forkserver` | worker `--mp-worker`, job JSON, guard `__name__`, target top-level; forkserver memakai jalur posix_spawn baru (fd bersih), bukan server persisten | 85 |
-| 12 | kwargs, `with`, `class`, setter atribut | kwargs + with + setter/hook atribut ada; **`class`/subclassing ditunda** sehingga belum ada `class X(Process)` | 60 |
+| 12 | kwargs, `with`, `class`, setter atribut | kwargs + with + setter/hook atribut ada; **subclassing `Process`/`Pool` ditunda** sehingga belum ada `class X(Process)` (class bahasa C+ sudah ada) | 60 |
 
 **Total item:** `(100+100+100+100+100+95+90+90+95+90+85+60) / 12 = 1105 / 12 ≈ 92,1%`
 → **≈ 11,0/12**.
 
-Catatan: skor dihitung tanpa `class`/subclassing `Process`/`Pool` yang saat
-ini ditunda.
+Catatan: skor dihitung tanpa subclassing native `Process`/`Pool` yang saat ini
+ditunda; fitur `class` bahasa C+ untuk objek user tidak mengubah paritas
+subclassing native tersebut.
 
 ## Verifikasi
 
@@ -188,8 +192,10 @@ ini ditunda.
 
 ## Batasan / plafon yang tidak diklaim
 
-- `class`, subclassing `Process`/`Pool`, `__init__`, override belum
-  diimplementasikan.
+- Subclassing native `Process`/`Pool` (`class X(Process)`), termasuk
+  `__init__`/override lifecycle native, belum diimplementasikan. Class bahasa C+
+  sudah tersedia untuk objek user, tetapi class/instance/bound method
+  tidak dapat di-marshal lewat Queue/Pipe/Pool/Manager.
 - Manager hanya untuk nilai JSON-marshallable, bukan objek arbitrer.
 - Marshal multiprocessing (`Queue`/`Pipe`/`Pool`/`Manager`) belum mendukung `bytes`, `tuple`,
   `set`, atau `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`.

@@ -4,11 +4,17 @@
 
 ### Added
 
-- Top-level `export` declarations for C+ modules: `export fn`, `export async fn`, and `export let`. Modules that declare at least one export expose only exported names through `mod.name` and `from "mod" use name`; non-exported names remain private while modules without any `export` keep the legacy all-public behavior. Export metadata is preserved in `.cpc` bytecode (`CPC_FORMAT_VERSION` 2).
+- Top-level `export` declarations for C+ modules: `export fn`, `export async fn`, `export let`, and `export class`. Modules that declare at least one export expose only exported names through `mod.name` and `from "mod" use name`; non-exported names remain private while modules without any `export` keep the legacy all-public behavior. Export metadata is preserved in `.cpc` bytecode (`CPC_FORMAT_VERSION` 3).
+- Classes and object-oriented programming: `class Nama [extends Parent] { ... }` top-level declarations with explicit `self`, single inheritance, `super.member`, bound/unbound methods, synchronous `__init__` constructor, dynamic instance fields, contextual keywords `class`/`extends`/`super`, and prototype hooks `__getattr__`, `__setattr__`, `raw_setattr`, `__len__`, `__getindex__`/`__setindex__`, plus `with` support via `__enter__`/`__exit__`. Methods may be `async` and work through direct calls, bound/unbound access, `super`, `spawn`, and `await`. Instance/class/bound method are first-class runtime values with `type()`/print identity semantics, are unhashable, and are rejected by JSON and multiprocessing marshal with clear errors. Bound methods are accepted as `threading` targets/timers and `argparse` help formatters.
+- `.cpc` bytecode format version 3 adds class construction and `super.member` opcodes; class/instance/bound method values remain non-serializable (they are runtime-only, not embedded in bytecode constants).
 - `process.spawn(argv)` starts persistent external programs without a shell, with binary stdin/stdout/stderr pipelines: `read`, `read_err`, `write(handle, data)`, `wait`, `kill`, `close`, `pid`, and `last_error` with timeout/non-blocking support. Handles are owned per PID, are discarded safely after `fork`, and live children are terminated, reaped, and cleaned up at exit without zombies.
 - `from "modul" use ...` now supports multiple symbols in one statement, including per-symbol aliases (for example `from "modul" use a, b as bb`).
 - Registry metadata can declare optional `requires_cplus` and `dependencies` version constraints; `cplus install` and `cplus update` reject modules when the interpreter version or an installed registry dependency does not satisfy them.
 - External `cptorch` registry package provides functional, handle-based tensor/model operations through a loopback worker started with the generic `process`/`net` primitives; core builds still require no Python/PyTorch dependencies and tests use stdlib mock/fault workers.
+
+### Changed
+
+- `CPC_FORMAT_VERSION` bumped from 2 to 3 and cache header hash from `|cpc2` to `|cpc3`; older `.cpc` files and stale caches are rejected/rebuilt.
 
 ### Fixed
 

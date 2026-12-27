@@ -496,7 +496,7 @@ static Value json_quote(const char *s, int len) {
     return v;
 }
 
-typedef struct { char *data; size_t len, cap; } JsonBuf;
+typedef struct { char *data; size_t len, cap; const char *err; } JsonBuf;
 
 static void jb_add(JsonBuf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
@@ -556,6 +556,15 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
             jb_add(b, &close, 1);
             return 1;
         }
+        case VAL_CLASS:
+            b->err = "class";
+            return 0;
+        case VAL_INSTANCE:
+            b->err = "instance";
+            return 0;
+        case VAL_BOUND_METHOD:
+            b->err = "bound method";
+            return 0;
         default: return 0;
     }
 }
@@ -571,8 +580,13 @@ static Value json_write(int line, Value *args, int argc) {
     }
     JsonBuf b = {0};
     if (!json_encode(&b, args[1], 0)) {
+        const char *err = b.err;
         free(b.data);
-        cp_report("Error line %d: json.write() cannot serialize this value (or nesting is too deep)\n", line);
+        if (err)
+            cp_report("Error line %d: json.write() cannot serialize value of type %s\n",
+                      line, err);
+        else
+            cp_report("Error line %d: json.write() cannot serialize this value (or nesting is too deep)\n", line);
         cp_abort();
     }
     FILE *f = fopen(args[0].sval, "w");
@@ -639,9 +653,14 @@ Value json_call(int line, const char *fn, int fnlen, Value *args, int argc) {
         }
         JsonBuf b = {0};
         if (!json_encode(&b, args[0], 0)) {
+            const char *err = b.err;
             free(b.data);
-            cp_report("Error line %d: json.stringify() cannot serialize this value "
-                      "(or nesting is too deep)\n", line);
+            if (err)
+                cp_report("Error line %d: json.stringify() cannot serialize value of type %s\n",
+                          line, err);
+            else
+                cp_report("Error line %d: json.stringify() cannot serialize this value "
+                          "(or nesting is too deep)\n", line);
             cp_abort();
         }
         Value v = value_string(b.data ? b.data : "", (int)b.len);

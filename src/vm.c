@@ -3,6 +3,7 @@
 #include "error.h"
 #include "coroutine.h"
 #include "eval.h"
+#include "object.h"
 #include "module.h"
 #include <inttypes.h>
 #include <limits.h>
@@ -45,6 +46,9 @@ typedef struct VmFrame {
     int ip;
     int depth_entered;
     int handler_base;
+    /* Konteks method sementara untuk super.member. */
+    ClassObj *method_owner;
+    Value method_self;
 
     Value *stack;
     int sp;
@@ -171,6 +175,16 @@ static void vm_cleanup_buf(void *arg) {
     VmBufCleanup *b = (VmBufCleanup *)arg;
     free(b->buf);
     b->buf = NULL;
+}
+
+static Value vm_make_bound_method(Value fn, Value self, ClassObj *owner,
+                                  int is_unbound, const char *name,
+                                  int name_len) {
+    BoundMethod *bm = cp_bound_method_new(fn, self, owner, is_unbound,
+                                          name, name_len);
+    Value out = value_bound_method(bm);
+    cp_bound_method_release(bm);
+    return out;
 }
 
 /* ---------- upvalue / closure lifecycle ---------- */
@@ -308,6 +322,7 @@ static VmFrame *frame_new(Proto *proto, VmClosure *closure, int owns_depth) {
     }
     f->proto = proto;
     f->closure = closure;
+    f->method_self = value_nil();
     closure_retain(closure);
     f->depth_entered = owns_depth;
     if (proto->is_script) {
@@ -419,6 +434,8 @@ static void frame_free(VmFrame *f) {
     free(f->open);
     if (f->env_owned && f->env) env_release(f->env);
     if (f->closure) closure_release(f->closure);
+    if (f->method_owner) cp_class_release(f->method_owner);
+    value_free(f->method_self);
     if (f->depth_entered) eval_depth_leave();
     free(f);
 }
@@ -696,6 +713,52 @@ static void vm_validate_closure_call(Proto *p, const char *const *names,
     }
 }
 
+static void vm_precheck_bound(Value bm_value, const char *const *names,
+                              const int *lens, int nargs,
+                              int line, int col) {
+    cp_error_pos_set(line, col);
+    if (!bm_value.bound) {
+        cp_report("Error line %d: invalid bound method\n", line);
+        cp_abort();
+    }
+    BoundMethod *bm = bm_value.bound;
+    int prepend = bm->is_unbound ? 0 : 1;
+    int total = nargs + prepend;
+    const char **eff_names = NULL;
+    int *eff_lens = NULL;
+    if (prepend && names && vm_names_has_kw(names, nargs)) {
+        eff_names = calloc((size_t)total, sizeof(const char *));
+        eff_lens = calloc((size_t)total, sizeof(int));
+        if (!eff_names || !eff_lens) {
+            free(eff_names); free(eff_lens);
+            cp_report("Error line %d: out of memory validating method call\n", line);
+            cp_abort();
+        }
+        eff_names[0] = NULL;
+        eff_lens[0] = 0;
+        for (int i = 0; i < nargs; i++) {
+            eff_names[i + 1] = names[i];
+            eff_lens[i + 1] = lens ? lens[i] : (names[i] ? (int)strlen(names[i]) : 0);
+        }
+    } else if (!prepend && names && vm_names_has_kw(names, nargs)) {
+        eff_names = (const char **)names;
+        eff_lens = (int *)lens;
+    }
+    Value target = bm->fn;
+    if (target.type == VAL_VM_FUNC && target.vmfn) {
+        VmClosure *cl = (VmClosure *)target.vmfn;
+        vm_validate_closure_call(cl->proto, eff_names, eff_lens, total, line, col);
+    } else if (target.type == VAL_FUNC && target.fn) {
+        cp_ast_validate_call(target, eff_names, eff_lens, total, line, col);
+    } else {
+        free(eff_names); free(eff_lens);
+        cp_report("Error line %d: method target is not callable (got %s)\n",
+                  line, cp_value_type_name(target));
+        cp_abort();
+    }
+    if (prepend && eff_names) { free(eff_names); free(eff_lens); }
+}
+
 static void vm_precheck_callable(Value fn, const char *const *names,
                                  const int *lens, int nargs,
                                  int line, int col,
@@ -705,6 +768,15 @@ static void vm_precheck_callable(Value fn, const char *const *names,
     if (fn.type == VAL_VM_FUNC && fn.vmfn) {
         VmClosure *cl = (VmClosure *)fn.vmfn;
         vm_validate_closure_call(cl->proto, names, lens, nargs, line, col);
+        return;
+    }
+    if (fn.type == VAL_BOUND_METHOD) {
+        vm_precheck_bound(fn, names, lens, nargs, line, col);
+        return;
+    }
+    if (fn.type == VAL_CLASS) {
+        /* Validasi argumen konstruktor dilakukan saat class dipanggil
+         * (setelah argumen dievaluasi), sama seperti AST. */
         return;
     }
     if (fn.type == VAL_BUILTIN) {
@@ -732,9 +804,18 @@ static void vm_precheck_callable(Value fn, const char *const *names,
     cp_abort();
 }
 
-static void vm_start_closure(Vm *vm, VmClosure *cl, Value *args,
-                             const char *const *names, const int *lens,
-                             int nargs, int line, int col) {
+static void vm_frame_set_method_owner(VmFrame *callee, ClassObj *owner) {
+    if (!owner) return;
+    callee->method_owner = owner;
+    cp_class_retain(owner);
+    if (callee->proto && callee->proto->param_count > 0 && callee->slots)
+        callee->method_self = value_copy(callee->slots[0]);
+}
+
+static void vm_start_closure_owner(Vm *vm, VmClosure *cl, Value *args,
+                                   const char *const *names, const int *lens,
+                                   int nargs, int line, int col,
+                                   ClassObj *method_owner) {
     Proto *p = cl->proto;
     cp_error_pos_set(line, col);
     int has_kw = 0;
@@ -758,6 +839,7 @@ static void vm_start_closure(Vm *vm, VmClosure *cl, Value *args,
             callee->provided[i] = 1;
             callee->initialized[i] = 1;
         }
+        vm_frame_set_method_owner(callee, method_owner);
         return;
     }
 
@@ -805,6 +887,7 @@ static void vm_start_closure(Vm *vm, VmClosure *cl, Value *args,
             cp_abort();
         }
     }
+    vm_frame_set_method_owner(callee, method_owner);
 }
 
 static int vm_fn_is_async(Value fn) {
@@ -812,6 +895,8 @@ static int vm_fn_is_async(Value fn) {
         return ((VmClosure *)fn.vmfn)->proto->is_async;
     if (fn.type == VAL_FUNC && fn.fn)
         return fn.fn->is_async ? 1 : 0;
+    if (fn.type == VAL_BOUND_METHOD && fn.bound)
+        return vm_fn_is_async(fn.bound->fn);
     return 0;
 }
 
@@ -822,7 +907,8 @@ static Value vm_spawn_task(Value fn, Value *args, const char *const *names,
         cp_report("Error line %d: spawn() cannot spawn a builtin function\n", line);
         cp_abort();
     }
-    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC) {
+    if (fn.type != VAL_FUNC && fn.type != VAL_VM_FUNC &&
+        fn.type != VAL_BOUND_METHOD) {
         cp_error_pos_set(line, 0);
         cp_report("Error line %d: spawn() requires a function, got %s\n",
                   line, cp_value_type_name(fn));
@@ -906,6 +992,15 @@ static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
         return;
     }
 
+    if (fn.type == VAL_CLASS) {
+        *result = cp_construct_class(fn, args, names, lens, nargs,
+                                     line, col);
+        vm->last_line = line;
+        vm->last_col = col;
+        *spawned = 0;
+        return;
+    }
+
     if (vm_fn_is_async(fn)) {
         *result = vm_spawn_task(fn, args, names, lens, nargs, line);
         vm->last_line = line;
@@ -914,9 +1009,17 @@ static void vm_dispatch(Vm *vm, VmFrame *caller, Value fn, Value *args,
         return;
     }
 
+    if (fn.type == VAL_BOUND_METHOD) {
+        *result = cp_invoke_bound_method(fn, args, names, lens, nargs,
+                                         line, col);
+        cp_error_pos_get(&vm->last_line, &vm->last_col);
+        *spawned = 0;
+        return;
+    }
+
     if (fn.type == VAL_VM_FUNC && fn.vmfn) {
-        vm_start_closure(vm, (VmClosure *)fn.vmfn, args, names, lens,
-                         nargs, line, col);
+        vm_start_closure_owner(vm, (VmClosure *)fn.vmfn, args, names, lens,
+                               nargs, line, col, NULL);
         *spawned = 1;
         return;
     }
@@ -1794,6 +1897,100 @@ static void vm_op_make_closure(Vm *vm, VmFrame *f, Instr in) {
     stack_push(f, clv);
 }
 
+static void vm_op_make_class(Vm *vm, VmFrame *f, Instr in) {
+    (void)vm;
+    Proto *proto = f->proto;
+    int count = in.a;
+    if (count < 0 || count > 100000)
+        vm_error(in.line, in.col, "jumlah method class bytecode tidak valid");
+    int total = 1 + 2 * count;
+    if (f->sp < total)
+        vm_error(in.line, in.col, "bytecode VM stack underflow");
+    Value *items = calloc((size_t)total, sizeof(Value));
+    if (!items) {
+        cp_report("Error: out of memory in bytecode VM class\n");
+        cp_abort();
+    }
+    for (int k = 0; k < total; k++) items[k] = stack_pop(f);
+    VmCallCleanup cleanup;
+    memset(&cleanup, 0, sizeof cleanup);
+    cleanup.args = items;
+    cleanup.argc = total;
+    cp_cleanup_push(vm_cleanup_call, &cleanup);
+
+    const Value *namev = proto_const(proto, in.b, in.line, in.col);
+    if (namev->type != VAL_STRING) {
+        cp_report("Error line %d: nama class bytecode tidak valid\n", in.line);
+        cp_abort();
+    }
+    Value parent_val = items[total - 1];
+    ClassObj *parent = NULL;
+    if (parent_val.type == VAL_CLASS && parent_val.klass) {
+        parent = parent_val.klass;
+    } else if (parent_val.type != VAL_NIL) {
+        cp_error_pos_set(in.line, in.col);
+        cp_report("Error line %d: class '%.*s' can only extend another class, got %s\n",
+                  in.line, namev->slen, namev->sval ? namev->sval : "",
+                  cp_value_type_name(parent_val));
+        cp_abort();
+    }
+    for (int i = 0; i < count; i++) {
+        int pn = 1 + 2 * i;
+        int pf = 2 + 2 * i;
+        Value *mv = &items[total - 1 - pn];
+        Value *fv = &items[total - 1 - pf];
+        if (mv->type != VAL_STRING && mv->type != VAL_BYTES) {
+            cp_report("Error line %d: nama method class bytecode tidak valid\n",
+                      in.line);
+            cp_abort();
+        }
+        if (fv->type != VAL_FUNC && fv->type != VAL_VM_FUNC) {
+            cp_report("Error line %d: method class bytecode bukan fungsi\n",
+                      in.line);
+            cp_abort();
+        }
+    }
+    ClassObj *klass = cp_class_new(namev->sval ? namev->sval : "",
+                                   namev->slen, parent);
+    for (int i = 0; i < count; i++) {
+        Value *mv = &items[total - 1 - (1 + 2 * i)];
+        Value *fv = &items[total - 1 - (2 + 2 * i)];
+        cp_class_add_method(klass, mv->sval ? mv->sval : "", mv->slen, *fv);
+        *fv = value_nil();
+    }
+    Value cls_value = value_class(klass);
+    cp_class_release(klass);
+    cp_cleanup_pop(1);
+    stack_push(f, cls_value);
+}
+
+static void vm_op_super_member(VmFrame *f, Instr in) {
+    Proto *proto = f->proto;
+    const Value *name = proto_const(proto, in.a, in.line, in.col);
+    if (!f->method_owner) {
+        cp_error_pos_set(in.line, in.col);
+        cp_report("Error line %d: super can only be used inside a class method\n",
+                  in.line);
+        cp_abort();
+    }
+    ClassObj *owner = f->method_owner;
+    ClassObj *found_owner = NULL;
+    MethodEntry *m = cp_class_find_method(owner->parent,
+                                          name->sval ? name->sval : "",
+                                          name->slen, &found_owner);
+    if (!m) {
+        cp_error_pos_set(in.line, in.col);
+        cp_report("Error line %d: super in class \"%s\" has no member '%.*s'\n",
+                  in.line, owner->name ? owner->name : "?",
+                  name->slen, name->sval ? name->sval : "");
+        cp_abort();
+    }
+    Value out = vm_make_bound_method(m->fn, f->method_self, found_owner, 0,
+                                     name->sval ? name->sval : "",
+                                     name->slen);
+    stack_push(f, out);
+}
+
 static void vm_op_array_or_tuple(VmFrame *f, Instr in) {
     int count = in.a;
     if (count < 0 || count > f->sp)
@@ -1924,6 +2121,13 @@ static void vm_op_compound_get(VmFrame *f, Instr in) {
     Value obj = f->stack[f->sp - 2];
     Value key = f->stack[f->sp - 1];
     cp_error_pos_set(in.line, in.col);
+    if (in.d == 1 && (obj.type == VAL_INSTANCE || obj.type == VAL_CLASS) &&
+        (key.type == VAL_STRING || key.type == VAL_BYTES)) {
+        Value out = cp_member_get(obj, key.sval ? key.sval : "", key.slen,
+                                  in.line, in.col);
+        stack_push(f, out);
+        return;
+    }
     Value out = cp_compound_get(obj, key, in.line, in.col);
     stack_push(f, out);
 }
@@ -1938,7 +2142,13 @@ static void vm_op_compound_set(VmFrame *f, Instr in) {
     cp_cleanup_push(vm_cleanup_value_free, &key);
     cp_cleanup_push(vm_cleanup_value_free, &rhs);
     cp_error_pos_set(in.line, in.col);
-    cp_compound_set(obj, key, rhs, in.line, in.col);
+    if (in.d == 1 && (obj.type == VAL_INSTANCE || obj.type == VAL_CLASS) &&
+        (key.type == VAL_STRING || key.type == VAL_BYTES)) {
+        cp_member_set(obj, key.sval ? key.sval : "", key.slen, rhs,
+                      in.line, in.col);
+    } else {
+        cp_compound_set(obj, key, rhs, in.line, in.col);
+    }
     cp_cleanup_pop(1);
     cp_cleanup_pop(1);
     cp_cleanup_pop(1);
@@ -2212,6 +2422,46 @@ static void vm_op_with_prepare(Vm *vm, VmFrame *f, Instr in) {
     Value obj = stack_pop(f);
     cp_cleanup_push(vm_cleanup_value_free, &obj);
     cp_error_pos_set(in.line, in.col);
+    if (obj.type == VAL_INSTANCE) {
+        ClassObj *towner = NULL;
+        MethodEntry *em = obj.inst && obj.inst->klass
+            ? cp_class_find_method(obj.inst->klass, "__enter__", 9, &towner)
+            : NULL;
+        if (!em) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __enter__ method\n",
+                      in.line, cls);
+            cp_abort();
+        }
+        ClassObj *xowner = NULL;
+        MethodEntry *xm = cp_class_find_method(obj.inst->klass, "__exit__", 8,
+                                               &xowner);
+        if (!xm) {
+            const char *cls = (obj.inst && obj.inst->klass && obj.inst->klass->name)
+                ? obj.inst->klass->name : "?";
+            cp_report("Error line %d: instance of \"%s\" has no __exit__ method\n",
+                      in.line, cls);
+            cp_abort();
+        }
+        Value enter_v = vm_make_bound_method(em->fn, obj, towner, 0,
+                                             "__enter__", 9);
+        cp_cleanup_push(vm_cleanup_value_free, &enter_v);
+        Value exit_v = vm_make_bound_method(xm->fn, obj, xowner, 0,
+                                            "__exit__", 8);
+        cp_cleanup_push(vm_cleanup_value_free, &exit_v);
+        value_free(f->slots[in.a]);
+        f->slots[in.a] = exit_v;
+        exit_v = value_nil();
+        f->initialized[in.a] = 1;
+        Value entered = enter_v;
+        enter_v = value_nil();
+        cp_cleanup_pop(1);   /* exit_v nil */
+        cp_cleanup_pop(1);   /* enter_v nil */
+        cp_cleanup_pop(1);   /* obj */
+        stack_push(f, entered);
+        return;
+    }
     if (obj.type != VAL_DICT) {
         cp_report("Error line %d: with protocol requires a dictionary with "
                   "'__enter__' and '__exit__', got %s\n",
@@ -2660,6 +2910,12 @@ static void vm_exec_run(Vm *vm, Value *result_out) {
             case OP_AWAIT:
                 vm_op_await(vm, f, in);
                 break;
+            case OP_MAKE_CLASS:
+                vm_op_make_class(vm, f, in);
+                break;
+            case OP_SUPER_MEMBER:
+                vm_op_super_member(f, in);
+                break;
             case OP_TRY_BEGIN:
                 vm_op_try_begin(vm, f, in);
                 break;
@@ -2805,10 +3061,74 @@ Value vm_call_function(Value fn_value, Value *args, const char *const *names,
     Vm vm;
     vm_init(&vm, cl->program, cl->globals);
     cp_cleanup_push(vm_cleanup, &vm);
-    vm_start_closure(&vm, cl, args, names, lens, nargs, line, col);
+    vm_start_closure_owner(&vm, cl, args, names, lens, nargs, line, col, NULL);
     Value result = value_nil();
     vm_exec(&vm, &result);
     cp_cleanup_pop(1);
+    return result;
+}
+
+Value vm_call_bound_method(Value bm_value, Value *args,
+                           const char *const *names, const int *lens,
+                           int nargs, int line, int col) {
+    cp_error_pos_set(line, col);
+    if (bm_value.type != VAL_BOUND_METHOD || !bm_value.bound) {
+        cp_report("Error line %d: not a method (got %s)\n",
+                  line, cp_value_type_name(bm_value));
+        cp_abort();
+    }
+    BoundMethod *bm = bm_value.bound;
+    if (bm->fn.type != VAL_VM_FUNC || !bm->fn.vmfn) {
+        cp_report("Error line %d: method target is not a bytecode function (got %s)\n",
+                  line, cp_value_type_name(bm->fn));
+        cp_abort();
+    }
+    int prepend = bm->is_unbound ? 0 : 1;
+    int total = nargs + prepend;
+    Value *eff = calloc((size_t)(total ? total : 1), sizeof(Value));
+    if (!eff) {
+        cp_report("Error line %d: out of memory preparing method call\n", line);
+        cp_abort();
+    }
+    const char **eff_names = NULL;
+    int *eff_lens = NULL;
+    int has_kw = names && vm_names_has_kw(names, nargs);
+    if (prepend) eff[0] = value_copy(bm->self);
+    for (int i = 0; i < nargs; i++)
+        eff[i + prepend] = value_copy(args[i]);
+    if (has_kw) {
+        eff_names = calloc((size_t)(total ? total : 1), sizeof(const char *));
+        eff_lens = calloc((size_t)(total ? total : 1), sizeof(int));
+        if (!eff_names || !eff_lens) {
+            for (int i = 0; i < total; i++) value_free(eff[i]);
+            free(eff); free(eff_names); free(eff_lens);
+            cp_report("Error line %d: out of memory preparing method call\n", line);
+            cp_abort();
+        }
+        for (int i = 0; i < nargs; i++) {
+            eff_names[i + prepend] = names[i];
+            eff_lens[i + prepend] = lens ? lens[i]
+                : (names[i] ? (int)strlen(names[i]) : 0);
+        }
+    }
+    VmCallCleanup tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.args = eff;
+    tmp.argc = total;
+    tmp.names = eff_names;
+    tmp.lens = eff_lens;
+    cp_cleanup_push(vm_cleanup_call, &tmp);
+
+    VmClosure *cl = (VmClosure *)bm->fn.vmfn;
+    Vm vm;
+    vm_init(&vm, cl->program, cl->globals);
+    cp_cleanup_push(vm_cleanup, &vm);
+    vm_start_closure_owner(&vm, cl, eff, eff_names, eff_lens, total,
+                           line, col, bm->owner);
+    Value result = value_nil();
+    vm_exec(&vm, &result);
+    cp_cleanup_pop(1);   /* vm */
+    cp_cleanup_pop(1);   /* eff + names */
     return result;
 }
 

@@ -21,7 +21,10 @@ typedef enum {
     VAL_SET,
     VAL_RANGE,
     VAL_BUILTIN,
-    VAL_VM_FUNC
+    VAL_VM_FUNC,
+    VAL_CLASS,
+    VAL_INSTANCE,
+    VAL_BOUND_METHOD
 } ValueType;
 
 /* Id fungsi bawaan global yang bisa dipakai sebagai nilai (mis. `let f = len`).
@@ -56,12 +59,16 @@ enum {
     CP_BI_SET_REMOVE,
     CP_BI_SET_DISCARD,
     CP_BI_SET_CONTAINS,
+    CP_BI_RAW_SETATTR,
     CP_BI_COUNT
 };
 
 struct Node;
 struct Env;
 struct Collection;
+struct ClassObj;
+struct Instance;
+struct BoundMethod;
 
 typedef struct {
     ValueType type;
@@ -76,6 +83,9 @@ typedef struct {
     int64_t rstart;      /* VAL_RANGE: start (inklusif) */
     int64_t rstop;       /* VAL_RANGE: stop (eksklusif) */
     int64_t rstep;       /* VAL_RANGE: step (tidak pernah 0) */
+    struct ClassObj *klass;       /* VAL_CLASS */
+    struct Instance *inst;        /* VAL_INSTANCE */
+    struct BoundMethod *bound;    /* VAL_BOUND_METHOD */
 } Value;
 
 Value value_number(int64_t v);

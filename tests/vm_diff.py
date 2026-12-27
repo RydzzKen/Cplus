@@ -1188,6 +1188,288 @@ print(await t)
 ]
 
 
+
+# ---------------------------------------------------------------------------
+# Class / OOP (AST vs VM).
+# ---------------------------------------------------------------------------
+
+OOP_CASES = [
+    ("oop_basic_dispatch", r'''
+class Hewan {
+  fn __init__(self, nama, suara = "...") {
+    self.nama = nama
+    self.suara = suara
+  }
+  fn bicara(self) { return self.nama + ":" + self.suara }
+  fn jumlah(self, a, b = 2) { return a + b }
+  async fn tunggu(self, n) { return self.nama + n }
+}
+let h = Hewan("Ani", suara = "meong")
+let f = h.bicara
+let u = Hewan.bicara
+print(h.bicara(), f(), u(h))
+print(h.jumlah(3), h.jumlah(1, b = 10), h.jumlah(b = 4, a = 1))
+print(type(h), type(Hewan), type(f))
+print(h, Hewan, h.bicara, Hewan.bicara)
+print(h == h, h == Hewan("Lain"), Hewan == Hewan)
+print(h.nama, h.suara)
+h.nama = "Budi"
+h.n = 1
+h.n += 4
+print(h.nama, h.n)
+print(await h.tunggu(1), await f(2))
+let ft = h.tunggu
+print(await ft(2), await spawn(ft, 3), await Hewan.tunggu(h, 4))
+let f2 = h.jumlah
+h.jumlah = fn(x) { return x * 100 }
+print(h.jumlah(2), f2(5))
+'''),
+    ("oop_inheritance_super", r'''
+class Nenek {
+  fn __init__(self, nama) { self.nama = nama }
+  fn suara(self) { return self.nama + ":nenek" }
+  fn info(self) { return "N" }
+}
+class Ibu extends Nenek {
+  fn __init__(self, nama, gelar) {
+    super.__init__(nama)
+    self.gelar = gelar
+  }
+  fn suara(self) { return self.nama + ":ibu" }
+  fn info(self) { return "I>" + super.info() }
+}
+class Anak extends Ibu {
+  fn suara(self) { return self.nama + ":anak" }
+  fn info(self) { return "A>" + super.info() + ":" + "${super.suara()}" }
+}
+let a = Anak("Sari", "S.Kom")
+print(a.nama, a.gelar)
+print(a.suara(), a.info())
+print(Nenek.suara(a), Ibu.suara(a), Anak.suara(a))
+let fs = a.suara
+print(fs(), Ibu.suara(a))
+class Kosong {}
+class TurunanKosong extends Kosong {}
+print(Kosong(), type(Kosong()), type(TurunanKosong()))
+print(TurunanKosong() == TurunanKosong())
+class Turunan extends Nenek {}
+let turun = Turunan("Cici")
+print(turun.nama, turun.suara(), Turunan.suara(turun))
+class P { fn __init__(self, a, b = 2) { self.a = a; self.b = b } }
+class Q extends P { fn __init__(self, a) { super.__init__(a, b = 9) } }
+let q = Q(1)
+print(q.a, q.b)
+class DynA { fn m(self) { return "A" } }
+class DynB extends DynA {
+  fn m(self) { return "B" }
+  fn call(self) { return super.m() }
+}
+class DynC extends DynB { fn m(self) { return "C" } }
+print(DynC().call())
+class OverrideField {
+  fn m(self) { return 1 }
+}
+class ChildField extends OverrideField {
+  fn __init__(self) { self.m = 2 }
+}
+print(ChildField().m)
+'''),
+    ("oop_hooks_protocols", r'''
+class Hooks {
+  fn __init__(self) {
+    raw_setattr(self, "log", [])
+    raw_setattr(self, "v", 1)
+  }
+  fn __getattr__(self, nama) { return "missing:" + nama }
+  fn __setattr__(self, nama, nilai) {
+    push(self.log, nama)
+    raw_setattr(self, nama, nilai)
+  }
+  fn __len__(self) { return self.v + 2 }
+  fn __getindex__(self, k) {
+    if k == "a" { return "huruf" }
+    return k + self.v
+  }
+  fn __setindex__(self, k, v) {
+    push(self.log, "set:" + str(k) + "=" + str(v))
+    raw_setattr(self, "last", [k, v])
+  }
+}
+class Sub extends Hooks {
+  fn __len__(self) { return super.__len__() * 10 }
+}
+let h = Sub()
+h.v = 3
+print(h.v, h.log, h.tidak_ada)
+print(len(h))
+print(h[0], h["a"])
+h[1] = 7
+print(h.last)
+h[1] += 2
+print(h.last, h.log)
+class Mgr {
+  fn __init__(self) { self.events = [] }
+  fn __enter__(self) { push(self.events, "enter"); return "nilai" }
+  fn __exit__(self, err) {
+    if err == nil { push(self.events, "exit-nil") } else { push(self.events, "exit-err") }
+  }
+}
+let m = Mgr()
+fn kerja() {
+  with m as x {
+    print("dalam", x)
+    return 9
+  }
+}
+print(kerja(), m.events)
+let m2 = Mgr()
+try {
+  with m2 as x { error("boom") }
+} catch e {
+  print("caught", len(e) > 0)
+}
+print(m2.events)
+let d = {"__enter__": fn() { return 5 }, "__exit__": fn(e) { print("dict-exit", e) }}
+with d as x { print("dict", x) }
+class BreakMgr {
+  fn __enter__(self) { return 1 }
+  fn __exit__(self, e) { print("exiting", e) }
+}
+let i = 0
+while i < 1 {
+  with BreakMgr() as x { break }
+  i += 1
+}
+print("done")
+'''),
+    ("oop_contextual_keywords", r'''
+let class = 2
+class = class + 1
+let extends = 3
+let super = 4
+let panggil = fn(class) { return class * 2 }
+print(class, extends, super, panggil(5), {"class": 6}.class)
+let c = 1
+c = c + 2
+print(c)
+'''),
+    ("oop_cleanup_and_super_context", r'''
+class Akar {
+  fn m(self) { return "akar" }
+  async fn am(self) { return "async-akar" }
+}
+class Anak extends Akar {
+  fn m(self) { return super.m() }
+  fn gagal(self) { return super.tidak_ada() }
+  async fn am(self) { return (await super.am()) + ":anak" }
+}
+class GagalInit {
+  fn __init__(self) { error("init gagal") }
+}
+class HookErr {
+  fn __getattr__(self, n) { error("getattr " + n) }
+  fn __setattr__(self, n, v) { error("setattr " + n) }
+  fn __len__(self) { error("len") }
+}
+let a = Anak()
+let n = 0
+let i = 0
+while i < 5 {
+  try { a.gagal() } catch e { n += 1 }
+  try { a.tidak_ada } catch e { n += 1 }
+  try { GagalInit() } catch e { n += 1 }
+  try { HookErr().x } catch e { n += 1 }
+  try { let h = HookErr(); h.x = 1 } catch e { n += 1 }
+  try { len(HookErr()) } catch e { n += 1 }
+  try { len(a) } catch e { n += 1 }
+  i += 1
+}
+print(n, a.m(), await a.am())
+'''),
+    ("oop_async_paths", r'''
+class Base {
+  fn __init__(self, n) { self.n = n }
+  async fn add(self, a, b = 1) { return self.n + a + b }
+  async fn call_super(self, x) { return (await super.add(x)) * 2 }
+}
+class Child extends Base {
+  async fn add(self, a, b = 1) { return (await super.add(a, b)) + 100 }
+  async fn call_super(self, x) { return (await super.add(x)) * 3 }
+}
+let c = Child(10)
+print(await c.add(2), await c.add(2, b = 4), await c.add(a = 1, b = 2))
+print(await c.call_super(1), await Child.call_super(c, 2))
+let f = c.add
+print(await f(3), await f(3, b = 5), await spawn(f, 4))
+let g = c.call_super
+print(await g(2))
+print(await spawn(c.call_super, 3))
+'''),
+    ("oop_bool_truth_and_strings", r'''
+class Kosong {}
+let c = Kosong()
+print(c if true else 0)
+print("nilai=${c}")
+print("class=${Kosong}")
+let f = Kosong
+print("f=${f}")
+'''),
+]
+
+OOP_ERROR_CASES = [
+    ("oop_err_missing_instance", 'class A {}\nprint(A().x)\n'),
+    ("oop_err_missing_class", 'class A {}\nprint(A.x)\n'),
+    ("oop_err_missing_super", 'class A {}\nclass B extends A {\n  fn m(self) { return super.tidak_ada() }\n}\nB().m()\n'),
+    ("oop_err_parent_nonclass", 'let x = 1\nclass A extends x {}\n'),
+    ("oop_err_class_immutable", 'class A {}\nA.x = 1\n'),
+    ("oop_err_class_compound", 'class A {}\nA.x += 1\n'),
+    ("oop_err_init_return", 'class A {\n  fn __init__(self) { return 5 }\n}\nA()\n'),
+    ("oop_err_no_init_args", 'class A {}\nA(1)\n'),
+    ("oop_err_init_arity", 'class A {\n  fn __init__(self, x) {}\n}\nA()\n'),
+    ("oop_err_init_kw", 'class A {\n  fn __init__(self, x) {}\n}\nA(y = 1)\n'),
+    ("oop_err_bound_arity", 'class A {\n  fn m(self, x) { return x }\n}\nA().m()\n'),
+    ("oop_err_unbound_arity", 'class A {\n  fn m(self, x) { return x }\n}\nA.m()\n'),
+    ("oop_err_super_arity", 'class A {\n  fn m(self, x) { return x }\n}\nclass B extends A {\n  fn m(self) { return super.m() }\n}\nB().m()\n'),
+    ("oop_err_unhashable_instance", 'class A {}\nlet s = set([A()])\n'),
+    ("oop_err_unhashable_class", 'class A {}\nlet s = set([A])\n'),
+    ("oop_err_unhashable_bound", 'class A { fn m(self) {} }\nlet s = set([A().m])\n'),
+    ("oop_err_len_missing", 'class A {}\nlen(A())\n'),
+    ("oop_err_len_bad", 'class A {\n  fn __len__(self) { return "x" }\n}\nlen(A())\n'),
+    ("oop_err_len_arity", 'class A {\n  fn __len__(self, x) { return 1 }\n}\nlen(A())\n'),
+    ("oop_err_index_missing", 'class A {}\nA()[0]\n'),
+    ("oop_err_index_arity", 'class A {\n  fn __getindex__(self) { return 1 }\n}\nA()[0]\n'),
+    ("oop_err_setindex_missing", 'class A {}\nlet a = A()\na[0] = 1\n'),
+    ("oop_err_with_enter_missing", 'class A {\n  fn __exit__(self, e) {}\n}\nwith A() as x {}\n'),
+    ("oop_err_with_exit_missing", 'class A {\n  fn __enter__(self) { return 1 }\n}\nwith A() as x {}\n'),
+    ("oop_err_with_enter_arity", 'class A {\n  fn __enter__(self, x) { return 1 }\n  fn __exit__(self, e) {}\n}\nwith A() as x {}\n'),
+    ("oop_err_with_exit_error", 'class A {\n  fn __enter__(self) { return 1 }\n  fn __exit__(self, e) { error("exit gagal") }\n}\nwith A() as x { error("body") }\n'),
+    ("oop_err_raw_setattr_noninst", 'raw_setattr(1, "x", 2)\n'),
+    ("oop_err_getattr_error", 'class A {\n  fn __getattr__(self, n) { error("getattr " + n) }\n}\nA().q\n'),
+    ("oop_err_setattr_error", 'class A {\n  fn __setattr__(self, n, v) { error("setattr " + n) }\n}\nlet a = A()\na.q = 1\n'),
+    ("oop_err_getattr_arity", 'class A {\n  fn __getattr__(self) { return 1 }\n}\nA().q\n'),
+    ("oop_err_setattr_arity", 'class A {\n  fn __setattr__(self, n) {}\n}\nlet a = A()\na.q = 1\n'),
+    ("oop_err_json_instance", 'import "json"\nclass A {}\njson.stringify(A())\n'),
+    ("oop_err_json_class", 'import "json"\nclass A {}\njson.stringify(A)\n'),
+    ("oop_err_json_bound", 'import "json"\nclass A { fn m(self) {} }\njson.stringify(A().m)\n'),
+    ("oop_err_json_nested", 'import "json"\nclass A {}\njson.stringify([1, {"x": A()}])\n'),
+    ("oop_err_json_write_instance", 'import "json"\nclass A {}\njson.write("/tmp/cplus-vmdiff-oop.json", A())\n'),
+    ("oop_err_print_class", 'class A {}\nprint(A)\nprint(A.x)\n'),
+    ("oop_err_parse_nested_class", 'fn f() {\n  class A {}\n}\n'),
+    ("oop_err_parse_method_self", 'class A {\n  fn m(x) { return x }\n}\n'),
+    ("oop_err_parse_duplicate_method", 'class A {\n  fn m(self) {}\n  fn m(self) {}\n}\n'),
+    ("oop_err_parse_async_init", 'class A {\n  async fn __init__(self) {}\n}\n'),
+    ("oop_err_parse_body_invalid", 'class A {\n  let x = 1\n}\n'),
+    ("oop_err_parse_super_outside", 'let super = {"x": 1}\nprint(super.x)\n'),
+    ("oop_err_parse_super_nested", 'class P { fn x(self) { return 1 } }\nclass A extends P {\n  fn m(self) { let f = fn() { return super.x() }; return 1 }\n}\n'),
+    ("oop_err_parse_super_nested_default", 'class P { fn x(self) { return 1 } }\nclass A extends P {\n  fn m(self) { let f = fn(v = super.x()) { return v }; return 1 }\n}\n'),
+    ("oop_err_parse_super_nested_interp", 'class A {\n  fn m(self) { let f = fn() { return "${super.x()}" } }\n}\n'),
+    ("oop_err_parse_extends_invalid", 'class A extends 1 {}\n'),
+    ("oop_err_csv_instance", 'import "csv"\nclass A {}\ncsv.stringify([[A()]])\n'),
+    ("oop_err_csv_class", 'import "csv"\nclass A {}\ncsv.stringify([[A]])\n'),
+    ("oop_err_csv_bound", 'import "csv"\nclass A { fn m(self) {} }\ncsv.stringify([[A().m]])\n'),
+]
+
+
 # ---------------------------------------------------------------------------
 # Utilitas
 # ---------------------------------------------------------------------------
@@ -1563,6 +1845,18 @@ def main():
         if check_pair(name, code) != 0:
             failures += 1
     print(f"  {len(ASYNC_CASES)} kasus async selesai")
+
+    print("== class / OOP")
+    for name, code in OOP_CASES:
+        if check_pair(name, code) != 0:
+            failures += 1
+    print(f"  {len(OOP_CASES)} kasus OOP selesai")
+
+    print("== diagnostik error OOP")
+    for name, code in OOP_ERROR_CASES:
+        if check_pair(name, code) != 0:
+            failures += 1
+    print(f"  {len(OOP_ERROR_CASES)} kasus error OOP selesai")
 
     print("== pairwise operator biner x nilai inti")
     pair_values = [

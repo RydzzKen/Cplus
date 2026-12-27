@@ -107,6 +107,15 @@ static Node *parse_expr(Parser *p);
 static Node *parse_statement(Parser *p);
 static Node *parse_block(Parser *p);
 static Node *parse_postfix(Parser *p);
+static Node *parse_class(Parser *p, Token *tok);
+static int is_contextual(Token *t, const char *word);
+static Node *parse_expression_source_mode(const char *source, int line, int in_method);
+
+static int is_contextual(Token *t, const char *word) {
+    int len = (int)strlen(word);
+    return t->type == TOK_IDENT && t->length == len &&
+           memcmp(t->start, word, (size_t)len) == 0;
+}
 
 /* ---------- string + interpolasi: "i = ${i}" ---------- */
 /* nilai satu digit hex, atau -1 kalau bukan digit hex */
@@ -258,7 +267,7 @@ static Node *make_str_part(const char *start, int len, Token *t) {
     return n;
 }
 
-static Node *parse_string_literal(Token *t) {
+static Node *parse_string_literal(Token *t, int in_method) {
     const char *s = t->start + 1;      /* lewati kutip buka */
     int len = t->length - 2;           /* lewati kutip buka & tutup */
     if (len < 0) len = 0;              /* string tak tertutup */
@@ -302,7 +311,7 @@ static Node *parse_string_literal(Token *t) {
             char *src = malloc(elen + 1);   /* sengaja tidak di-free: AST menunjuk ke sini */
             memcpy(src, s + i + 2, elen);
             src[elen] = '\0';
-            Node *e = parse_expression_source(src, t->line);
+            Node *e = parse_expression_source_mode(src, t->line, in_method);
             e->line = t->line;
             /* Kolom di dalam potongan teks relatif terhadap awal potongan;
              * geser ke posisi aslinya di baris sumber (kalau stringnya
@@ -416,7 +425,7 @@ static Node *parse_bytes_literal(Token *t) {
 }
 
 /* ---------- fungsi ---------- */
-static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
+static Node *parse_function_mode(Parser *p, Token *tok, int named, int is_async, int is_method) {
     Node *n = new_node(NODE_FUNC, tok);
     n->is_async = is_async;
     if (named) {
@@ -425,6 +434,8 @@ static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
         n->name_len = nm->length;
     }
     expect(p, TOK_LPAREN, "'(' for function parameters");
+    int saved_in_method = p->in_method;
+    if (!is_method) p->in_method = 0;
     int cap = 4;
     n->args = malloc(sizeof(Node*) * cap);
     n->arg_count = 0;
@@ -454,12 +465,137 @@ static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
         } while (match(p, TOK_COMMA));
     }
     expect(p, TOK_RPAREN, "')' to close parameters");
+    if (is_method) {
+        if (n->arg_count < 1 || n->args[0]->name_len != 4 ||
+            memcmp(n->args[0]->name, "self", 4) != 0) {
+            cp_report("Parse error line %d: method '%.*s' must have 'self' as its first parameter\n",
+                      tok->line, n->name_len, n->name ? n->name : "?");
+            cp_abort();
+        }
+        if (is_async && n->name && n->name_len == 8 &&
+            memcmp(n->name, "__init__", 8) == 0) {
+            cp_report("Parse error line %d: method '__init__' cannot be async\n",
+                      tok->line);
+            cp_abort();
+        }
+    }
     skip_newlines(p);
     if (!check(p, TOK_LBRACE)) {
         cp_report("Parse error line %d: function requires a '{ ... }' block\n", tok->line);
         cp_abort();
     }
+    p->in_method = is_method ? 1 : 0;
     n->then_branch = parse_block(p);
+    p->in_method = saved_in_method;
+    return n;
+}
+
+static Node *parse_function(Parser *p, Token *tok, int named, int is_async) {
+    return parse_function_mode(p, tok, named, is_async, 0);
+}
+
+static Node *parse_class(Parser *p, Token *tok) {
+    if (p->block_depth > 0) {
+        cp_report("Parse error line %d: class declarations are only allowed at the top level of a module\n",
+                  tok->line);
+        cp_abort();
+    }
+    Token *nm = peek(p);
+    if (nm->type != TOK_IDENT) {
+        cp_report("Parse error line %d: class requires a name, found %s\n",
+                  tok->line, token_desc(nm));
+        cp_abort();
+    }
+    advance(p);
+    Node *n = new_node(NODE_CLASS, tok);
+    n->name = nm->start;
+    n->name_len = nm->length;
+
+    if (is_contextual(peek(p), "extends")) {
+        advance(p); /* contextual extends */
+        Token *pt = peek(p);
+        if (pt->type != TOK_IDENT) {
+            cp_report("Parse error line %d: extends requires a class name, found %s\n",
+                      pt->line, token_desc(pt));
+            cp_abort();
+        }
+        advance(p);
+        Node *parent = new_node(NODE_IDENT, pt);
+        parent->name = pt->start;
+        parent->name_len = pt->length;
+        while (match(p, TOK_DOT)) {
+            Token *dot = &p->tokens[p->pos - 1];
+            Token *mt = peek(p);
+            if (mt->type != TOK_IDENT) {
+                cp_report("Parse error line %d: expected a name after '.', found %s\n",
+                          dot->line, token_desc(mt));
+                cp_abort();
+            }
+            advance(p);
+            Node *m = new_node(NODE_MEMBER, dot);
+            m->left = parent;
+            m->name = mt->start;
+            m->name_len = mt->length;
+            m->col = mt->col;
+            parent = m;
+        }
+        n->left = parent;
+    }
+
+    skip_newlines(p);
+    if (!check(p, TOK_LBRACE)) {
+        cp_report("Parse error line %d: class requires a '{ ... }' body\n", tok->line);
+        cp_abort();
+    }
+    Token *brace = advance(p);
+    int cap = 4;
+    n->args = malloc(sizeof(Node *) * (size_t)cap);
+    n->arg_count = 0;
+    int saved_in_method = p->in_method;
+    p->in_method = 0;
+    skip_newlines(p);
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        Token *mt = peek(p);
+        Node *method = NULL;
+        if (mt->type == TOK_FUNC && p->pos + 1 < p->count &&
+            p->tokens[p->pos + 1].type == TOK_IDENT) {
+            advance(p);
+            method = parse_function_mode(p, mt, 1, 0, 1);
+        } else if (mt->type == TOK_ASYNC && p->pos + 2 < p->count &&
+                   p->tokens[p->pos + 1].type == TOK_FUNC &&
+                   p->tokens[p->pos + 2].type == TOK_IDENT) {
+            advance(p); /* async */
+            advance(p); /* fn */
+            method = parse_function_mode(p, mt, 1, 1, 1);
+        } else {
+            cp_report("Parse error line %d: class body may only contain fn or async fn methods, found %s\n",
+                      mt->line, token_desc(mt));
+            cp_abort();
+        }
+        for (int i = 0; i < n->arg_count; i++) {
+            Node *prev = n->args[i];
+            if (prev->name_len == method->name_len &&
+                memcmp(prev->name, method->name, (size_t)method->name_len) == 0) {
+                cp_report("Parse error line %d: duplicate method '%.*s' in class '%.*s'\n",
+                          method->line, method->name_len, method->name,
+                          n->name_len, n->name);
+                cp_abort();
+            }
+        }
+        if (n->arg_count >= cap) {
+            cap *= 2;
+            n->args = realloc(n->args, sizeof(Node *) * (size_t)cap);
+        }
+        n->args[n->arg_count++] = method;
+        skip_newlines(p);
+    }
+    if (!check(p, TOK_RBRACE)) {
+        cp_report("Parse error line %d: expected '}' to close class opened at line %d, found %s\n",
+                  peek(p)->line, brace->line, token_desc(peek(p)));
+        cp_abort();
+    }
+    advance(p);
+    p->in_method = saved_in_method;
     return n;
 }
 
@@ -525,7 +661,7 @@ static Node *parse_primary(Parser *p) {
     }
     if (t->type == TOK_STRING) {
         advance(p);
-        return parse_string_literal(t);
+        return parse_string_literal(t, p->in_method);
     }
     if (t->type == TOK_BYTES) {
         advance(p);
@@ -542,6 +678,35 @@ static Node *parse_primary(Parser *p) {
         return new_node(NODE_NIL, t);
     }
     if (t->type == TOK_IDENT) {
+        if (t->length == 5 && memcmp(t->start, "super", 5) == 0) {
+            if (p->in_method) {
+                advance(p);
+                if (!check(p, TOK_DOT)) {
+                    cp_report("Parse error line %d: super can only be used as super.member inside a class method\n",
+                              t->line);
+                    cp_abort();
+                }
+                Token *dot = advance(p);
+                Token *nm = peek(p);
+                if (nm->type != TOK_IDENT) {
+                    cp_report("Parse error line %d: expected a name after 'super.', found %s\n",
+                              dot->line, token_desc(nm));
+                    cp_abort();
+                }
+                advance(p);
+                Node *sp = new_node(NODE_SUPER_MEMBER, dot);
+                sp->name = nm->start;
+                sp->name_len = nm->length;
+                sp->col = nm->col;
+                return sp;
+            }
+            if (p->pos + 1 < p->count &&
+                p->tokens[p->pos + 1].type == TOK_DOT) {
+                cp_report("Parse error line %d: super can only be used as super.member inside a class method\n",
+                          t->line);
+                cp_abort();
+            }
+        }
         advance(p);
         Node *n = new_node(NODE_IDENT, t);
         n->name = t->start;
@@ -873,14 +1038,8 @@ static int is_from_statement(Parser *p) {
     return p->tokens[p->pos + 1].type == TOK_STRING;
 }
 
-static int is_contextual(Token *t, const char *word) {
-    int len = (int)strlen(word);
-    return t->type == TOK_IDENT && t->length == len &&
-           memcmp(t->start, word, (size_t)len) == 0;
-}
-
 /* `export` adalah contextual keyword: hanya deklarasi top-level yang diawali
- * `export fn`, `export async fn`, atau `export let`. Variabel bernama `export`
+ * `export fn`, `export async fn`, `export class`, atau `export let`. Variabel bernama `export`
  * (export = ..., export(), export.foo) tetap sah. */
 static int is_export_statement(Parser *p) {
     Token *t = peek(p);
@@ -890,6 +1049,9 @@ static int is_export_statement(Parser *p) {
     if (next->type == TOK_LET || next->type == TOK_FUNC) return 1;
     if (next->type == TOK_ASYNC && p->pos + 2 < p->count &&
         p->tokens[p->pos + 2].type == TOK_FUNC)
+        return 1;
+    if (is_contextual(next, "class") && p->pos + 2 < p->count &&
+        p->tokens[p->pos + 2].type == TOK_IDENT)
         return 1;
     return 0;
 }
@@ -919,13 +1081,20 @@ static Node *parse_statement(Parser *p) {
         advance(p); /* contextual 'export' */
         Node *decl = parse_statement(p);
         if (!decl || decl->is_exported || !decl->name || decl->name_len <= 0 ||
-            (decl->type != NODE_LET && decl->type != NODE_FUNC)) {
-            cp_report("Parse error line %d: export must be followed by fn, async fn, or let\n",
+            (decl->type != NODE_LET && decl->type != NODE_FUNC &&
+             decl->type != NODE_CLASS)) {
+            cp_report("Parse error line %d: export must be followed by fn, async fn, class, or let\n",
                       t->line);
             cp_abort();
         }
         decl->is_exported = 1;
         return decl;
+    }
+
+    if (is_contextual(t, "class") && p->pos + 1 < p->count &&
+        p->tokens[p->pos + 1].type == TOK_IDENT) {
+        advance(p); /* contextual class */
+        return parse_class(p, t);
     }
 
     if (t->type == TOK_LET) {
@@ -1265,7 +1434,7 @@ static Node *parse_statement(Parser *p) {
 }
 
 /* ---------- parse satu ekspresi dari potongan teks (dipakai interpolasi) ---------- */
-Node *parse_expression_source(const char *source, int line) {
+static Node *parse_expression_source_mode(const char *source, int line, int in_method) {
     int count;
     Token *toks = lexer_tokenize(source, &count);
     Parser p;
@@ -1273,6 +1442,7 @@ Node *parse_expression_source(const char *source, int line) {
     p.count = count;
     p.pos = 0;
     p.block_depth = 0;
+    p.in_method = in_method;
     Node *e = parse_expr(&p);
     if (!check(&p, TOK_EOF)) {
         cp_report("Parse error line %d: invalid expression '${%.120s}', found %s\n",
@@ -1281,6 +1451,10 @@ Node *parse_expression_source(const char *source, int line) {
     }
     free(toks);
     return e;
+}
+
+Node *parse_expression_source(const char *source, int line) {
+    return parse_expression_source_mode(source, line, 0);
 }
 
 /* ---------- entry ---------- */
@@ -1305,6 +1479,7 @@ Node *parse(const char *source) {
     p.count = count;
     p.pos = 0;
     p.block_depth = 0;
+    p.in_method = 0;
 
     Node *prog = new_node(NODE_PROGRAM, &p.tokens[0]);
     int cap = 16;

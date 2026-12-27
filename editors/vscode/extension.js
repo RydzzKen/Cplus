@@ -3,7 +3,8 @@ const { spawn } = require("child_process");
 
 const KEYWORDS = [
   "let", "fn", "if", "else", "while", "for", "in", "return", "import",
-  "export", "try", "catch", "finally", "break", "continue", "and", "or", "not",
+  "export", "class", "extends", "super", "async", "await",
+  "try", "catch", "finally", "break", "continue", "and", "or", "not",
 ];
 
 const BUILTINS = [
@@ -18,6 +19,7 @@ const BUILTINS = [
   { name: "arg", params: ["index"], detail: "Get a script argument" },
   { name: "range", params: ["stop"], detail: "Range for a for loop" },
   { name: "exit", params: ["code"], detail: "Stop the program with a status code" },
+  { name: "raw_setattr", params: ["object", "name", "value"], detail: "Set an instance field without __setattr__" },
 ];
 
 const MODULES = {
@@ -65,6 +67,16 @@ const SNIPPETS = [
     label: "try catch",
     insertText: "try {\n\t$1\n} catch ${2:e} {\n\t$0\n}",
     detail: "C+ error handling",
+  },
+  {
+    label: "class",
+    insertText: "class ${1:Name} {\n\tfn __init__(self${2:, value}) {\n\t\tself.${3:value} = ${3:value}\n\t}\n\t$0\n}",
+    detail: "C+ class declaration",
+  },
+  {
+    label: "class extends",
+    insertText: "class ${1:Name} extends ${2:Base} {\n\t$0\n}",
+    detail: "C+ class with inheritance",
   },
   {
     label: "try finally",

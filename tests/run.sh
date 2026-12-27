@@ -5368,6 +5368,546 @@ expect_err "export: privat tetap ditolak dari cache" "does not export member 'pr
 rm -rf "$EXPORT_TMP"
 
 
+# ---------- class / OOP ----------
+echo "== class / OOP =="
+OOP_TMP=$(mktemp -d)
+oop_expect_both() {
+    oop_name=$1; oop_expected=$2; oop_file=$3
+    expect_eq "OOP: $oop_name VM" "$oop_expected" "$("$CPLUS" "$oop_file" 2>&1)"
+    expect_eq "OOP: $oop_name AST" "$oop_expected" "$("$CPLUS" --ast "$oop_file" 2>&1)"
+}
+oop_expect_err_both() {
+    oop_name=$1; oop_want=$2; oop_file=$3
+    expect_err "OOP: $oop_name VM" "$oop_want" 1 "$CPLUS" "$oop_file"
+    expect_err "OOP: $oop_name AST" "$oop_want" 1 "$CPLUS" --ast "$oop_file"
+}
+
+cat > "$OOP_TMP/dasar.cp" << 'CP'
+class Hewan {
+  fn __init__(self, nama, suara = "...") {
+    self.nama = nama
+    self.suara = suara
+  }
+  fn bicara(self) { return self.nama + ":" + self.suara }
+  fn jumlah(self, a, b = 2) { return a + b }
+  async fn tunggu(self, n) { return self.nama + n }
+}
+let h = Hewan("Ani", suara = "meong")
+let f = h.bicara
+let u = Hewan.bicara
+print(h.bicara(), f(), u(h))
+print(h.jumlah(3), h.jumlah(1, b = 10), h.jumlah(b = 4, a = 1))
+print(type(h), type(Hewan), type(f))
+print(h, Hewan, h.bicara)
+print(h == h, h == Hewan("Lain"), Hewan == Hewan)
+print(h.nama, h.suara)
+h.nama = "Budi"
+h.n = 1
+h.n += 4
+print(h.nama, h.n)
+print(await h.tunggu(1))
+let ft = h.tunggu
+print(await ft(2))
+let t = spawn(ft, 3)
+print(await t)
+print(await Hewan.tunggu(h, 4))
+let f2 = h.jumlah
+h.jumlah = fn(x) { return x * 100 }
+print(h.jumlah(2), f2(5))
+CP
+OOP_BASIC_EXPECTED=$(printf '%s\n' \
+    'Ani:meong Ani:meong Ani:meong' \
+    '5 11 5' \
+    'Hewan class function' \
+    '<instance Hewan> <class Hewan> <bound method Hewan.bicara>' \
+    'true false true' \
+    'Ani meong' \
+    'Budi 5' \
+    'Budi1' \
+    'Budi2' \
+    'Budi3' \
+    'Budi4' \
+    '200 7')
+oop_expect_both "class dasar, method, callback, bound/unbound, async" "$OOP_BASIC_EXPECTED" "$OOP_TMP/dasar.cp"
+
+cat > "$OOP_TMP/warisan.cp" << 'CP'
+class Nenek {
+  fn __init__(self, nama) { self.nama = nama }
+  fn suara(self) { return self.nama + ":nenek" }
+  fn info(self) { return "N" }
+}
+class Ibu extends Nenek {
+  fn __init__(self, nama, gelar) {
+    super.__init__(nama)
+    self.gelar = gelar
+  }
+  fn suara(self) { return self.nama + ":ibu" }
+  fn info(self) { return "I>" + super.info() }
+}
+class Anak extends Ibu {
+  fn suara(self) { return self.nama + ":anak" }
+  fn info(self) { return "A>" + super.info() + ":" + "${super.suara()}" }
+}
+let a = Anak("Sari", "S.Kom")
+print(a.nama, a.gelar)
+print(a.suara(), a.info())
+print(Nenek.suara(a), Ibu.suara(a), Anak.suara(a))
+let fs = a.suara
+print(fs(), Ibu.suara(a))
+class Kosong {}
+print(Kosong(), type(Kosong()))
+class Turunan extends Nenek {}
+let turun = Turunan("Cici")
+print(turun.nama, turun.suara(), Turunan.suara(turun))
+class P {
+  fn __init__(self, a, b = 2) { self.a = a; self.b = b }
+}
+class Q extends P {
+  fn __init__(self, a) { super.__init__(a, b = 9) }
+}
+let q = Q(1)
+print(q.a, q.b)
+CP
+OOP_INHERIT_EXPECTED=$(printf '%s\n' \
+    'Sari S.Kom' \
+    'Sari:anak A>I>N:Sari:ibu' \
+    'Sari:nenek Sari:ibu Sari:anak' \
+    'Sari:anak Sari:ibu' \
+    '<instance Kosong> Kosong' \
+    'Cici Cici:nenek Cici:nenek' \
+    '1 9')
+oop_expect_both "inheritance, override, super, unbound owner" "$OOP_INHERIT_EXPECTED" "$OOP_TMP/warisan.cp"
+
+cat > "$OOP_TMP/hook.cp" << 'CP'
+class Hooks {
+  fn __init__(self) {
+    raw_setattr(self, "log", [])
+    raw_setattr(self, "v", 1)
+  }
+  fn __getattr__(self, nama) { return "missing:" + nama }
+  fn __setattr__(self, nama, nilai) {
+    push(self.log, nama)
+    raw_setattr(self, nama, nilai)
+  }
+  fn __len__(self) { return self.v + 2 }
+  fn __getindex__(self, k) {
+    if k == "a" { return "huruf" }
+    return k + self.v
+  }
+  fn __setindex__(self, k, v) {
+    push(self.log, "set:" + str(k) + "=" + str(v))
+    raw_setattr(self, "last", [k, v])
+  }
+}
+class Sub extends Hooks {
+  fn __len__(self) { return super.__len__() * 10 }
+}
+let h = Sub()
+h.v = 3
+print(h.v, h.log, h.tidak_ada)
+print(len(h))
+print(h[0], h["a"])
+h[1] = 7
+print(h.last)
+h[1] += 2
+print(h.last, h.log)
+class Mgr {
+  fn __init__(self) { self.events = [] }
+  fn __enter__(self) { push(self.events, "enter"); return "nilai" }
+  fn __exit__(self, err) {
+    if err == nil { push(self.events, "exit-nil") } else { push(self.events, "exit-err") }
+  }
+}
+let m = Mgr()
+fn kerja() {
+  with m as x {
+    print("dalam", x)
+    return 9
+  }
+}
+print(kerja(), m.events)
+let m2 = Mgr()
+try {
+  with m2 as x { error("boom") }
+} catch e {
+  print("caught", len(e) > 0)
+}
+print(m2.events)
+let d = {"__enter__": fn() { return 5 }, "__exit__": fn(e) { print("dict-exit", e) }}
+with d as x { print("dict", x) }
+CP
+OOP_HOOK_EXPECTED=$(printf '%s\n' \
+    '3 [v] missing:tidak_ada' \
+    '50' \
+    '3 huruf' \
+    '[1, 7]' \
+    '[1, 6] [v, set:1=7, set:1=6]' \
+    'dalam nilai' \
+    '9 [enter, exit-nil]' \
+    'caught true' \
+    '[enter, exit-err]' \
+    'dict 5' \
+    'dict-exit nil')
+oop_expect_both "hook protokol instance dan regresi dictionary" "$OOP_HOOK_EXPECTED" "$OOP_TMP/hook.cp"
+
+cat > "$OOP_TMP/kontekstual.cp" << 'CP'
+let class = 2
+class = class + 1
+let extends = 3
+let super = 4
+let panggil = fn(class) { return class * 2 }
+print(class, extends, super, panggil(5), {"class": 6}.class)
+CP
+oop_expect_both "contextual keyword class/extends/super" "3 3 4 10 6" "$OOP_TMP/kontekstual.cp"
+
+cat > "$OOP_TMP/cleanup.cp" << 'CP'
+class Akar {
+  fn m(self) { return "akar" }
+}
+class Anak extends Akar {
+  fn m(self) { return super.m() }
+  fn gagal(self) { return super.tidak_ada() }
+}
+class GagalInit {
+  fn __init__(self) { error("init gagal") }
+}
+let a = Anak()
+let n = 0
+let i = 0
+while i < 5 {
+  try { a.gagal() } catch e { n += 1 }
+  try { a.tidak_ada } catch e { n += 1 }
+  try { GagalInit() } catch e { n += 1 }
+  i += 1
+}
+print(n, a.m())
+CP
+oop_expect_both "cleanup error method/init dan konteks super" "15 akar" "$OOP_TMP/cleanup.cp"
+
+# export class dan cache .cpc
+mkdir -p "$OOP_TMP/modules"
+cat > "$OOP_TMP/modules/hewan.cp" << 'CP'
+let rahasia = 7
+fn bantu() { return rahasia }
+class Dasar {
+  fn __init__(self, n) { self.n = n }
+  fn nilai(self) { return self.n + bantu() }
+  fn suara(self) { return "..." }
+}
+export class Kucing extends Dasar {
+  fn __init__(self, n) { super.__init__(n) }
+  fn suara(self) { return "meong" }
+  async fn tunggu(self) { return self.nilai() }
+}
+export class Anjing extends Dasar {
+  fn suara(self) { return "woof" }
+}
+CP
+cat > "$OOP_TMP/main.cp" << 'CP'
+import "hewan"
+from "hewan" use Kucing as K
+let k = K(3)
+let a = hewan.Anjing(4)
+print(k.suara(), k.nilai(), a.suara(), a.nilai())
+print(type(k), type(hewan.Kucing))
+print(await k.tunggu())
+CP
+OOP_EXPORT_EXPECTED=$(printf '%s\n' 'meong 10 woof 11' 'Kucing class' '10')
+oop_expect_both "export class dan parent/helper privat" "$OOP_EXPORT_EXPECTED" "$OOP_TMP/main.cp"
+expect_eq "OOP: --check export class valid" "" "$("$CPLUS" --check "$OOP_TMP/modules/hewan.cp" 2>&1)"
+cat > "$OOP_TMP/private_member.cp" << 'CP'
+import "hewan"
+print(hewan.Dasar)
+CP
+oop_expect_err_both "member class privat ditolak" "does not export member 'Dasar'" "$OOP_TMP/private_member.cp"
+cat > "$OOP_TMP/private_helper.cp" << 'CP'
+import "hewan"
+print(hewan.bantu)
+CP
+oop_expect_err_both "helper privat ditolak" "does not export member 'bantu'" "$OOP_TMP/private_helper.cp"
+cat > "$OOP_TMP/private_use.cp" << 'CP'
+from "hewan" use Dasar
+CP
+oop_expect_err_both "from use class privat ditolak" 'does not export symbol "Dasar"' "$OOP_TMP/private_use.cp"
+OOP_CACHE="$OOP_TMP/cache"
+expect_eq "OOP: export class cache run pertama" "$OOP_EXPORT_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_CACHE" "$CPLUS" "$OOP_TMP/main.cp" 2>&1)"
+expect_eq "OOP: export class cache run kedua" "$OOP_EXPORT_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_CACHE" "$CPLUS" "$OOP_TMP/main.cp" 2>&1)"
+expect_err "OOP: privat tetap ditolak dari cache" "does not export member 'Dasar'" 1 \
+    env CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_CACHE" "$CPLUS" "$OOP_TMP/private_member.cp"
+
+# compile/execute .cpc dengan class/inheritance/super/async dan versi format
+"$CPLUS" compile "$OOP_TMP/dasar.cp" -o "$OOP_TMP/dasar.cpc"
+expect_eq "OOP: compile/execute .cpc" "$OOP_BASIC_EXPECTED" \
+    "$("$CPLUS" execute "$OOP_TMP/dasar.cpc" 2>&1)"
+expect_eq "OOP: format .cpc versi 3" "3" \
+    "$(python3 -c "import sys; b=open(sys.argv[1],'rb').read(); o=b.find(b'CPC\\0'); print(int.from_bytes(b[o+4:o+8],'little'))" "$OOP_TMP/dasar.cpc")"
+cp "$OOP_TMP/dasar.cpc" "$OOP_TMP/versi2.cpc"
+python3 -c "p='$OOP_TMP/versi2.cpc'; b=bytearray(open(p,'rb').read()); o=b.find(b'CPC\\0'); b[o+4]=2; open(p,'wb').write(b)"
+expect_err "OOP: .cpc versi 2 ditolak" "unsupported .cpc version" 1 \
+    "$CPLUS" execute "$OOP_TMP/versi2.cpc"
+OOP_BASIC_CACHE="$OOP_TMP/basic_cache"
+rm -rf "$OOP_BASIC_CACHE"
+expect_eq "OOP: cache dasar run pertama" "$OOP_BASIC_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_BASIC_CACHE" "$CPLUS" "$OOP_TMP/dasar.cp" 2>&1)"
+for oop_cf in "$OOP_BASIC_CACHE"/*.cpc; do
+    python3 -c "import sys; p=sys.argv[1]; b=bytearray(open(p,'rb').read()); o=b.find(b'CPC\\0'); b[o+4]=2; open(p,'wb').write(b)" "$oop_cf"
+    break
+done
+expect_eq "OOP: cache versi lama dibangun ulang" "$OOP_BASIC_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_BASIC_CACHE" "$CPLUS" "$OOP_TMP/dasar.cp" 2>&1)"
+for oop_cf in "$OOP_BASIC_CACHE"/*.cpc; do
+    echo BAD > "$oop_cf"
+    break
+done
+expect_eq "OOP: cache corrupt fallback compile" "$OOP_BASIC_EXPECTED" \
+    "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_BASIC_CACHE" "$CPLUS" "$OOP_TMP/dasar.cp" 2>&1)"
+
+# parser errors
+cat > "$OOP_TMP/err_nested.cp" << 'CP'
+fn f() {
+  class A {}
+}
+CP
+expect_err "OOP parser: nested class ditolak" "class declarations are only allowed at the top level" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_nested.cp"
+cat > "$OOP_TMP/err_export_nested.cp" << 'CP'
+if true {
+  export class A {}
+}
+CP
+expect_err "OOP parser: export class bersarang ditolak" "export is only allowed at the top level" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_export_nested.cp"
+cat > "$OOP_TMP/err_self.cp" << 'CP'
+class A {
+  fn m(x) { return x }
+}
+CP
+expect_err "OOP parser: method tanpa self" "must have 'self' as its first parameter" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_self.cp"
+cat > "$OOP_TMP/err_dup.cp" << 'CP'
+class A {
+  fn m(self) {}
+  fn m(self) {}
+}
+CP
+expect_err "OOP parser: method duplikat" "duplicate method 'm'" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_dup.cp"
+cat > "$OOP_TMP/err_async_init.cp" << 'CP'
+class A {
+  async fn __init__(self) {}
+}
+CP
+expect_err "OOP parser: async __init__ ditolak" "method '__init__' cannot be async" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_async_init.cp"
+cat > "$OOP_TMP/err_body.cp" << 'CP'
+class A {
+  let x = 1
+}
+CP
+expect_err "OOP parser: body class invalid" "class body may only contain fn or async fn methods" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_body.cp"
+cat > "$OOP_TMP/err_super_out.cp" << 'CP'
+let super = {"x": 1}
+print(super.x)
+CP
+expect_err "OOP parser: super.member di luar method" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_super_out.cp"
+cat > "$OOP_TMP/err_super_bare.cp" << 'CP'
+class A {
+  fn m(self) { return super }
+}
+CP
+expect_err "OOP parser: bare super dalam method" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_super_bare.cp"
+cat > "$OOP_TMP/err_super_nested.cp" << 'CP'
+class A {
+  fn m(self) { let f = fn() { return super.x() } }
+}
+CP
+expect_err "OOP parser: super di nested function" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_super_nested.cp"
+cat > "$OOP_TMP/err_super_nested_default.cp" << 'CP'
+class P { fn x(self) { return 1 } }
+class A extends P {
+  fn m(self) { let f = fn(v = super.x()) { return v } }
+}
+CP
+expect_err "OOP parser: super di default nested function" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_super_nested_default.cp"
+cat > "$OOP_TMP/err_super_nested_interp.cp" << 'CP'
+class A {
+  fn m(self) { let f = fn() { return "${super.x()}" } }
+}
+CP
+expect_err "OOP parser: super interpolasi nested" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_super_nested_interp.cp"
+cat > "$OOP_TMP/err_extends.cp" << 'CP'
+class A extends 1 {}
+CP
+expect_err "OOP parser: extends bukan identifier/path" "extends requires a class name" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_extends.cp"
+cat > "$OOP_TMP/err_body_missing.cp" << 'CP'
+class A
+CP
+expect_err "OOP parser: class tanpa body" "class requires a '{ ... }' body" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_body_missing.cp"
+
+# runtime errors
+cat > "$OOP_TMP/err_missing.cp" << 'CP'
+class A {}
+print(A().x)
+CP
+oop_expect_err_both "missing member instance" 'instance of "A" has no member "x"' "$OOP_TMP/err_missing.cp"
+cat > "$OOP_TMP/err_class_member.cp" << 'CP'
+class A {}
+print(A.x)
+CP
+oop_expect_err_both "missing member class" 'class "A" has no member "x"' "$OOP_TMP/err_class_member.cp"
+cat > "$OOP_TMP/err_init_return.cp" << 'CP'
+class A {
+  fn __init__(self) { return 5 }
+}
+A()
+CP
+oop_expect_err_both "__init__ return non-nil" "__init__() must return nil" "$OOP_TMP/err_init_return.cp"
+cat > "$OOP_TMP/err_parent.cp" << 'CP'
+let x = 1
+class A extends x {}
+CP
+oop_expect_err_both "parent bukan class" "class 'A' can only extend another class, got number" "$OOP_TMP/err_parent.cp"
+cat > "$OOP_TMP/err_class_assign.cp" << 'CP'
+class A {}
+A.x = 1
+CP
+oop_expect_err_both "class immutable" "cannot assign member 'x' on class \"A\" (classes are immutable)" "$OOP_TMP/err_class_assign.cp"
+cat > "$OOP_TMP/err_no_init.cp" << 'CP'
+class A {}
+A(1)
+CP
+oop_expect_err_both "tanpa __init__ menolak argumen" 'class "A" takes no arguments, got 1' "$OOP_TMP/err_no_init.cp"
+cat > "$OOP_TMP/err_super_missing.cp" << 'CP'
+class A {}
+class B extends A {
+  fn m(self) { return super.tidak_ada() }
+}
+B().m()
+CP
+oop_expect_err_both "super member tidak ada" "super in class \"B\" has no member 'tidak_ada'" "$OOP_TMP/err_super_missing.cp"
+cat > "$OOP_TMP/err_init_arity.cp" << 'CP'
+class A {
+  fn __init__(self, x) {}
+}
+A()
+CP
+oop_expect_err_both "constructor arity" "function expects 2 argument(s), got 1" "$OOP_TMP/err_init_arity.cp"
+cat > "$OOP_TMP/err_init_kw.cp" << 'CP'
+class A {
+  fn __init__(self, x) {}
+}
+A(y = 1)
+CP
+oop_expect_err_both "constructor keyword tidak dikenal" "unexpected keyword argument 'y'" "$OOP_TMP/err_init_kw.cp"
+cat > "$OOP_TMP/err_unhashable_inst.cp" << 'CP'
+class A {}
+let s = set([A()])
+CP
+oop_expect_err_both "instance unhashable" "set() elements must be hashable, got A" "$OOP_TMP/err_unhashable_inst.cp"
+cat > "$OOP_TMP/err_unhashable_cls.cp" << 'CP'
+class A {}
+let s = set([A])
+CP
+oop_expect_err_both "class unhashable" "set() elements must be hashable, got class" "$OOP_TMP/err_unhashable_cls.cp"
+cat > "$OOP_TMP/err_len_missing.cp" << 'CP'
+class A {}
+len(A())
+CP
+oop_expect_err_both "len tanpa hook" 'instance of "A" has no __len__ method' "$OOP_TMP/err_len_missing.cp"
+cat > "$OOP_TMP/err_len_bad.cp" << 'CP'
+class A {
+  fn __len__(self) { return "x" }
+}
+len(A())
+CP
+oop_expect_err_both "len hook bukan number" "__len__() must return a number" "$OOP_TMP/err_len_bad.cp"
+cat > "$OOP_TMP/err_idx_missing.cp" << 'CP'
+class A {}
+A()[0]
+CP
+oop_expect_err_both "index tanpa hook" 'instance of "A" has no __getindex__ method' "$OOP_TMP/err_idx_missing.cp"
+cat > "$OOP_TMP/err_setidx_missing.cp" << 'CP'
+class A {}
+let a = A()
+a[0] = 1
+CP
+oop_expect_err_both "setindex tanpa hook" 'instance of "A" has no __setindex__ method' "$OOP_TMP/err_setidx_missing.cp"
+cat > "$OOP_TMP/err_with_enter.cp" << 'CP'
+class A {
+  fn __exit__(self, e) {}
+}
+with A() as x {}
+CP
+oop_expect_err_both "with tanpa __enter__" 'instance of "A" has no __enter__ method' "$OOP_TMP/err_with_enter.cp"
+cat > "$OOP_TMP/err_with_exit.cp" << 'CP'
+class A {
+  fn __enter__(self) { return 1 }
+}
+with A() as x {}
+CP
+oop_expect_err_both "with tanpa __exit__" 'instance of "A" has no __exit__ method' "$OOP_TMP/err_with_exit.cp"
+cat > "$OOP_TMP/err_raw.cp" << 'CP'
+raw_setattr(1, "x", 2)
+CP
+oop_expect_err_both "raw_setattr non-instance" "raw_setattr() requires an instance as first argument, got number" "$OOP_TMP/err_raw.cp"
+cat > "$OOP_TMP/err_json.cp" << 'CP'
+import "json"
+class A {}
+json.write("/tmp/cplus-oop-json.json", A())
+CP
+oop_expect_err_both "JSON menolak instance" "json.write() cannot serialize value of type instance" "$OOP_TMP/err_json.cp"
+cat > "$OOP_TMP/err_marshal.cp" << 'CP'
+import "multiprocessing"
+class A {}
+let q = multiprocessing.Queue()
+q.put(A())
+CP
+oop_expect_err_both "multiprocessing menolak instance" "cannot marshal value of type instance" "$OOP_TMP/err_marshal.cp"
+
+cat > "$OOP_TMP/callback_native.cp" << 'CP'
+import "threading"
+import "argparse"
+class Worker {
+  fn __init__(self, n) { self.n = n }
+  async fn work(self, delta) { self.n = self.n + delta }
+  fn formatter(self, p) { return "HELP-" + str(self.n) }
+}
+let w = Worker(2)
+let t = threading.thread_new(w.work, [5])
+threading.thread_start(t)
+print(threading.thread_join(t, 1000), threading.thread_error(t), w.n)
+let p = argparse.create()
+argparse.set_help(p, w.formatter)
+argparse.usage(p)
+CP
+oop_expect_both "bound method callback threading/argparse" "$(printf 'true nil 7\nHELP-7')" "$OOP_TMP/callback_native.cp"
+cat > "$OOP_TMP/err_marshal_class.cp" << 'CP'
+import "multiprocessing"
+class A { fn m(self) {} }
+let q = multiprocessing.Queue()
+q.put(A)
+CP
+oop_expect_err_both "multiprocessing menolak class" "cannot marshal value of type class" "$OOP_TMP/err_marshal_class.cp"
+cat > "$OOP_TMP/err_marshal_bound.cp" << 'CP'
+import "multiprocessing"
+class A { fn m(self) {} }
+let q = multiprocessing.Queue()
+q.put(A().m)
+CP
+oop_expect_err_both "multiprocessing menolak bound method" "cannot marshal value of type bound method" "$OOP_TMP/err_marshal_bound.cp"
+
+rm -rf "$OOP_TMP" /tmp/cplus-oop-json.json
+
 # ---------- registry requires_cplus / dependencies ----------
 echo "== registry requires/dependencies =="
 REG_TMP=$(mktemp -d)

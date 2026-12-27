@@ -54,8 +54,11 @@ for i in range(10) {
 - Operator `+ - * / %`, perbandingan, `and` / `or` / `not` (dengan short-circuit), dan assignment
   majemuk `+=` `-=` `*=` `/=` `%=`
 - **Sistem modul**: `import "math"`, modul proyek, dan path relatif
-- **Export modul**: `export fn`, `export async fn`, dan `export let` membatasi simbol publik modul;
-  modul tanpa `export` tetap kompatibel dengan semua deklarasi top-level terbuka
+- **Export modul**: `export fn`, `export async fn`, `export let`, dan `export class` membatasi
+  simbol publik modul; modul tanpa `export` tetap kompatibel dengan semua deklarasi top-level terbuka
+- **Class / OOP**: `class` dengan `self` eksplisit, single inheritance `extends`, `super`,
+  bound/unbound method, `__init__`, field dinamis, hook protokol (`__getattr__`, `__setattr__`,
+  `__len__`, `__getindex__`/`__setindex__`, `__enter__`/`__exit__`), serta method async
 - `__FILE__` berisi path absolut file yang sedang dieksekusi; nilainya mengikuti modul tempat kode ditulis
 - Library standar yang ditulis dalam C+ sendiri (`math`, `text`, `logging`, `pathlib`, `itertools`)
 - Modul `pathlib` untuk path POSIX berbasis objek: atribut `name`/`stem`/`suffix`/`parts`/`parent`,
@@ -548,6 +551,57 @@ blok yang belum ditutup, baris pembuka bloknya. Di REPL lokasinya ditandai `<rep
 dengan `-e` ditandai `<command line>`. Error yang ditangkap tetap tersedia sebagai pesan singkat di
 variabel `catch`.
 
+### Class dan OOP
+
+```
+class Hewan {
+  fn __init__(self, nama, suara = "...") {
+    self.nama = nama
+    self.suara = suara
+  }
+  fn bicara(self) { return self.nama + ":" + self.suara }
+}
+
+class Kucing extends Hewan {
+  fn __init__(self, nama) { super.__init__(nama, "meong") }
+  fn bicara(self) { return super.bicara() + "!" }
+  async fn tunggu(self) { return self.nama }
+}
+
+let k = Kucing("Mimi")
+print(k.bicara())            # Mimi:meong!
+let f = k.bicara             # bound method: self otomatis
+print(f())                   # Mimi:meong!
+let u = Kucing.bicara        # unbound method: self diberikan eksplisit
+print(u(k))                  # Mimi:meong!
+print(type(k), type(Kucing)) # Kucing class
+print(k, Kucing, k.bicara)   # <instance Kucing> <class Kucing> <bound method Kucing.bicara>
+print(await k.tunggu())      # Mimi
+```
+
+- Deklarasi `class Nama [extends Parent] { ... }` hanya boleh di level top-level modul/skrip.
+  Saat ini mendukung **single inheritance**; parent boleh nama class atau member modul
+  (`extends lib.Dasar`). Body class hanya berisi `fn` dan `async fn` dengan nama unik.
+- Setiap method wajib punya `self` sebagai parameter pertama. Method bisa punya argumen
+  default/kwargs dan boleh `async`; `__init__` selalu sinkron dan otomatis dipanggil saat
+  `Nama(...)`, serta harus mengembalikan `nil`.
+- Field instance dibuat dinamis lewat `self.x = nilai`. Saat `obj.x` dibaca, lookup mencari field
+  instance, lalu method di class dan parent, lalu `__getattr__`; jika tetap tidak ada, error runtime
+  menyebut nama class. Assignment `obj.x = nilai` memanggil `__setattr__` bila ada (atau menulis
+  field langsung). `raw_setattr(obj, "x", nilai)` menulis field tanpa memanggil hook.
+- Method yang diakses lewat instance menjadi bound method yang otomatis memasukkan `self`;
+  lewat class menjadi unbound method yang wajib diberi `self`. `super.metode(...)` mencari mulai
+  dari parent class tempat method didefinisikan dan tetap mengikat `self` yang sama; `super` hanya
+  valid sebagai `super.member` langsung di dalam method (termasuk di interpolasi string).
+- Hook protokol instance: `__init__`, `__getattr__`, `__setattr__`, `__len__`, `__getindex__`,
+  `__setindex__`, `__enter__`, dan `__exit__`. Protokol `with` memanggil `__exit__(self, err)`
+  dengan satu argumen berisi `nil` atau pesan error, sama seperti dictionary.
+- `type(instance)` mengembalikan nama class, `type(class)` adalah `"class"`, dan `type(bound)`
+  adalah `"function"`. Instance, class, dan bound method dibandingkan dengan `==` berdasarkan
+  identitas, tidak dapat dijadikan key dictionary/set, dan tidak dapat di-JSON/marshal.
+- Class bersifat immutable saat ini (`Kelas.x = ...` error). Privasi member hanya konvensi
+  `_nama`; batas API modul tetap ditegakkan oleh `export` (termasuk `export class`).
+
 ### Modul
 
 Satu file `.cp` adalah satu modul. Deklarasi `let` dan `fn` di tingkat atas dapat diakses melalui
@@ -563,6 +617,10 @@ export fn luas_persegi(s) { return s * s }
 export fn luas_lingkaran(r) { return pi * r * r }
 export let versi = 1
 export async fn ambil_versi() { return versi }
+export class Persegi {
+  fn __init__(self, sisi) { self.sisi = sisi }
+  fn luas(self) { return luas_persegi(self.sisi) }
+}
 ```
 
 Jika modul memiliki minimal satu deklarasi `export`, modul menjadi *strict*: hanya nama yang
@@ -846,8 +904,8 @@ Untuk flag bernama dan validasi tipe, gunakan modul bawaan `argparse` di bawah.
 | `int(x)` | ubah ke angka; `nil` kalau tidak bisa |
 | `float(x)` | ubah angka/string desimal ke float; `nil` kalau tidak bisa |
 | `str(x)` | ubah ke string; untuk `bytes` menyalin byte mentah apa adanya |
-| `type(x)` | nama tipe nilai: `string`, `bytes`, `number`, `float`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, dan lainnya |
-| `len(x)` | panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, atau jumlah angka range |
+| `type(x)` | nama tipe nilai: `string`, `bytes`, `number`, `float`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, `class`, nama class untuk instance, dan lainnya |
+| `len(x)` | panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, jumlah angka range, atau hasil hook `__len__` pada instance |
 | `substr(s, mulai, jumlah)` | potongan string atau bytes, indeks mulai dari 0 |
 | `push(array, nilai)` | tambah `nilai` di akhir array |
 | `keys(dictionary)` | array berisi nama-nama key (string atau bytes) |
@@ -858,7 +916,8 @@ Untuk flag bernama dan validasi tipe, gunakan modul bawaan `argparse` di bawah.
 | `set([iterable])` | buat set unik dari elemen hashable |
 | `range(...)` | nilai range: `range(stop)`, `range(start, stop)`, atau `range(start, stop, step)` |
 | `add(set, v)` / `remove(set, v)` / `discard(set, v)` / `contains(container, v)` | mutasi set dan cek keanggotaan (`contains` menerima koleksi yang didukung `in`) |
-| `spawn(fn, ...)` | jadwalkan fungsi biasa sebagai coroutine; hasilnya `task` |
+| `spawn(fn, ...)` | jadwalkan fungsi biasa atau bound method sebagai coroutine; hasilnya `task` |
+| `raw_setattr(obj, nama, nilai)` | tulis field instance tanpa memanggil `__setattr__`; error bila `obj` bukan instance |
 | `argc()` | jumlah argumen skrip |
 | `arg(i)` | argumen ke-`i` (string) atau `nil` |
 | `exit([code])` | akhiri program dengan kode status 0–255 (default `0`); `finally` tetap jalan |
@@ -1670,7 +1729,7 @@ arr.close(); v.close()
 | `set_start_method(nama [, force])`, `start_method()`, `get_context([nama])` | start method `fork`/`spawn`/`forkserver`; `spawn` butuh guard `__name__ == "__main__"` dan target fungsi top-level |
 | `current_process()`, `active_children()`, `cpu_count()` | informasi proses dan jumlah CPU |
 
-Catatan penting: `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda, atau supervisor aktif). `spawn`/`forkserver` memuat ulang file skrip sehingga top-level code wajib di dalam guard `if __name__ == "__main__"`. Builtin `spawn(fn, ...)` adalah scheduler coroutine dan berbeda dari start method `"spawn"`. `class`/subclassing `Process` belum tersedia.
+Catatan penting: `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda, atau supervisor aktif). `spawn`/`forkserver` memuat ulang file skrip sehingga top-level code wajib di dalam guard `if __name__ == "__main__"`. Builtin `spawn(fn, ...)` adalah scheduler coroutine dan berbeda dari start method `"spawn"`. Subclassing `Process`/`Pool` (`class X(Process)`) belum tersedia meskipun bahasa C+ sudah memiliki `class` untuk OOP.
 
 **`threading`** (bawaan, ditulis dalam C). Thread sebagai objek, primitif sinkronisasi, timer, dan storage per-thread untuk model coroutine C+. Panduan mendalam ada di [`docs/threading.md`](docs/threading.md).
 
@@ -1950,15 +2009,20 @@ Catatan: `.cpc` adalah format bytecode versi/arsitektur tertentu (bukan paket st
   multicore. Untuk paralelisme multicore gunakan `multiprocessing`, yang menjalankan proses OS
   terpisah sehingga objek yang dibagi harus `JSON`-marshallable (atau memakai `shared_memory`,
   `Value`, `Array`, dan `Manager`).
+- OOP: class hanya di level top-level, single inheritance, tanpa class attribute/static
+  method, metaclass, abstract/interface, operator overload, cycle collector, atau
+  `isinstance`/`classof`. Member privat hanya konvensi `_nama`; class immutable; instance/class/bound
+  method unhashable serta tidak dapat di-JSON atau di-marshal multiprocessing.
 - Multiprocessing: `fork` hanya sah pada runtime tenang (tanpa coroutine non-main aktif, job
   worker pool tertunda, atau supervisor aktif). `spawn`/`forkserver` memuat ulang file skrip
   (wajib guard `__name__ == "__main__"`), hanya menerima target fungsi top-level, dan argumen
   mengikuti batas marshal JSON. Marshal multiprocessing (Queue/Pipe/Pool/Manager) hanya mendukung
-  `nil`, boolean, angka, float, string, array, dan dictionary; `bytes`, `tuple`, `set`, dan `range`
-  ditolak dengan nama tipenya. `Manager` memakai nilai JSON-marshallable dan server
-  single-threaded; `shared_memory` hanya blok byte; `Value`/`Array` hanya numerik. `forkserver`
-  saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten. `class`/subclassing
-  `Process`/`Pool` belum diimplementasikan.
+  `nil`, boolean, angka, float, string, array, dan dictionary; `bytes`, `tuple`, `set`, `range`,
+  serta class/instance/bound method ditolak dengan error jelas. `Manager` memakai nilai
+  JSON-marshallable dan server single-threaded; `shared_memory` hanya blok byte; `Value`/`Array`
+  hanya numerik. `forkserver` saat ini memakai jalur worker spawn dengan fd bersih, bukan server
+  persisten. Bahasa C+ sudah memiliki `class` untuk OOP, tetapi subclassing `Process`/`Pool`
+  (`class X(Process)`) belum diimplementasikan.
 - Dependency paket registry belum dipasang otomatis (harus sudah terpasang); paket multi-file
   didukung lewat entry `__init__.cp` dan daftar `files`.
 - Supervisor bersifat kooperatif: tidak ada kill preemptif, link, mailbox, atau reset global saat restart.
@@ -1982,4 +2046,5 @@ Catatan: `.cpc` adalah format bytecode versi/arsitektur tertentu (bukan paket st
 - [x] Modul `process` untuk output mentah, builtin `float()`/`ord()`, dan `text.chars()`
 - [x] `__FILE__` berisi path absolut file yang sedang dieksekusi
 - [x] Multiprocessing lintas proses: `Process`/`Queue`/`Pipe`/`Pool`/sync/`with`, `Manager` (`Namespace`/`dict`/`list`/`Queue`), `shared_memory`/`Value`/`Array`, `set_start_method`/`get_context`, dan start method `fork`/`spawn`/`forkserver` ([docs](docs/multiprocessing.md))
-- [ ] Opsional: `class` dan subclassing `Process`/`Pool`
+- [x] Class/OOP: `class`, `extends`, `super`, bound method, `__init__`, field dinamis, hook protokol, `export class`, dan `.cpc` versi 3
+- [ ] Opsional: subclassing `Process`/`Pool` (class bahasa sudah tersedia)

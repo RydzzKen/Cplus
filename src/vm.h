@@ -18,6 +18,9 @@ void vm_run_parsed(Node *prog, Env *globals);
  * argumen posisional. Mengembalikan Value milik pemanggil. */
 Value vm_call_function(Value fn_value, Value *args, const char *const *names,
                        const int *lens, int nargs, int line, int col);
+Value vm_call_bound_method(Value bm_value, Value *args,
+                           const char *const *names, const int *lens,
+                           int nargs, int line, int col);
 int vm_value_func_name(Value v, const char **name, int *len);
 int vm_value_func_is_async(Value v);
 

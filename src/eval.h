@@ -18,6 +18,7 @@ Value eval_call_value_ex(Value fn, const Value *args,
 
 /* ---------- operasi nilai inti bersama AST/VM ---------- */
 const char *cp_value_type_name(Value v);
+int cp_value_is_callable(Value v);
 char *cp_value_to_text(Value v, int *out_len);
 int cp_value_truthy(Value v);
 Value cp_binary_apply(TokenType op, Value l, Value r, int line, int col);
@@ -27,6 +28,12 @@ Value cp_index_get(Value obj, Value key, int line, int col);
 void cp_index_set(Value obj, Value key, Value rhs, int line, int col);
 Value cp_compound_get(Value obj, Value key, int line, int col);
 void cp_compound_set(Value obj, Value key, Value rhs, int line, int col);
+Value cp_construct_class(Value cls_value, Value *args,
+                         const char *const *names, const int *lens,
+                         int nargs, int line, int col);
+Value cp_invoke_bound_method(Value bm_value, Value *args,
+                             const char *const *names, const int *lens,
+                             int nargs, int line, int col);
 
 /* ---------- native/module call (dipakai VM) ---------- */
 Value cp_call_native_value(Value obj, const char *name, int name_len,

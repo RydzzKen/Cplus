@@ -38,6 +38,8 @@ typedef enum {
     NODE_CONTINUE,
     NODE_BLOCK,
     NODE_PROGRAM,
+    NODE_CLASS,          /* deklarasi class: left=parent, args=methods */
+    NODE_SUPER_MEMBER,   /* super.nama */
     NODE_PREVAL          /* internal: argumen sudah dievaluasi (jembatan VM/AST) */
 } NodeType;
 

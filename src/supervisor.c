@@ -111,6 +111,9 @@ static const char *sup_type_name(Value v) {
         case VAL_SET:      return "set";
         case VAL_RANGE:    return "range";
         case VAL_BUILTIN:  return "builtin function";
+        case VAL_CLASS:    return "class";
+        case VAL_INSTANCE: return "instance";
+        case VAL_BOUND_METHOD: return "bound method";
     }
     return "value";
 }
