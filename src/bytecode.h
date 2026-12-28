@@ -79,8 +79,8 @@ typedef enum {
     OP_FINALLY_VIOLATION, /* a = 0 return / 1 break, b = baris blok finally */
     OP_IMPORT,         /* a = spec const, b = symbol const (-1), c = alias const (-1) */
     OP_AWAIT,          /* pop task -> push awaited result */
-    OP_MAKE_CLASS,     /* a = jumlah method, b = konstanta nama class;
-                          stack: parent, (nama, closure metode)... */
+    OP_MAKE_CLASS,     /* a = jumlah anggota, b = konstanta nama class;
+                          stack: parent, (nama, kind, nilai)... */
     OP_SUPER_MEMBER,   /* a = konstanta nama; lookup parent defining class */
     OP_OP_COUNT
 } VmOp;
@@ -155,7 +155,7 @@ typedef struct Program {
 
 /* Format .cpc (Fase 4). */
 #define CPC_MAGIC "CPC\0"
-#define CPC_FORMAT_VERSION 3u
+#define CPC_FORMAT_VERSION 4u
 #define CPC_FLAG_LITTLE_ENDIAN_64 1u
 
 Program *program_new(void);

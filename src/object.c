@@ -41,13 +41,18 @@ void cp_class_release(ClassObj *klass) {
         value_free(klass->methods[i].fn);
     }
     free(klass->methods);
+    for (int i = 0; i < klass->attr_count; i++) {
+        free(klass->attrs[i].name);
+        value_free(klass->attrs[i].value);
+    }
+    free(klass->attrs);
     cp_class_release(klass->parent);
     free(klass->name);
     free(klass);
 }
 
 void cp_class_add_method(ClassObj *klass, const char *name, int name_len,
-                         Value fn) {
+                         Value fn, int is_static) {
     if (!klass) { value_free(fn); return; }
     if (klass->method_count >= klass->method_cap) {
         int next = klass->method_cap ? klass->method_cap * 2 : 4;
@@ -65,6 +70,7 @@ void cp_class_add_method(ClassObj *klass, const char *name, int name_len,
     m->name = copy_name(name, name_len);
     m->name_len = name_len;
     m->fn = fn;
+    m->is_static = is_static ? 1 : 0;
 }
 
 MethodEntry *cp_class_find_own_method(ClassObj *klass, const char *name,
@@ -90,6 +96,66 @@ MethodEntry *cp_class_find_method(ClassObj *klass, const char *name,
     }
     if (owner_out) *owner_out = NULL;
     return NULL;
+}
+
+AttrEntry *cp_class_find_own_attr(ClassObj *klass, const char *name,
+                                  int name_len) {
+    if (!klass || !name) return NULL;
+    for (int i = 0; i < klass->attr_count; i++) {
+        AttrEntry *a = &klass->attrs[i];
+        if (a->name_len == name_len &&
+            memcmp(a->name, name, (size_t)name_len) == 0)
+            return a;
+    }
+    return NULL;
+}
+
+AttrEntry *cp_class_find_attr(ClassObj *klass, const char *name,
+                              int name_len, ClassObj **owner_out) {
+    for (ClassObj *cur = klass; cur; cur = cur->parent) {
+        AttrEntry *a = cp_class_find_own_attr(cur, name, name_len);
+        if (a) {
+            if (owner_out) *owner_out = cur;
+            return a;
+        }
+    }
+    if (owner_out) *owner_out = NULL;
+    return NULL;
+}
+
+void cp_class_add_attr(ClassObj *klass, const char *name, int name_len,
+                       Value value, int is_field) {
+    if (!klass) { value_free(value); return; }
+    if (klass->attr_count >= klass->attr_cap) {
+        int next = klass->attr_cap ? klass->attr_cap * 2 : 4;
+        AttrEntry *grown = realloc(klass->attrs,
+                                   sizeof(AttrEntry) * (size_t)next);
+        if (!grown) {
+            value_free(value);
+            cp_report("Error: out of memory growing class attributes\n");
+            cp_abort();
+        }
+        klass->attrs = grown;
+        klass->attr_cap = next;
+    }
+    AttrEntry *a = &klass->attrs[klass->attr_count++];
+    a->name = copy_name(name, name_len);
+    a->name_len = name_len;
+    a->value = value;
+    a->is_field = is_field ? 1 : 0;
+}
+
+void cp_class_set_attr(ClassObj *klass, const char *name, int name_len,
+                       Value value) {
+    if (!klass) { value_free(value); return; }
+    AttrEntry *a = cp_class_find_own_attr(klass, name, name_len);
+    if (a) {
+        value_free(a->value);
+        a->value = value;
+        a->is_field = 0;
+        return;
+    }
+    cp_class_add_attr(klass, name, name_len, value, 0);
 }
 
 Instance *cp_instance_new(ClassObj *klass) {
@@ -129,6 +195,23 @@ Value *cp_instance_get_field(Instance *inst, const char *name, int name_len) {
             return &f->value;
     }
     return NULL;
+}
+
+void cp_instance_remove_field(Instance *inst, const char *name, int name_len) {
+    if (!inst || !name) return;
+    for (int i = 0; i < inst->field_count; i++) {
+        FieldEntry *f = &inst->fields[i];
+        if (f->name_len == name_len &&
+            memcmp(f->name, name, (size_t)name_len) == 0) {
+            free(f->name);
+            value_free(f->value);
+            if (i + 1 < inst->field_count)
+                memmove(&inst->fields[i], &inst->fields[i + 1],
+                        sizeof(FieldEntry) * (size_t)(inst->field_count - i - 1));
+            inst->field_count--;
+            return;
+        }
+    }
 }
 
 void cp_instance_set_field_take(Instance *inst, const char *name, int name_len,
@@ -193,6 +276,39 @@ void cp_bound_method_release(BoundMethod *bm) {
     cp_class_release(bm->owner);
     free(bm->name);
     free(bm);
+}
+
+PropertyObj *cp_property_new(Value getter, Value setter) {
+    PropertyObj *p = calloc(1, sizeof(PropertyObj));
+    if (!p) {
+        cp_report("Error: out of memory allocating property\n");
+        cp_abort();
+    }
+    p->refs = 1;
+    p->getter = getter;
+    p->setter = setter;
+    return p;
+}
+
+void cp_property_retain(PropertyObj *prop) {
+    if (prop) prop->refs++;
+}
+
+void cp_property_release(PropertyObj *prop) {
+    if (!prop) return;
+    if (--prop->refs > 0) return;
+    value_free(prop->getter);
+    value_free(prop->setter);
+    free(prop);
+}
+
+Value value_property(PropertyObj *prop) {
+    Value v;
+    memset(&v, 0, sizeof v);
+    v.type = VAL_PROPERTY;
+    v.prop = prop;
+    cp_property_retain(prop);
+    return v;
 }
 
 Value value_class(ClassObj *klass) {

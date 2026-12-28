@@ -1414,6 +1414,142 @@ print("class=${Kosong}")
 let f = Kosong
 print("f=${f}")
 '''),
+    ("oop_static_fields_properties", r'''
+class Dasar {
+  x = 1
+  daftar = [1, {"a": [2]}]
+  static versi = 1
+  static fn buat(v) { return Dasar(v) }
+  static async fn naik() { Dasar.versi = Dasar.versi + 1; return Dasar.versi }
+  fn __init__(self, v = 5) { self.v = v }
+  fn nilai(self) { return self.v + self.x }
+  fn __str__(self) { return "Dasar(" + str(self.v) + ")" }
+  fn __eq__(self, o) { return self.v == o.v }
+  fn __ne__(self, o) { return self.v != o.v }
+  fn __hash__(self) { return self.v }
+  fn __add__(self, o) { return Dasar(self.v + self.x + o) }
+  fn __radd__(self, o) { return Dasar(o + self.v) }
+  fn __sub__(self, o) { return self.v - o }
+  fn __mul__(self, o) { return self.v * o }
+  fn __truediv__(self, o) { return (self.v * 10) / o }
+  fn __mod__(self, o) { return self.v % o }
+  fn __lt__(self, o) { return self.v < o.v }
+  fn __le__(self, o) { return self.v <= o.v }
+  fn __gt__(self, o) { return self.v > o.v }
+  fn __ge__(self, o) { return self.v >= o.v }
+  fn __len__(self) { return self.v }
+  fn __iter__(self) { return [self.v, self.v + 1] }
+}
+let a = Dasar(3)
+let b = Dasar(3)
+let c = Dasar(7)
+print(a, a.nilai(), Dasar.buat(9).nilai())
+print(Dasar.versi, await Dasar.naik(), Dasar.versi)
+let d = Dasar(4)
+print(d.buat(6).nilai(), Dasar(6).nilai())
+print(a == b, a != b, a == c)
+print((a + 2), (2 + a), c - 2, c * 3, c / 2, c % 4)
+print(a < c, a <= b, c > a, c >= b)
+print(a in [Dasar(7), Dasar(3)], Dasar(99) in [a])
+print(3 in Dasar(3), 4 in Dasar(3), 5 in Dasar(3), contains(Dasar(3), 4))
+let st = set([a, b, c])
+print(len(st), contains(st, Dasar(3)), contains(st, Dasar(99)))
+if Dasar(0) { print("T") } else { print("F") }
+if Dasar(2) { print("T") } else { print("F") }
+for n in Dasar(4) { print("iter", n) }
+class Teks {
+  fn __init__(self, v) { self.v = v }
+  fn __str__(self) { return "T" + str(self.v) }
+}
+let tx = Teks(3)
+print("x" + tx, "y${tx}", str(tx))
+a.daftar[1].a[0] = 9
+let a2 = Dasar(8)
+print(a.daftar, a2.daftar)
+print(type(a), type(Dasar), isinstance(a, Dasar), isinstance(a, Dasar))
+class Turunan extends Dasar {
+  x = 2
+  fn __init__(self, v) { super.__init__(v) }
+  fn nilai(self) { return super.nilai() + 100 }
+}
+let t = Turunan(1)
+print(t.x, t.nilai(), isinstance(t, Dasar), isinstance(t, Turunan), isinstance(a, Turunan))
+print(classof(a), classof(Dasar), classof(1))
+class FieldOverride { fn m(self) { return "method" } }
+class ChildAttr extends FieldOverride { m = 42 }
+print(ChildAttr().m)
+class StaticAsync {
+  static n = 1
+  static async fn inc() { StaticAsync.n = StaticAsync.n + 1; return StaticAsync.n }
+}
+print(StaticAsync.n, await StaticAsync.inc(), StaticAsync.n)
+'''),
+    ("oop_property_setattr_shadowing", r'''
+class Suhu {
+  _c = 0
+  c = property(fn(self) { return self._c }, fn(self, v) { self._c = v })
+  f = property(fn(self) { return self._c * 2 })
+  fn __str__(self) { return "Suhu(" + str(self._c) + ")" }
+}
+let s = Suhu()
+print(s.c, s.f)
+s.c = 5
+print(s.c, s.f, s, type(Suhu.f))
+class SuhuBaru extends Suhu {
+  fn __str__(self) { return "Baru<" + super.__str__() + ">" }
+}
+let sb = SuhuBaru()
+sb.c = 7
+print(sb.c, sb)
+class HookProp {
+  _v = 1
+  v = property(fn(self) { return self._v }, fn(self, n) { self._v = n })
+  fn __setattr__(self, k, v) {
+    if k == "v" { raw_setattr(self, "_v", v + 10) } else { raw_setattr(self, k, v) }
+  }
+}
+let hp = HookProp()
+hp.v = 2
+print(hp.v, hp._v)
+class Atas { x = 1; arr = [1, 2] }
+class Bawah extends Atas { x = 2; arr = [3] }
+let ba = Bawah()
+print(ba.x, ba.arr, Atas().x, Atas().arr)
+ba.arr[0] = 99
+print(Bawah().arr, Atas().arr)
+Atas.x = 10
+Atas.arr = [4]
+print(Atas().x, Bawah().x, Atas().arr, Bawah().arr)
+class PN { x = 1 }
+class CN extends PN { fn x(self) { return "method" } }
+print(CN().x)
+let ca = CN()
+print(ca.x(), ca.x)
+'''),
+    ("oop_container_hooks_static_field", r'''
+class A {
+  fn __init__(self, v) { self.v = v }
+  fn __eq__(self, o) {
+    if classof(o) != A { return false }
+    return self.v == o.v
+  }
+  fn __hash__(self) { return self.v }
+  fn __ne__(self, o) { return not (self == o) }
+}
+let a1 = A(1)
+let a2 = A(2)
+let a3 = A(1)
+print((a1,) == (a3,), (a1,) == (a2,))
+let s = set([a1, a1, a3])
+print(len(s), a1 in s, a2 in s)
+let sp = set([(a1, a2)])
+print(len(sp), (a3, A(2)) in sp, (a1, A(3)) in sp)
+class C {
+  static = 7
+  fn get(self) { return self.static }
+}
+print(C().static, C().get())
+'''),
 ]
 
 OOP_ERROR_CASES = [
@@ -1421,8 +1557,7 @@ OOP_ERROR_CASES = [
     ("oop_err_missing_class", 'class A {}\nprint(A.x)\n'),
     ("oop_err_missing_super", 'class A {}\nclass B extends A {\n  fn m(self) { return super.tidak_ada() }\n}\nB().m()\n'),
     ("oop_err_parent_nonclass", 'let x = 1\nclass A extends x {}\n'),
-    ("oop_err_class_immutable", 'class A {}\nA.x = 1\n'),
-    ("oop_err_class_compound", 'class A {}\nA.x += 1\n'),
+    ("oop_err_class_compound_missing", 'class A {}\nA.x += 1\n'),
     ("oop_err_init_return", 'class A {\n  fn __init__(self) { return 5 }\n}\nA()\n'),
     ("oop_err_no_init_args", 'class A {}\nA(1)\n'),
     ("oop_err_init_arity", 'class A {\n  fn __init__(self, x) {}\n}\nA()\n'),
@@ -1467,6 +1602,23 @@ OOP_ERROR_CASES = [
     ("oop_err_csv_instance", 'import "csv"\nclass A {}\ncsv.stringify([[A()]])\n'),
     ("oop_err_csv_class", 'import "csv"\nclass A {}\ncsv.stringify([[A]])\n'),
     ("oop_err_csv_bound", 'import "csv"\nclass A { fn m(self) {} }\ncsv.stringify([[A().m]])\n'),
+    ("oop_err_csv_property", 'import "csv"\nclass A { x = property(fn(self) { return 1 }) }\ncsv.stringify([[A.x]])\n'),
+    ("oop_err_json_property", 'import "json"\nclass A { x = property(fn(self) { return 1 }) }\njson.stringify(A.x)\n'),
+    ("oop_err_marshal_property", 'import "multiprocessing"\nclass A { x = property(fn(self) { return 1 }) }\nlet q = multiprocessing.Queue()\nq.put(A.x)\n'),
+    ("oop_err_property_no_setter", 'class A {\n  x = property(fn(self) { return 1 })\n}\nA().x = 2\n'),
+    ("oop_err_property_getter", 'class A {\n  x = property(1)\n}\n'),
+    ("oop_err_hash_return", 'class A {\n  fn __hash__(self) { return "x" }\n}\nlet s = set([A()])\n'),
+    ("oop_err_hash_arity", 'class A {\n  fn __hash__(self, x) { return 1 }\n}\nlet s = set([A()])\n'),
+    ("oop_err_str_return", 'class A {\n  fn __str__(self) { return 1 }\n}\nprint(A())\n'),
+    ("oop_err_iter_bad_return", 'class A {\n  fn __iter__(self) { return 5 }\n}\nfor x in A() {}\n'),
+    ("oop_err_iter_instance_return", 'class A {\n  fn __iter__(self) { return A() }\n}\nfor x in A() {}\n'),
+    ("oop_err_len_truthy_bad", 'class A {\n  fn __len__(self) { return "x" }\n}\nif A() { print(1) }\n'),
+    ("oop_err_isinstance_target", 'class A {}\nisinstance(A(), 1)\n'),
+    ("oop_err_parse_duplicate_member", 'class A {\n  x = 1\n  fn x(self) {}\n}\n'),
+    ("oop_err_parse_static_init", 'class A {\n  static fn __init__(self) {}\n}\n'),
+    ("oop_err_parse_static_super", 'class P { fn x(self) { return 1 } }\nclass A extends P {\n  static fn m() { return super.x() }\n}\n'),
+    ("oop_err_parse_static_after", 'class A {\n  static 1\n}\n'),
+    ("oop_err_opperator_bad_operand", 'class A {\n  fn __add__(self, o) { return 1 }\n}\nprint(A() + 1)\n'),
 ]
 
 

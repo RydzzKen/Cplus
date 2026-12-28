@@ -44,8 +44,9 @@ enum { SIG_NONE = 0, SIG_BREAK, SIG_CONTINUE, SIG_RETURN };
 
 #if defined(__SANITIZE_ADDRESS__)
 /* Frame ASan jauh lebih besar; batas lebih rendah mencegah stack overflow
- * sebelum error rekursi sempat dilaporkan. */
-#define MAX_DEPTH 1500
+ * sebelum error rekursi sempat dilaporkan, termasuk untuk hook operator
+ * yang melewati beberapa bingkai C per level. */
+#define MAX_DEPTH 1200
 #else
 #define MAX_DEPTH 2000
 #endif
@@ -100,9 +101,25 @@ static int instance_find_method_value(Value obj, const char *name, int name_len,
     ClassObj *owner = NULL;
     MethodEntry *m = cp_class_find_method(obj.inst->klass, name, name_len, &owner);
     if (!m) return 0;
-    if (out) *out = make_bound_method_value(m->fn, obj, owner, 0, name, name_len);
+    if (out) {
+        if (m->is_static) *out = value_copy(m->fn);
+        else *out = make_bound_method_value(m->fn, obj, owner, 0, name, name_len);
+    }
     return 1;
 }
+
+int cp_value_truthy_ex(Value c, int line, int col);
+char *cp_value_to_text_ex(Value v, int line, int col, int *out_len);
+static void cp_print_value_ex(Value v, int line, int col);
+static Value call_instance_hook(Value self, const char *name, int name_len,
+                                Value *args, int argc, int line, int col,
+                                int *found);
+
+static int value_equals_ex(Value a, Value b, int line, int col);
+static int value_not_equals_ex(Value a, Value b, int line, int col);
+static int value_hashable_ex(Value v, int line, int col);
+static int value_set_contains_ex(Value set, Value v, int line, int col);
+static int value_set_remove_ex(Value set, Value v, int line, int col);
 
 static void cleanup_env_release(void *arg) {
     env_release((Env *)arg);
@@ -182,13 +199,42 @@ const char *eval_arg_at(int index) {
     if (index < 0 || index >= g_argc || !g_argv) return NULL;
     return g_argv[index];
 }
-static int   is_truthy(Value c);   /* consumes (frees) its argument */
+static int   is_truthy_ex(Value c, int line, int col);
 
 /* teks dari sebuah nilai (hasil malloc, caller free); panjang di *out_len */
-char *cp_value_to_text(Value v, int *out_len) {
+char *cp_value_to_text_ex(Value v, int line, int col, int *out_len) {
     char tmp[512];
     const char *t = "";
     int len = 0;
+    if (v.type == VAL_INSTANCE) {
+        Value hook;
+        if (instance_find_method_value(v, "__str__", 7, &hook)) {
+            cp_cleanup_push(cleanup_value_free, &hook);
+            cp_error_pos_set(line, col);
+            Value res = eval_call_value(hook, NULL, 0, line);
+            cp_cleanup_pop(1);
+            if (res.type != VAL_STRING) {
+                const char *got = cp_value_type_name(res);
+                value_free(res);
+                cp_error_pos_set(line, col);
+                cp_report("Error line %d: __str__() must return a string, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            char *r = malloc((size_t)res.slen + 1);
+            if (!r) {
+                value_free(res);
+                cp_report("Error line %d: out of memory in __str__()\n", line);
+                cp_abort();
+            }
+            if (res.slen > 0 && res.sval)
+                memcpy(r, res.sval, (size_t)res.slen);
+            r[res.slen] = '\0';
+            if (out_len) *out_len = res.slen;
+            value_free(res);
+            return r;
+        }
+    }
     switch (v.type) {
         case VAL_NIL:    t = "nil"; break;
         case VAL_NUMBER: snprintf(tmp, sizeof tmp, "%" PRId64, v.ival); t = tmp; break;
@@ -221,6 +267,7 @@ char *cp_value_to_text(Value v, int *out_len) {
                 t = "<bound method>";
             }
             break;
+        case VAL_PROPERTY: t = "<property>"; break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
             t = rt ? rt : "<module>";
@@ -241,6 +288,92 @@ char *cp_value_to_text(Value v, int *out_len) {
     r[len] = '\0';
     if (out_len) *out_len = len;
     return r;
+}
+
+char *cp_value_to_text(Value v, int *out_len) {
+    return cp_value_to_text_ex(v, 0, 0, out_len);
+}
+
+static void cp_print_value_ex(Value v, int line, int col) {
+    if (v.type == VAL_INSTANCE) {
+        int found = 0;
+        Value res = call_instance_hook(v, "__str__", 7, NULL, 0,
+                                       line, col, &found);
+        if (found) {
+            if (res.type != VAL_STRING) {
+                const char *got = cp_value_type_name(res);
+                value_free(res);
+                cp_error_pos_set(line, col);
+                cp_report("Error line %d: __str__() must return a string, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            if (res.slen > 0 && res.sval)
+                fwrite(res.sval, 1, (size_t)res.slen, stdout);
+            value_free(res);
+            return;
+        }
+        value_print(v);
+        return;
+    }
+    switch (v.type) {
+        case VAL_ARRAY: {
+            int n = value_collection_length(v);
+            printf("[");
+            for (int i = 0; i < n; i++) {
+                if (i) printf(", ");
+                Value *item = value_collection_at(v, i);
+                if (item) cp_print_value_ex(*item, line, col);
+            }
+            printf("]");
+            return;
+        }
+        case VAL_DICT: {
+            int n = value_collection_length(v);
+            printf("{");
+            for (int i = 0; i < n; i++) {
+                if (i) printf(", ");
+                const char *k = value_collection_key(v, i);
+                int kl = value_collection_key_length(v, i);
+                if (k) fwrite(k, 1, (size_t)kl, stdout);
+                printf(": ");
+                Value *item = value_collection_at(v, i);
+                if (item) cp_print_value_ex(*item, line, col);
+            }
+            printf("}");
+            return;
+        }
+        case VAL_TUPLE: {
+            int n = value_collection_length(v);
+            printf("(");
+            for (int i = 0; i < n; i++) {
+                if (i) printf(", ");
+                Value *item = value_collection_at(v, i);
+                if (item) cp_print_value_ex(*item, line, col);
+            }
+            if (n == 1) printf(",");
+            printf(")");
+            return;
+        }
+        case VAL_SET: {
+            int n = value_collection_length(v);
+            if (n == 0) {
+                printf("set()");
+                return;
+            }
+            printf("{");
+            for (int i = 0; i < n; i++) {
+                if (i) printf(", ");
+                Value *item = value_collection_at(v, i);
+                if (item) cp_print_value_ex(*item, line, col);
+            }
+            printf("}");
+            return;
+        }
+        default:
+            value_print(v);
+            return;
+    }
 }
 
 /* nama tipe yang dipakai di pesan error dan type() */
@@ -267,6 +400,7 @@ const char *cp_value_type_name(Value v) {
             return (v.inst && v.inst->klass && v.inst->klass->name)
                 ? v.inst->klass->name : "instance";
         case VAL_BOUND_METHOD: return "function";
+        case VAL_PROPERTY: return "property";
         default:         return "unknown";
     }
 }
@@ -332,16 +466,208 @@ static void overflow_abort_line(int line) {
     cp_abort();
 }
 
+static Value call_instance_hook(Value self, const char *name, int name_len,
+                                Value *args, int argc, int line, int col,
+                                int *found) {
+    Value hook;
+    if (!instance_find_method_value(self, name, name_len, &hook)) {
+        if (found) *found = 0;
+        return value_nil();
+    }
+    if (found) *found = 1;
+    cp_cleanup_push(cleanup_value_free, &hook);
+    cp_error_pos_set(line, col);
+    Value res = eval_call_value(hook, args, argc, line);
+    cp_cleanup_pop(1);
+    return res;
+}
+
+int cp_value_iter_hook(Value v, Value *out, int line, int col) {
+    if (v.type != VAL_INSTANCE) return 0;
+    int found = 0;
+    Value res = call_instance_hook(v, "__iter__", 8, NULL, 0,
+                                   line, col, &found);
+    if (!found) return 0;
+    if (res.type == VAL_INSTANCE) {
+        value_free(res);
+        cp_error_pos_set(line, col);
+        cp_report("Error line %d: __iter__() must return an iterable value\n",
+                  line);
+        cp_abort();
+    }
+    if (out) *out = res;
+    else value_free(res);
+    return 1;
+}
+
+static int value_equals_ex(Value a, Value b, int line, int col) {
+    if (a.type == VAL_INSTANCE) {
+        int found = 0;
+        Value args[1] = { b };
+        Value res = call_instance_hook(a, "__eq__", 6, args, 1, line, col, &found);
+        if (found) {
+            int truth = cp_value_truthy_ex(res, line, col);
+            value_free(res);
+            return truth;
+        }
+    }
+    if (b.type == VAL_INSTANCE) {
+        int found = 0;
+        Value args[1] = { a };
+        Value res = call_instance_hook(b, "__eq__", 6, args, 1, line, col, &found);
+        if (found) {
+            int truth = cp_value_truthy_ex(res, line, col);
+            value_free(res);
+            return truth;
+        }
+    }
+    if (a.type == VAL_TUPLE && b.type == VAL_TUPLE) {
+        int n = value_collection_length(a);
+        if (n != value_collection_length(b)) return 0;
+        for (int i = 0; i < n; i++) {
+            Value *x = value_collection_at(a, i);
+            Value *y = value_collection_at(b, i);
+            if (!x || !y || !value_equals_ex(*x, *y, line, col)) return 0;
+        }
+        return 1;
+    }
+    if (a.type == VAL_SET && b.type == VAL_SET) {
+        int n = value_collection_length(a);
+        if (n != value_collection_length(b)) return 0;
+        for (int i = 0; i < n; i++) {
+            Value *x = value_collection_at(a, i);
+            int found = 0;
+            for (int j = 0; j < n; j++) {
+                Value *y = value_collection_at(b, j);
+                if (x && y && value_equals_ex(*x, *y, line, col)) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) return 0;
+        }
+        return 1;
+    }
+    return value_equals(a, b);
+}
+
+static int value_not_equals_ex(Value a, Value b, int line, int col) {
+    if (a.type == VAL_INSTANCE) {
+        int found = 0;
+        Value args[1] = { b };
+        Value res = call_instance_hook(a, "__ne__", 6, args, 1, line, col, &found);
+        if (found) {
+            int truth = cp_value_truthy_ex(res, line, col);
+            value_free(res);
+            return truth;
+        }
+    }
+    if (b.type == VAL_INSTANCE) {
+        int found = 0;
+        Value args[1] = { a };
+        Value res = call_instance_hook(b, "__ne__", 6, args, 1, line, col, &found);
+        if (found) {
+            int truth = cp_value_truthy_ex(res, line, col);
+            value_free(res);
+            return truth;
+        }
+    }
+    return !value_equals_ex(a, b, line, col);
+}
+
+static int value_hashable_ex(Value v, int line, int col) {
+    switch (v.type) {
+        case VAL_NIL:
+        case VAL_BOOL:
+        case VAL_NUMBER:
+        case VAL_FLOAT:
+        case VAL_STRING:
+        case VAL_BYTES:
+        case VAL_RANGE:
+            return 1;
+        case VAL_TUPLE: {
+            int n = value_collection_length(v);
+            for (int i = 0; i < n; i++) {
+                Value *item = value_collection_at(v, i);
+                if (item && !value_hashable_ex(*item, line, col)) return 0;
+            }
+            return 1;
+        }
+        case VAL_INSTANCE: {
+            int found = 0;
+            Value res = call_instance_hook(v, "__hash__", 8, NULL, 0,
+                                           line, col, &found);
+            if (!found) return 0;
+            if (res.type != VAL_NUMBER) {
+                const char *got = cp_value_type_name(res);
+                value_free(res);
+                cp_error_pos_set(line, col);
+                cp_report("Error line %d: __hash__() must return a number, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            value_free(res);
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+static int value_set_contains_ex(Value set, Value v, int line, int col) {
+    if (set.type != VAL_SET) return 0;
+    int n = value_collection_length(set);
+    for (int i = 0; i < n; i++) {
+        Value *item = value_collection_at(set, i);
+        if (item && value_equals_ex(*item, v, line, col)) return 1;
+    }
+    return 0;
+}
+
+static int value_set_add_unchecked_ex(Value *set, Value v, int line, int col) {
+    if (!set || set->type != VAL_SET || !set->collection) {
+        value_free(v);
+        return -1;
+    }
+    if (value_set_contains_ex(*set, v, line, col)) {
+        value_free(v);
+        return 0;
+    }
+    value_array_push(set, v);
+    return 1;
+}
+
+
+static int value_set_remove_ex(Value set, Value v, int line, int col) {
+    if (set.type != VAL_SET) return 0;
+    int n = value_collection_length(set);
+    for (int i = 0; i < n; i++) {
+        Value *item = value_collection_at(set, i);
+        if (item && value_equals_ex(*item, v, line, col))
+            return value_collection_remove_at(set, i);
+    }
+    return 0;
+}
+
 static int membership_check(Value container, Value item, int line) {
+    if (container.type == VAL_INSTANCE) {
+        Value iterable = value_nil();
+        if (cp_value_iter_hook(container, &iterable, line, 0)) {
+            cp_cleanup_push(cleanup_value_free, &iterable);
+            int found = membership_check(iterable, item, line);
+            cp_cleanup_pop(1);
+            return found;
+        }
+    }
     switch (container.type) {
         case VAL_SET:
-            return value_set_contains(container, item);
+            return value_set_contains_ex(container, item, line, 0);
         case VAL_ARRAY:
         case VAL_TUPLE: {
             int count = value_collection_length(container);
             for (int i = 0; i < count; i++) {
                 Value *v = value_collection_at(container, i);
-                if (v && value_equals(*v, item)) return 1;
+                if (v && value_equals_ex(*v, item, line, 0)) return 1;
             }
             return 0;
         }
@@ -422,17 +748,77 @@ static Value repeat_bytes_or_tuple(Value seq, int64_t count, int line) {
     return out;
 }
 
+static int op_method_base(TokenType op, const char **base) {
+    switch (op) {
+        case TOK_PLUS:    *base = "add"; return 1;
+        case TOK_MINUS:   *base = "sub"; return 1;
+        case TOK_STAR:    *base = "mul"; return 1;
+        case TOK_SLASH:   *base = "truediv"; return 1;
+        case TOK_PERCENT: *base = "mod"; return 1;
+        case TOK_LT:      *base = "lt"; return 1;
+        case TOK_LE:      *base = "le"; return 1;
+        case TOK_GT:      *base = "gt"; return 1;
+        case TOK_GE:      *base = "ge"; return 1;
+        default: return 0;
+    }
+}
+
+static int apply_operator_hook(TokenType op, Value l, Value r,
+                               int line, int col, Value *out) {
+    const char *base = NULL;
+    if (!op_method_base(op, &base)) return 0;
+    char name[32];
+    if (l.type == VAL_INSTANCE) {
+        snprintf(name, sizeof name, "__%s__", base);
+        int found = 0;
+        Value args[1] = { r };
+        Value res = call_instance_hook(l, name, (int)strlen(name),
+                                       args, 1, line, col, &found);
+        if (found) {
+            if (op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE) {
+                int truth = cp_value_truthy_ex(res, line, col);
+                value_free(res);
+                *out = value_bool(truth);
+            } else {
+                *out = res;
+            }
+            return 1;
+        }
+    }
+    if (r.type == VAL_INSTANCE) {
+        snprintf(name, sizeof name, "__r%s__", base);
+        int found = 0;
+        Value args[1] = { l };
+        Value res = call_instance_hook(r, name, (int)strlen(name),
+                                       args, 1, line, col, &found);
+        if (found) {
+            if (op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE) {
+                int truth = cp_value_truthy_ex(res, line, col);
+                value_free(res);
+                *out = value_bool(truth);
+            } else {
+                *out = res;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Terapkan operator biner pada dua nilai yang sudah dievaluasi.
  * Pemanggil tetap memiliki l/r dan harus membebaskannya. */
 Value cp_binary_apply(TokenType op, Value l, Value r, int line, int col) {
     cp_error_pos_set(line, col);
     Value out = value_nil();
 
-    if (op == TOK_EQEQ || op == TOK_NEQ) {
-        int eq = value_equals(l, r);
-        out = value_bool(op == TOK_EQEQ ? eq : !eq);
+    if (op == TOK_EQEQ) {
+        out = value_bool(value_equals_ex(l, r, line, col));
+    } else if (op == TOK_NEQ) {
+        out = value_bool(value_not_equals_ex(l, r, line, col));
     } else if (op == TOK_IN) {
         out = value_bool(membership_check(r, l, line));
+    } else if (apply_operator_hook(op, l, r, line, col, &out)) {
+        /* hook operator sudah mengisi out */
     } else if (op == TOK_PLUS && l.type == VAL_BYTES && r.type == VAL_BYTES) {
         if (l.slen > INT_MAX - r.slen) {
             cp_report("Error line %d: bytes concatenation is too large\n", line);
@@ -477,7 +863,8 @@ Value cp_binary_apply(TokenType op, Value l, Value r, int line, int col) {
             : repeat_bytes_or_tuple(r, l.ival, line);
     } else if (op == TOK_PLUS && (l.type == VAL_STRING || r.type == VAL_STRING)) {
         int lx = 0, ly = 0;
-        char *x = cp_value_to_text(l, &lx), *y = cp_value_to_text(r, &ly);
+        char *x = cp_value_to_text_ex(l, line, col, &lx),
+             *y = cp_value_to_text_ex(r, line, col, &ly);
         char *buf = malloc((size_t)lx + (size_t)ly + 1);
         if (!buf) {
             free(x); free(y);
@@ -557,7 +944,7 @@ static Value eval_binary(Node *n, Env *env) {
 
     /* and / or: short-circuit, hasilnya salah satu operand (seperti Lua) */
     if (n->op == TOK_AND || n->op == TOK_OR) {
-        int truthy = is_truthy(value_copy(l));
+        int truthy = is_truthy_ex(value_copy(l), n->line, n->col);
         if (n->op == TOK_AND ? !truthy : truthy) return l;
         value_free(l);
         return eval_expr(n->right, env);
@@ -579,7 +966,7 @@ static Value eval_interp(Node *n, Env *env) {
     for (int i = 0; i < n->arg_count; i++) {
         Value v = eval_expr(n->args[i], env);
         int tlen = 0;
-        char *txt = cp_value_to_text(v, &tlen);
+        char *txt = cp_value_to_text_ex(v, n->line, n->col, &tlen);
         while (len + tlen + 1 > cap) { cap *= 2; buf = realloc(buf, cap); }
         memcpy(buf + len, txt, (size_t)tlen);
         len += tlen;
@@ -1151,12 +1538,20 @@ static Value invoke_bound_method_value(Value bm_value, Value *args,
         cp_abort();
     }
     BoundMethod *bm = bm_value.bound;
-    if (bm->fn.type == VAL_VM_FUNC && bm->fn.vmfn)
-        return vm_call_bound_method(bm_value, args, names, lens, nargs, line, col);
-    if (bm->fn.type != VAL_FUNC || !bm->fn.fn) {
+    if (bm->fn.type != VAL_VM_FUNC && (bm->fn.type != VAL_FUNC || !bm->fn.fn)) {
         cp_report("Error line %d: method target is not callable (got %s)\n",
                   line, cp_value_type_name(bm->fn));
         cp_abort();
+    }
+    /* Bound method menambah satu lapis bingkai evaluator di atas pemanggilan
+     * fungsi biasa; hitung satu kedalaman tambahan agar rekursi method
+     * tertangkap sebagai error sebelum tumpukan C habis. */
+    if (!eval_depth_enter(line)) cp_abort();
+    if (bm->fn.type == VAL_VM_FUNC && bm->fn.vmfn) {
+        Value vm_result = vm_call_bound_method(bm_value, args, names, lens,
+                                               nargs, line, col);
+        eval_depth_leave();
+        return vm_result;
     }
 
     int prepend = bm->is_unbound ? 0 : 1;
@@ -1198,8 +1593,39 @@ static Value invoke_bound_method_value(Value bm_value, Value *args,
     }
     Value result = cp_call_ast_values_ctx(bm->fn, eff.vals, eff.names, eff.lens,
                                           total, line, col, bm->owner);
+    eval_depth_leave();
     cp_cleanup_pop(1);
     return result;
+}
+
+static void instance_init_default_fields(Instance *inst) {
+    if (!inst || !inst->klass) return;
+    int depth = 0;
+    for (ClassObj *c = inst->klass; c; c = c->parent) depth++;
+    ClassObj **chain = malloc(sizeof(ClassObj *) * (size_t)(depth > 0 ? depth : 1));
+    if (!chain) {
+        cp_report("Error: out of memory preparing class defaults\n");
+        cp_abort();
+    }
+    int n = 0;
+    for (ClassObj *c = inst->klass; c; c = c->parent) chain[n++] = c;
+    for (int i = n - 1; i >= 0; i--) {
+        ClassObj *c = chain[i];
+        for (int j = 0; j < c->attr_count; j++) {
+            AttrEntry *a = &c->attrs[j];
+            if (a->is_field) {
+                Value v = value_clone_deep(a->value);
+                cp_instance_set_field_take(inst, a->name, a->name_len, v);
+            } else {
+                cp_instance_remove_field(inst, a->name, a->name_len);
+            }
+        }
+        for (int j = 0; j < c->method_count; j++) {
+            MethodEntry *m = &c->methods[j];
+            cp_instance_remove_field(inst, m->name, m->name_len);
+        }
+    }
+    free(chain);
 }
 
 static Value class_construct(Value cls_value, Value *args,
@@ -1228,6 +1654,7 @@ static Value class_construct(Value cls_value, Value *args,
     }
 
     Instance *inst = cp_instance_new(klass);
+    instance_init_default_fields(inst);
     Value instv = value_instance(inst);
     cp_instance_release(inst);
     cp_cleanup_push(cleanup_value_free, &instv);
@@ -1299,7 +1726,8 @@ int cp_builtin_id_for_name(const char *name, int len) {
         "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
         "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error",
         "bytes", "tuple", "set", "range", "add", "remove", "discard", "contains",
-        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr"
+        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr",
+        "property", "isinstance", "classof"
     };
     for (int i = 0; i < CP_BI_COUNT; i++)
         if ((int)strlen(names[i]) == len && strncmp(name, names[i], (size_t)len) == 0)
@@ -1312,7 +1740,8 @@ const char *cp_builtin_name(int id) {
         "print", "input", "int", "float", "str", "type", "len", "argc", "arg",
         "substr", "push", "keys", "chr", "ord", "spawn", "exit", "error",
         "bytes", "tuple", "set", "range", "add", "remove", "discard", "contains",
-        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr"
+        "set_add", "set_remove", "set_discard", "set_contains", "raw_setattr",
+        "property", "isinstance", "classof"
     };
     if (id < 0 || id >= CP_BI_COUNT) return "?";
     return names[id];
@@ -1331,14 +1760,14 @@ static void append_iter_values(Value src, const char *fn,
     #define APPEND_ONE(val) do { \
         Value _iv = (val); \
         if (as_set) { \
-            if (!value_hashable(_iv)) { \
+            if (!value_hashable_ex(_iv, line, 0)) { \
                 const char *_it = cp_value_type_name(_iv); \
                 value_free(_iv); value_free(*out); \
                 cp_report("Error line %d: %s() elements must be hashable, got %s\n", \
                           line, fn, _it); \
                 cp_abort(); \
             } \
-            int _r = value_set_add(out, _iv); \
+            int _r = value_set_add_unchecked_ex(out, _iv, line, 0); \
             if (_r < 0) { value_free(*out); \
                 cp_report("Error line %d: %s() cannot add element\n", line, fn); \
                 cp_abort(); } \
@@ -1346,6 +1775,25 @@ static void append_iter_values(Value src, const char *fn,
             value_array_push(out, _iv); \
         } \
     } while (0)
+
+    if (src.type == VAL_INSTANCE) {
+        int found = 0;
+        Value res = call_instance_hook(src, "__iter__", 8, NULL, 0,
+                                       line, 0, &found);
+        if (found) {
+            if (res.type == VAL_INSTANCE) {
+                value_free(res);
+                value_free(*out);
+                cp_report("Error line %d: %s() __iter__() must return an iterable value\n",
+                          line, fn);
+                cp_abort();
+            }
+            cp_cleanup_push(cleanup_value_free, &res);
+            append_iter_values(res, fn, out, as_set, line);
+            cp_cleanup_pop(1);
+            return;
+        }
+    }
 
     switch (src.type) {
         case VAL_STRING:
@@ -1409,7 +1857,7 @@ static Value core_input(Value *args, int argc, int line) {
         cp_report("Error line %d: input() takes at most 1 argument (prompt)\n", line);
         cp_abort();
     }
-    if (argc == 1) value_print(args[0]);
+    if (argc == 1) cp_print_value_ex(args[0], line, 0);
     fflush(stdout);
 
     int cap = 64, len = 0, c, got = 0;
@@ -1580,7 +2028,7 @@ static Value core_bytes(Value *args, int argc, int line) {
         return out;
     }
     if (v.type == VAL_ARRAY || v.type == VAL_TUPLE || v.type == VAL_SET ||
-        v.type == VAL_RANGE) {
+        v.type == VAL_RANGE || v.type == VAL_INSTANCE) {
         Value items = value_collection(VAL_ARRAY);
         append_iter_values(v, "bytes", &items, 0, line);
         int n = value_collection_length(items);
@@ -1673,13 +2121,13 @@ static Value core_set_add(Value *args, int argc, const char *name, int line) {
         cp_abort();
     }
     Value v = args[1];
-    if (!value_hashable(v)) {
+    if (!value_hashable_ex(v, line, 0)) {
         const char *got = cp_value_type_name(v);
         cp_report("Error line %d: %s() element must be hashable, got %s\n",
                   line, name, got);
         cp_abort();
     }
-    int r = value_set_add(&s, value_copy(v));
+    int r = value_set_add_unchecked_ex(&s, value_copy(v), line, 0);
     if (r < 0) {
         cp_report("Error line %d: %s() cannot add element\n", line, name);
         cp_abort();
@@ -1697,7 +2145,8 @@ static Value core_set_remove(Value *args, int argc, const char *name, int line) 
         cp_abort();
     }
     Value v = args[1];
-    int removed = value_set_contains(s, v) ? value_set_remove(s, v) : 0;
+    int removed = value_set_contains_ex(s, v, line, 0)
+        ? value_set_remove_ex(s, v, line, 0) : 0;
     if (!removed) {
         cp_report("Error line %d: %s(): value not found in set\n", line, name);
         cp_abort();
@@ -1714,7 +2163,8 @@ static Value core_set_discard(Value *args, int argc, const char *name, int line)
                   line, name, got);
         cp_abort();
     }
-    if (value_set_contains(s, args[1])) value_set_remove(s, args[1]);
+    if (value_set_contains_ex(s, args[1], line, 0))
+        value_set_remove_ex(s, args[1], line, 0);
     return value_nil();
 }
 
@@ -1811,12 +2261,66 @@ static Value core_ord(Value *args, int argc, int line) {
     return value_nil();
 }
 
+static int value_is_property_callable(Value v) {
+    return v.type == VAL_FUNC || v.type == VAL_VM_FUNC ||
+           v.type == VAL_BOUND_METHOD;
+}
+
+static Value core_property(Value *args, int argc, int line) {
+    if (argc < 1 || argc > 2) {
+        cp_report("Error line %d: property() requires 1 or 2 arguments (getter [, setter])\n",
+                  line);
+        cp_abort();
+    }
+    if (!value_is_property_callable(args[0])) {
+        const char *got = cp_value_type_name(args[0]);
+        cp_report("Error line %d: property() requires a callable getter, got %s\n",
+                  line, got);
+        cp_abort();
+    }
+    if (argc == 2 && !value_is_property_callable(args[1])) {
+        const char *got = cp_value_type_name(args[1]);
+        cp_report("Error line %d: property() requires a callable setter, got %s\n",
+                  line, got);
+        cp_abort();
+    }
+    PropertyObj *prop = cp_property_new(value_copy(args[0]),
+                                       argc == 2 ? value_copy(args[1]) : value_nil());
+    Value out = value_property(prop);
+    cp_property_release(prop);
+    return out;
+}
+
+static Value core_isinstance(Value *args, int argc, int line) {
+    bi_need_args("isinstance", 2, argc, line);
+    if (args[1].type != VAL_CLASS || !args[1].klass) {
+        const char *got = cp_value_type_name(args[1]);
+        cp_report("Error line %d: isinstance() second argument must be a class, got %s\n",
+                  line, got);
+        cp_abort();
+    }
+    if (args[0].type != VAL_INSTANCE || !args[0].inst || !args[0].inst->klass)
+        return value_bool(0);
+    for (ClassObj *cur = args[0].inst->klass; cur; cur = cur->parent)
+        if (cur == args[1].klass) return value_bool(1);
+    return value_bool(0);
+}
+
+static Value core_classof(Value *args, int argc, int line) {
+    bi_need_args("classof", 1, argc, line);
+    if (args[0].type == VAL_INSTANCE && args[0].inst && args[0].inst->klass)
+        return value_class(args[0].inst->klass);
+    if (args[0].type == VAL_CLASS && args[0].klass)
+        return value_class(args[0].klass);
+    return value_nil();
+}
+
 Value cp_builtin_core(int id, Value *args, int argc, int line) {
     switch (id) {
         case CP_BI_PRINT:
             for (int i = 0; i < argc; i++) {
                 if (i > 0) printf(" ");
-                value_print(args[i]);
+                cp_print_value_ex(args[i], line, 0);
             }
             printf("\n");
             return value_nil();
@@ -1830,7 +2334,7 @@ Value cp_builtin_core(int id, Value *args, int argc, int line) {
         case CP_BI_STR: {
             bi_need_args("str", 1, argc, line);
             int len = 0;
-            char *t = cp_value_to_text(args[0], &len);
+            char *t = cp_value_to_text_ex(args[0], line, 0, &len);
             Value out = value_string(t, len);
             free(t);
             return out;
@@ -1913,6 +2417,12 @@ Value cp_builtin_core(int id, Value *args, int argc, int line) {
         case CP_BI_SET_DISCARD: return core_set_discard(args, argc, "discard", line);
         case CP_BI_CONTAINS:
         case CP_BI_SET_CONTAINS: return core_contains(args, argc, line);
+        case CP_BI_PROPERTY:
+            return core_property(args, argc, line);
+        case CP_BI_ISINSTANCE:
+            return core_isinstance(args, argc, line);
+        case CP_BI_CLASSOF:
+            return core_classof(args, argc, line);
         case CP_BI_RAW_SETATTR: {
             bi_need_args("raw_setattr", 3, argc, line);
             Value obj = args[0], name = args[1];
@@ -1978,6 +2488,82 @@ static Value builtin_spawn(Node *call, Env *env) {
                                call->arg_count - 1, env, call->line);
 }
 
+typedef struct {
+    int kind;            /* 1 = attr, 2 = method */
+    AttrEntry *attr;
+    MethodEntry *method;
+    ClassObj *owner;
+} MemberLookup;
+
+static int class_lookup_member(ClassObj *start, const char *name, int name_len,
+                               MemberLookup *out) {
+    for (ClassObj *cur = start; cur; cur = cur->parent) {
+        AttrEntry *a = cp_class_find_own_attr(cur, name, name_len);
+        if (a) {
+            out->kind = 1;
+            out->attr = a;
+            out->method = NULL;
+            out->owner = cur;
+            return 1;
+        }
+        MethodEntry *m = cp_class_find_own_method(cur, name, name_len);
+        if (m) {
+            out->kind = 2;
+            out->attr = NULL;
+            out->method = m;
+            out->owner = cur;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int property_callable(Value v) {
+    return v.type == VAL_FUNC || v.type == VAL_VM_FUNC ||
+           v.type == VAL_BOUND_METHOD;
+}
+
+static Value invoke_property_getter(Value self, PropertyObj *prop,
+                                    const char *clsname,
+                                    const char *name, int name_len,
+                                    int line, int col) {
+    cp_error_pos_set(line, col);
+    if (!prop) {
+        cp_report("Error line %d: invalid property '%.*s' on \"%s\"\n",
+                  line, name_len, name, clsname ? clsname : "?");
+        cp_abort();
+    }
+    if (!property_callable(prop->getter)) {
+        const char *got = cp_value_type_name(prop->getter);
+        cp_report("Error line %d: property '%.*s' on \"%s\" has no callable getter (got %s)\n",
+                  line, name_len, name, clsname ? clsname : "?", got);
+        cp_abort();
+    }
+    Value args[1] = { self };
+    return eval_call_value(prop->getter, args, 1, line);
+}
+
+static void invoke_property_setter(Value self, PropertyObj *prop,
+                                   Value value, const char *clsname,
+                                   const char *name, int name_len,
+                                   int line, int col) {
+    cp_error_pos_set(line, col);
+    if (!prop || prop->setter.type == VAL_NIL) {
+        cp_report("Error line %d: property '%.*s' on instance of \"%s\" has no setter\n",
+                  line, name_len, name, clsname ? clsname : "?");
+        cp_abort();
+    }
+    if (!property_callable(prop->setter)) {
+        const char *got = cp_value_type_name(prop->setter);
+        cp_report("Error line %d: property '%.*s' on \"%s\" has no callable setter (got %s)\n",
+                  line, name_len, name, clsname ? clsname : "?", got);
+        cp_abort();
+    }
+    Value args[2] = { self, value };
+    Value res = eval_call_value(prop->setter, args, 2, line);
+    value_free(res);
+}
+
 /* ambil anggota `o.nama` dari nilai modul/dictionary/native */
 Value cp_member_get(Value o, const char *name, int name_len, int line, int col) {
     cp_error_pos_set(line, col);
@@ -1997,10 +2583,27 @@ Value cp_member_get(Value o, const char *name, int name_len, int line, int col) 
         }
         Value *field = cp_instance_get_field(inst, name, name_len);
         if (field) return value_copy(*field);
-        ClassObj *owner = NULL;
-        MethodEntry *m = cp_class_find_method(inst->klass, name, name_len, &owner);
-        if (m)
-            return make_bound_method_value(m->fn, o, owner, 0, name, name_len);
+        MemberLookup lk;
+        if (class_lookup_member(inst->klass, name, name_len, &lk)) {
+            const char *cname = inst->klass->name ? inst->klass->name : "?";
+            if (lk.kind == 1) {
+                if (lk.attr->value.type == VAL_PROPERTY) {
+                    if (!lk.attr->value.prop) {
+                        cp_report("Error line %d: invalid property '%.*s' on \"%s\"\n",
+                                  line, name_len, name, cname);
+                        cp_abort();
+                    }
+                    return invoke_property_getter(o, lk.attr->value.prop,
+                                                  cname, name, name_len,
+                                                  line, col);
+                }
+                return value_copy(lk.attr->value);
+            }
+            if (lk.method->is_static)
+                return value_copy(lk.method->fn);
+            return make_bound_method_value(lk.method->fn, o, lk.owner, 0,
+                                           name, name_len);
+        }
         Value getattr_hook;
         if (instance_find_method_value(o, "__getattr__", 11, &getattr_hook)) {
             cp_cleanup_push(cleanup_value_free, &getattr_hook);
@@ -2022,10 +2625,25 @@ Value cp_member_get(Value o, const char *name, int name_len, int line, int col) 
             cp_report("Error line %d: invalid class\n", line);
             cp_abort();
         }
-        ClassObj *owner = NULL;
-        MethodEntry *m = cp_class_find_method(klass, name, name_len, &owner);
-        if (m)
-            return make_bound_method_value(m->fn, value_nil(), owner, 1, name, name_len);
+        MemberLookup lk;
+        if (class_lookup_member(klass, name, name_len, &lk)) {
+            const char *cname = klass->name ? klass->name : "?";
+            if (lk.kind == 1) {
+                if (lk.attr->value.type == VAL_PROPERTY) {
+                    if (!lk.attr->value.prop) {
+                        cp_report("Error line %d: invalid property '%.*s' on \"%s\"\n",
+                                  line, name_len, name, cname);
+                        cp_abort();
+                    }
+                    return value_property(lk.attr->value.prop);
+                }
+                return value_copy(lk.attr->value);
+            }
+            if (lk.method->is_static)
+                return value_copy(lk.method->fn);
+            return make_bound_method_value(lk.method->fn, value_nil(),
+                                           lk.owner, 1, name, name_len);
+        }
         cp_report("Error line %d: class \"%s\" has no member \"%.*s\"\n",
                   line, klass->name ? klass->name : "?", name_len, name);
         cp_abort();
@@ -2092,14 +2710,26 @@ void cp_member_set(Value obj, const char *name, int name_len, Value rhs,
             cp_report("Error line %d: invalid instance\n", line);
             cp_abort();
         }
+        MemberLookup lk;
+        if (obj.inst->klass &&
+            class_lookup_member(obj.inst->klass, name, name_len, &lk) &&
+            lk.kind == 1 && lk.attr->value.type == VAL_PROPERTY) {
+            const char *cname = obj.inst->klass->name ? obj.inst->klass->name : "?";
+            invoke_property_setter(obj, lk.attr->value.prop, rhs, cname,
+                                   name, name_len, line, col);
+            return;
+        }
         cp_instance_set_field_copy(obj.inst, name, name_len, rhs);
         return;
     }
     if (obj.type == VAL_CLASS) {
         ClassObj *klass = obj.klass;
-        cp_report("Error line %d: cannot assign member '%.*s' on class \"%s\" (classes are immutable)\n",
-                  line, name_len, name, klass && klass->name ? klass->name : "?");
-        cp_abort();
+        if (!klass) {
+            cp_report("Error line %d: invalid class\n", line);
+            cp_abort();
+        }
+        cp_class_set_attr(klass, name, name_len, value_copy(rhs));
+        return;
     }
     if (obj.type == VAL_DICT) {
         Value *hook = value_dict_get(obj, "__setattr__", 11);
@@ -2704,27 +3334,28 @@ Value cp_set_method_core(Value set, const char *name, int len,
     int is_contains = name_is(name, len, "contains");
     Value v = args[0];
     if (is_contains)
-        return value_bool(value_set_contains(set, v));
+        return value_bool(value_set_contains_ex(set, v, line, 0));
     if (is_add) {
-        if (!value_hashable(v)) {
+        if (!value_hashable_ex(v, line, 0)) {
             const char *got = cp_value_type_name(v);
             cp_report("Error line %d: set.add() element must be hashable, got %s\n",
                       line, got);
             cp_abort();
         }
-        value_set_add(&set, value_copy(v));
+        value_set_add_unchecked_ex(&set, value_copy(v), line, 0);
         return value_nil();
     }
     if (is_remove) {
-        int found = value_set_contains(set, v);
-        if (found) value_set_remove(set, v);
+        int found = value_set_contains_ex(set, v, line, 0);
+        if (found) value_set_remove_ex(set, v, line, 0);
         if (!found) {
             cp_report("Error line %d: set.remove(): value not found in set\n", line);
             cp_abort();
         }
         return value_nil();
     }
-    if (value_set_contains(set, v)) value_set_remove(set, v);
+    if (value_set_contains_ex(set, v, line, 0))
+        value_set_remove_ex(set, v, line, 0);
     return value_nil();
 }
 
@@ -2984,32 +3615,67 @@ static int eval_class_stmt(Node *n, Env *env) {
     cp_cleanup_push(cleanup_value_free, &cls_value);
     for (int i = 0; i < n->arg_count; i++) {
         Node *m = n->args[i];
-        Value fn = value_func(m, env);
-        cp_class_add_method(klass, m->name, m->name_len, fn);
+        if (m->type == NODE_FUNC) {
+            Value fn = value_func(m, env);
+            cp_class_add_method(klass, m->name, m->name_len, fn, m->is_static);
+        } else {
+            Value v = eval_expr(m->value, env);
+            cp_cleanup_push(cleanup_value_free, &v);
+            int is_field = !m->is_static && v.type != VAL_PROPERTY;
+            cp_class_add_attr(klass, m->name, m->name_len, v, is_field);
+            v = value_nil();
+            cp_cleanup_pop(0);
+        }
     }
     env_define(env, n->name, n->name_len, value_copy(cls_value));
     cp_cleanup_pop(1);
     return SIG_NONE;
 }
 
+Value cp_super_member(ClassObj *owner, Value self, const char *name,
+                      int name_len, int line, int col) {
+    if (!owner) {
+        cp_error_pos_set(line, col);
+        cp_report("Error line %d: super can only be used inside a class method\n",
+                  line);
+        cp_abort();
+    }
+    MemberLookup lk;
+    if (!owner->parent ||
+        !class_lookup_member(owner->parent, name, name_len, &lk)) {
+        cp_error_pos_set(line, col);
+        cp_report("Error line %d: super in class \"%s\" has no member '%.*s'\n",
+                  line, owner->name ? owner->name : "?", name_len, name);
+        cp_abort();
+    }
+    if (lk.kind == 1) {
+        if (lk.attr->value.type == VAL_PROPERTY) {
+            const char *cname = owner->name ? owner->name : "?";
+            if (!lk.attr->value.prop) {
+                cp_error_pos_set(line, col);
+                cp_report("Error line %d: invalid property '%.*s' on \"%s\"\n",
+                          line, name_len, name, cname);
+                cp_abort();
+            }
+            return invoke_property_getter(self, lk.attr->value.prop, cname,
+                                          name, name_len, line, col);
+        }
+        return value_copy(lk.attr->value);
+    }
+    if (lk.method->is_static) return value_copy(lk.method->fn);
+    return make_bound_method_value(lk.method->fn, self, lk.owner, 0,
+                                   name, name_len);
+}
+
 static Value eval_super_member(Node *n) {
     if (!g_method_ctx || !g_method_ctx->owner) {
+        cp_error_pos_set(n->line, n->col);
         cp_report("Error line %d: super can only be used inside a class method\n",
                   n->line);
         cp_abort();
     }
-    ClassObj *owner = g_method_ctx->owner;
-    ClassObj *found_owner = NULL;
-    MethodEntry *m = cp_class_find_method(owner->parent, n->name, n->name_len,
-                                          &found_owner);
-    if (!m) {
-        cp_report("Error line %d: super in class \"%s\" has no member '%.*s'\n",
-                  n->line, owner->name ? owner->name : "?",
-                  n->name_len, n->name);
-        cp_abort();
-    }
-    return make_bound_method_value(m->fn, g_method_ctx->self, found_owner, 0,
-                                   n->name, n->name_len);
+    return cp_super_member(g_method_ctx->owner, g_method_ctx->self,
+                           n->name, n->name_len, n->line, n->col);
 }
 
 static Value eval_expr(Node *n, Env *env) {
@@ -3076,7 +3742,7 @@ static Value eval_expr(Node *n, Env *env) {
         case NODE_UNARY: {
             if (n->op == TOK_AWAIT) return eval_await(n, env);
             Value v = eval_expr(n->operand, env);
-            if (n->op == TOK_NOT) return value_bool(!is_truthy(v));
+            if (n->op == TOK_NOT) return value_bool(!is_truthy_ex(v, n->line, n->col));
             if (v.type != VAL_NUMBER && v.type != VAL_FLOAT) {
                 cp_report("Error line %d: unary '-' requires a number, got %s\n",
                           n->line, cp_value_type_name(v));
@@ -3102,7 +3768,7 @@ static Value eval_expr(Node *n, Env *env) {
     }
 }
 
-int cp_value_truthy(Value c) {
+int cp_value_truthy_ex(Value c, int line, int col) {
     switch (c.type) {
         case VAL_NIL: return 0;
         case VAL_BOOL:
@@ -3117,15 +3783,38 @@ int cp_value_truthy(Value c) {
             int64_t n = 0;
             return value_range_length(c, &n) ? n > 0 : 1;
         }
+        case VAL_INSTANCE: {
+            int found = 0;
+            Value res = call_instance_hook(c, "__len__", 7, NULL, 0,
+                                           line, col, &found);
+            if (!found) return 1;
+            if (res.type != VAL_NUMBER) {
+                const char *got = cp_value_type_name(res);
+                value_free(res);
+                cp_error_pos_set(line, col);
+                cp_report("Error line %d: __len__() must return a number, got %s\n",
+                          line, got);
+                cp_abort();
+            }
+            int truth = res.ival != 0;
+            value_free(res);
+            return truth;
+        }
         default: return 1;
     }
 }
 
-static int is_truthy(Value c) {
-    int t = cp_value_truthy(c);
+int cp_value_truthy(Value c) {
+    return cp_value_truthy_ex(c, 0, 0);
+}
+
+static int is_truthy_ex(Value c, int line, int col) {
+    int t = cp_value_truthy_ex(c, line, col);
     value_free(c);
     return t;
 }
+
+
 
 /* jalankan blok di scope anak; berhenti kalau ada break/continue/return */
 static int eval_block(Node *block, Env *env) {
@@ -3363,6 +4052,21 @@ static CP_NOINLINE int eval_with(Node *n, Env *env) {
 }
 
 static int eval_for_iterable(Node *n, Env *env, Value items) {
+    if (items.type == VAL_INSTANCE) {
+        int found = 0;
+        Value res = call_instance_hook(items, "__iter__", 8, NULL, 0,
+                                       n->line, n->col, &found);
+        if (found) {
+            value_free(items);
+            if (res.type == VAL_INSTANCE) {
+                value_free(res);
+                cp_report("Error line %d: __iter__() must return an iterable value\n",
+                          n->line);
+                cp_abort();
+            }
+            return eval_for_iterable(n, env, res);
+        }
+    }
     if (items.type == VAL_DICT) {
         int count = value_collection_length(items);
         Value *keys = calloc((size_t)(count ? count : 1), sizeof(Value));
@@ -3518,13 +4222,13 @@ static int eval_stmt(Node *n, Env *env) {
             module_import(n, env);
             return SIG_NONE;
         case NODE_IF: {
-            int truthy = is_truthy(eval_expr(n->cond, env));
+            int truthy = is_truthy_ex(eval_expr(n->cond, env), n->line, n->col);
             if (truthy && n->then_branch) return eval_block(n->then_branch, env);
             if (!truthy && n->else_branch) return eval_block(n->else_branch, env);
             return SIG_NONE;
         }
         case NODE_WHILE: {
-            while (is_truthy(eval_expr(n->cond, env))) {
+            while (is_truthy_ex(eval_expr(n->cond, env), n->line, n->col)) {
                 cp_co_sigint_check();
                 int sig = eval_block(n->then_branch, env);
                 if (sig == SIG_BREAK) break;
@@ -3564,7 +4268,7 @@ static void exec_top(Node *stmt, Env *env, int echo) {
                     if (v.sval) fwrite(v.sval, 1, (size_t)v.slen, stdout);
                     printf("\"\n");
                 }
-                else if (v.type != VAL_NIL) { value_print(v); printf("\n"); }
+                else if (v.type != VAL_NIL) { cp_print_value_ex(v, stmt->line, stmt->col); printf("\n"); }
                 value_free(v);
                 return;
             }

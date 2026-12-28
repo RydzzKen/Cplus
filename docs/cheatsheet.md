@@ -35,6 +35,11 @@ Ringkasan sintaks dan fitur C+ v2.1.0. Untuk penjelasan lebih panjang dan contoh
 - [Modul secret](#modul-secret)
 - [Modul inquirer (paket external)](#modul-inquirer-paket-external)
 - [Modul cptorch (paket external)](#modul-cptorch-paket-external)
+- [Modul beautifulsoup (paket external)](#modul-beautifulsoup-paket-external)
+- [Modul qrcode (paket external)](#modul-qrcode-paket-external)
+- [Modul validator (paket external)](#modul-validator-paket-external)
+- [Modul template (paket external)](#modul-template-paket-external)
+- [Modul redis (paket external)](#modul-redis-paket-external)
 - [Waktu dan tanggal](#waktu-dan-tanggal)
 - [Multiprocessing](#multiprocessing)
 - [Threading](#threading)
@@ -131,9 +136,11 @@ print("Halo, ${nama}!")
 | Fungsi | `fn(x) { return x * 2 }` |
 | Task | `let t = async fn() { return 42 }()` |
 | Class / instance | `class A { ... }`, `A(...)`; `type(A)` = `"class"`, `type(A())` = `"A"` |
+| Property | `property(getter [, setter])`; `type(A.prop)` = `"property"` |
 
 Kondisi memakai truthiness: `false`, `nil`, angka nol, string/bytes kosong, dan
-array/dictionary/tuple/set/range kosong dianggap salah; nilai lainnya dianggap benar. `and` dan
+array/dictionary/tuple/set/range kosong dianggap salah; instance dengan hook `__len__` memakai
+hasil hook itu; nilai lainnya dianggap benar. `and` dan
 `or` melakukan short-circuit dan mengembalikan salah satu operand, sehingga bisa dipakai untuk
 nilai default:
 
@@ -217,7 +224,8 @@ print(r[0], r[-1], len(r), 5 in r)
   Indeks, indeks negatif, dan iterasi didukung; `+` menggabungkan tuple dan `*` mengulangnya.
 - `set` mutable dan memakai semantik referensi seperti array/dictionary. Buat dengan `set()` atau
   `set(iterable)` (tidak ada literal `{...}` untuk set). Elemen harus hashable: `nil`, boolean,
-  angka, float, string, bytes, range, atau tuple yang seluruh elemennya hashable. Metode/global:
+  angka, float, string, bytes, range, tuple yang seluruh elemennya hashable, atau instance class
+  yang memiliki hook `__hash__`. Metode/global:
   `s.add(v)` / `add(s, v)`, `s.remove(v)` / `remove(s, v)` (error kalau absen),
   `s.discard(v)` / `discard(s, v)`, dan `s.contains(v)` / `contains(s, v)`.
 - `range(stop)`, `range(start, stop)`, dan `range(start, stop, step)` menghasilkan nilai `range`
@@ -402,23 +410,71 @@ print(k, Kucing, k.bicara)    # <instance Kucing> <class Kucing> <bound method K
 print(await k.tunggu())       # Mimi
 ```
 
-- `class Nama [extends Parent] { ... }` hanya di level top-level; body hanya berisi `fn`/`async fn`
-  dengan nama unik. Parent boleh nama class atau member modul (mis. `extends lib.Dasar`).
-- `self` wajib menjadi parameter pertama setiap method. Method bisa punya default/kwargs dan
-  `async`; `__init__` sinkron, dipanggil otomatis oleh `Nama(...)`, dan harus mengembalikan `nil`.
-- Field instance dinamis (`self.x = v`). Membaca `obj.x` mencari field instance → method
-  class/parent → `__getattr__` → error. Menulis `obj.x = v` memanggil `__setattr__` bila ada;
-  `raw_setattr(obj, "x", v)` melewati hook tersebut.
+```cplus
+class Suhu {
+  _c = 0
+  skala = "C"
+  static jumlah = 0
+  static fn buat(c) { Suhu.jumlah = Suhu.jumlah + 1; return Suhu(c) }
+  c = property(fn(self) { return self._c }, fn(self, v) { self._c = v })
+  f = property(fn(self) { return self._c * 2 })
+  fn __init__(self, c = 0) { self._c = c }
+  fn __str__(self) { return str(self.c) + self.skala }
+  fn __add__(self, lain) { return Suhu(self.c + lain.c) }
+  fn __eq__(self, lain) { return isinstance(lain, Suhu) and self.c == lain.c }
+  fn __hash__(self) { return self.c }
+  fn __len__(self) { return self.c }
+  fn __iter__(self) { return [self._c, self._c * 2] }
+}
+
+let a = Suhu.buat(3)
+let b = Suhu(3)
+a.c = 4
+print(a, a.f, Suhu.jumlah)       # 4C 8 1
+print(a == Suhu(4), a + b)       # true 7C
+print(len(a), a in [Suhu(4)])    # 4 true
+```
+
+- `class Nama [extends Parent] { ... }` hanya di level top-level; parent boleh nama class atau
+  member modul (mis. `extends lib.Dasar`). Body boleh berisi `fn`, `async fn`, `static fn`,
+  `static async fn`, field default `nama = expr`, dan class attribute `static nama = expr`.
+  Nama member harus unik; `static` tetap contextual sehingga `static = expr` adalah field bernama
+  `static`; `static __init__` ditolak.
+- `self` wajib menjadi parameter pertama setiap method non-static. Method bisa punya default/kwargs
+  dan `async`; `__init__` sinkron, dipanggil otomatis oleh `Nama(...)`, dan harus mengembalikan
+  `nil`. Method static tidak menerima `self` implisit dan dapat dipanggil lewat class atau instance.
+- Field default dievaluasi saat deklarasi class lalu di-deep-clone untuk tiap instance sehingga
+  nilai mutable tidak berbagi referensi antar-instance. Inheritance diterapkan dari parent ke child
+  dengan deklarasi child menang; method atau class attribute child menghapus field default warisan
+  dengan nama sama. `Kelas.nama = nilai` mengubah/menambah class attribute pada class itu tanpa
+  memutasi parent.
+- Membaca `obj.x` mencari field instance → class attribute/property → method class/parent →
+  `__getattr__` → error. Menulis `obj.x = nilai` memanggil `__setattr__` bila ada; tanpa hook itu
+  property setter pada rantai parent dipanggil lebih dulu, lalu field ditulis. Property tanpa setter
+  error. `raw_setattr(obj, "x", v)` menulis field langsung tanpa `__setattr__` atau setter property.
+- `property(getter [, setter])` menyimpan descriptor class dengan getter `(self)` dan opsional
+  setter `(self, nilai)` yang keduanya harus callable. Descriptor bukan field default;
+  `type(Kelas.prop)` adalah `"property"`.
 - Akses method lewat instance menghasilkan bound method; lewat class menghasilkan unbound method.
-  `super.m(...)` mencari mulai parent defining class dan mengikat `self` yang sama.
+  `super.member` mencari mulai parent defining class dan menangani method (tetap mengikat `self`),
+  method static, class attribute, dan property getter.
 - Hook instance: `__init__`, `__getattr__`, `__setattr__`, `__len__`, `__getindex__`,
   `__setindex__`, `__enter__`, `__exit__`. `with` memanggil `__exit__(self, err)` dengan `nil` atau
   pesan error (sama seperti dictionary).
+- Hook teks/operator: `__str__` (wajib string; dipakai `print`, `str`, interpolasi, penggabungan
+  string, dan cetak koleksi bertingkat), `__eq__`/`__ne__`/`__hash__` (hash wajib angka), operator
+  `+`, `-`, `*`, `/`, `%` dan `<`, `<=`, `>`, `>=` lewat `__add__`, `__sub__`, `__mul__`,
+  `__truediv__`, `__mod__`, `__lt__`, `__le__`, `__gt__`, `__ge__` beserta reverse `__r...__`.
+  `__iter__` dipakai `for`/iterasi; `__len__` juga menentukan truthiness instance (wajib angka).
+  Kesamaan struktural/membership tuple dan set memanggil hook elemen instance.
 - Profil objek: `type(instance)` = nama class, `type(class)` = `"class"`, `type(bound method)` =
-  `"function"`. Instance/class/bound method memakai `==` identitas, unhashable (tidak bisa jadi key
-  dictionary/set), dan tidak bisa di-JSON atau di-marshal multiprocessing.
-- Class immutable saat ini (`Kelas.x = ...` error). Privasi member hanya konvensi `_nama`; batas
-  API modul tetap lewat `export` (`export class` didukung).
+  `"function"`, `type(property)` = `"property"`. `isinstance(x, Kelas)` memeriksa instance termasuk
+  subclass dan argumen kedua wajib class; `classof(x)` mengembalikan class instance atau class itu
+  sendiri, `nil` untuk nilai lain. Instance/class/bound method/property memakai `==` identitas
+  (kecuali instance dengan `__eq__`), dan instance hanya hashable bila punya `__hash__`.
+- Instance/class/bound method/property tidak bisa di-JSON, CSV, atau di-marshal multiprocessing.
+  Privasi member hanya konvensi `_nama`; batas API modul tetap lewat `export` (`export class`
+  didukung).
 
 ## Error: try, catch, dan finally
 
@@ -477,9 +533,12 @@ try {
 | `int(x)` | Ubah ke integer; `nil` jika tidak bisa |
 | `float(x)` | Ubah angka/string desimal ke float; `nil` jika tidak bisa |
 | `str(x)` | Ubah nilai ke string; untuk bytes menyalin byte mentah apa adanya |
-| `type(x)` | Nama tipe: `number`, `float`, `string`, `bytes`, `boolean`, `nil`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, `class`, nama class untuk instance, atau `module` |
+| `type(x)` | Nama tipe: `number`, `float`, `string`, `bytes`, `boolean`, `nil`, `array`, `dictionary`, `tuple`, `set`, `range`, `function`, `task`, `class`, `property`, nama class untuk instance, atau `module` |
+| `property(getter [, setter])` | Buat descriptor properti dari getter `(self)` dan opsional setter `(self, nilai)` |
+| `isinstance(x, Kelas)` | `true` bila `x` instance `Kelas` atau subclass-nya; argumen kedua wajib class |
+| `classof(x)` | Class dari instance atau class itu sendiri; `nil` untuk nilai lain |
 | `spawn(fn, ...)` | Jadwalkan fungsi biasa atau bound method sebagai coroutine; hasilnya `task` |
-| `raw_setattr(obj, nama, nilai)` | Tulis field instance tanpa memanggil `__setattr__`; error bila bukan instance |
+| `raw_setattr(obj, nama, nilai)` | Tulis field instance tanpa memanggil `__setattr__` atau setter property; error bila bukan instance |
 | `len(x)` | Panjang string/bytes, jumlah elemen array/tuple/set, jumlah key dictionary, jumlah angka range, atau hasil hook `__len__` instance |
 | `substr(s, mulai, jumlah)` | Ambil potongan string atau bytes; indeks mulai dari 0 |
 | `push(array, nilai)` | Tambah `nilai` di akhir array |
@@ -1331,6 +1390,152 @@ cptorch.shutdown()
   `UnknownHandle`, `UnsupportedDtype`, `UnsupportedOp`, `ModelNotFound`, `UnsafeModelFormat`,
   `BackendUnavailable`, `InternalError`. `doctor([opts])` tidak melempar error saat start gagal.
 
+## Modul beautifulsoup (paket external)
+
+Paket registry `beautifulsoup` menyediakan parser HTML ringan pure C+ dengan query DOM dan selector
+CSS sederhana. Pasang dengan `cplus install beautifulsoup`; source-nya ada di
+[`cplus-registry/packages/beautifulsoup`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/beautifulsoup).
+
+```cplus
+import "beautifulsoup"
+
+let soup = beautifulsoup.parse("<html><body><h1>Halo</h1><p class='desc'>Teks</p><a href='/x'>Tautan</a></body></html>")
+let judul = soup.find("h1")
+print(judul.text)
+print(soup.find("p", {"class": "desc"}).text)
+for link in soup.select("a[href]") {
+  print(link.text, link.attr("href"))
+}
+```
+
+- `parse(html)` mengembalikan objek soup/root.
+- Pencarian: `find(name [, attrs])` → node pertama atau `nil`, `find_all(name [, attrs])` → array
+  node, `select(selector)` → array node, `select_one(selector)` → node atau `nil`.
+- Selector mendukung tag, `.class`, `#id`, `[attr]`, `[attr=value]`, descendant (spasi), dan
+  gabungan dengan koma.
+- Node: `text`/`get_text()`, `attr(name)`, `get_html()`, `parent()`, `children()`,
+  `append(child)`, `remove([child])`.
+
+## Modul qrcode (paket external)
+
+Paket registry `qrcode` adalah generator QR Code pure C+ (byte mode, versi 1–6) dengan output
+ASCII, SVG, dan PNG. Pasang dengan `cplus install qrcode`; source-nya ada di
+[`cplus-registry/packages/qrcode`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/qrcode).
+
+```cplus
+import "qrcode"
+
+let qr = qrcode.create("https://example.com", {
+  "error_correction": "H",
+  "border": 4,
+  "size": 512
+})
+print(qrcode.info(qr))
+print(qrcode.to_ascii(qr))
+let svg = qrcode.to_svg(qr, {"scale": 6})
+qrcode.save(qr, "kode.svg")
+qrcode.save(qr, "kode.png", {"format": "png"})
+print(qrcode.decode(qr))
+```
+
+- `create(data [, opts])` membuat objek QR; opsi `error_correction` `"L"`/`"M"`/`"Q"`/`"H"`
+  (default `"M"`), `border` (default `4`), `size` untuk target ukuran output.
+- `save(qr, path [, opts])` menulis `.svg`/`.png` (format ditebak dari ekstensi atau opsi
+  `format`); `to_svg(qr [, opts])` dan `to_ascii(qr)` untuk render; `info(qr)` mengembalikan teks
+  informasi versi/ukuran/EC/mask.
+- Opsi render: `scale`, `border`, `dark`, `light`.
+- `decode(source)` hanya membaca balik objek QR buatan modul ini; decode dari file gambar belum
+  didukung.
+
+## Modul validator (paket external)
+
+Paket registry `validator` memvalidasi nilai `dictionary`/`array` dengan schema deklaratif dan
+error ber-path. Pasang dengan `cplus install validator`; source-nya ada di
+[`cplus-registry/packages/validator`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/validator).
+
+```cplus
+import "validator"
+
+let schema = validator.object({
+  "name": validator.string({"required": true, "min": 1, "max": 50}),
+  "age": validator.integer({"min": 0}),
+  "role": validator.enum(["admin", "user"], {"default": "user"}),
+  "tags": validator.array({"item": validator.string({"min": 1})})
+})
+let r = validator.check(schema, {"name": "Budi", "age": 20, "tags": ["cplus", "cli"]})
+if r["ok"] {
+  print(r["value"])
+} else {
+  print(r["errors"])
+}
+```
+
+- Rule: `string`, `number`, `integer`, `bool`, `array`, `enum(values [, opts])`, `any`;
+  komposit `object(fields [, opts])` dan `list(rule [, opts])`.
+- Opsi umum: `required`, `default`; string/array: `min`, `max`, `len`, string juga `pattern`
+  (regex); number/integer: `min`, `max`; array: `item` untuk rule elemen.
+- `check(schema, value [, path])` mengembalikan `{"ok", "errors", "value"}`; `value` berisi hasil
+  ternormalisasi termasuk `default`. Tiap error berisi `path`, `rule`, `message`, dan `got`.
+
+## Modul template (paket external)
+
+Paket registry `template` adalah engine template subset Mustache untuk teks dan HTML. Pasang
+dengan `cplus install template`; source-nya ada di
+[`cplus-registry/packages/template`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/template).
+
+```cplus
+import "template"
+
+let tpl = "Halo {{name}} {{#admin}}(admin){{/admin}}"
+print(template.render(tpl, {"name": "Budi", "admin": true}))
+
+let page = "<h1>{{title}}</h1><ul>{{#items}}<li>{{.}}</li>{{/items}}</ul>"
+print(template.render(page, {"title": "Buah", "items": ["Apel", "Jeruk"]}))
+print(template.render("{{{html}}}", {"html": "<b>tebal</b>"}))
+
+let c = template.compile("Hi {{user.name}}")
+print(template.render_compiled(c, {"user": {"name": "Ana"}}))
+```
+
+- Interpolasi `{{name}}` di-escape HTML; raw pakai `{{{name}}}`/`{{& name}}`.
+- Section `{{#show}}...{{/show}}`, inverted `{{^items}}kosong{{/items}}`, loop array, dot path
+  `{{user.name}}`, item aktif `{{.}}`, dan komentar `{{! ...}}`.
+- Helper `template.escape(value)` dan `template.raw(value)`; `compile` +
+  `render_compiled(c [, context])` untuk render berulang.
+- `nil`, `false`, dan array kosong dianggap falsey untuk section.
+
+## Modul redis (paket external)
+
+Paket registry `redis` adalah client Redis protokol RESP dasar di atas modul registry `socket`.
+Pasang dependency dulu (`cplus install socket`), lalu `cplus install redis`; paket memerlukan C+
+`>=2.1.0` dan `socket >=0.2.0`. Source-nya ada di
+[`cplus-registry/packages/redis`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/redis).
+
+```cplus
+import "redis"
+
+let r = redis.connect("127.0.0.1", 6379, {"timeout": 5})
+if r == nil {
+  print("gagal konek:", redis.last_error())
+  exit(1)
+}
+print(r.ping())
+r.set("nama", "cplus")
+print(r.get("nama"))
+r.incr("counter")
+r.expire("nama", 60)
+print(r.ttl("nama"), r.exists("nama"))
+print(r.command(["SET", "k", "v", "EX", "30"]))
+r.close()
+```
+
+- `connect(host [, port [, opts]])` membuka koneksi TCP (default port `6379`; `opts.timeout` dalam
+  detik); kegagalan mengembalikan `nil` dan `redis.last_error()`.
+- Method client: `ping([message])`, `get`, `set`, `del`, `incr`, `expire(key, seconds)`,
+  `exists`, `ttl`, `command(args)` (array argumen string/angka), dan `close()`.
+- Error RESP atau error koneksi membuat method mengembalikan `nil`; pesan terakhir dibaca lewat
+  `client.last_error()`.
+
 ## Waktu dan tanggal
 
 ```cplus
@@ -1393,8 +1598,9 @@ arr.close(); v.close()
 - `Process(target, args [, name [, method]])`: `start`, `join`, `is_alive`, `terminate`, `kill`,
   `close`, `pid`, `exitcode`, `error()`, `daemon`, `name`. Target boleh closure pada `fork`.
 - `Queue([maxsize])`: `put(v [, timeout_ms])`, `get([timeout_ms])`, `empty()`, `qsize()`, `close()`.
-  Nilai harus JSON-marshallable; `bytes`, `tuple`, `set`, `range`, serta class/instance/bound method
-  ditolak dengan error jelas. `pipe()` menghasilkan `[a, b]` dengan `send`/`recv`/`poll`/`close`.
+  Nilai harus JSON-marshallable; `bytes`, `tuple`, `set`, `range`, serta
+  class/instance/bound method/property ditolak dengan error jelas. `pipe()` menghasilkan `[a, b]`
+  dengan `send`/`recv`/`poll`/`close`.
 - `Pool(n)`: `map`, `starmap`, `apply`, `close`, `join`, `terminate`, `with`. Worker di-fork per
   pemanggilan map/starmap/apply, jadi target boleh closure dan tidak ada worker persisten.
 - Sync lintas proses: `Lock()`, `Event()`, `Semaphore(n)`, `Barrier(n)`; semua timeout dalam milidetik.
@@ -1410,7 +1616,7 @@ arr.close(); v.close()
   `forkserver` saat ini memakai jalur worker spawn dengan fd bersih, bukan server persisten.
   Marshal multiprocessing (Queue/Pipe/Pool/Manager) belum mendukung `bytes`, `tuple`, `set`, atau
   `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`. Class,
-  instance, dan bound method juga tidak dapat di-marshal.
+  instance, bound method, dan property juga tidak dapat di-marshal.
 - `fork` hanya sah saat runtime tenang (tidak ada coroutine non-main aktif, job worker pool tertunda,
   atau supervisor aktif); pelanggaran adalah error keras. Bahasa C+ sudah memiliki `class` untuk
   OOP, tetapi subclassing `Process`/`Pool` (`class X(Process)`) belum tersedia. Builtin
@@ -1589,9 +1795,11 @@ Catatan: `.cpc` tervalidasi versi/build/arsitektur; cache stale/corrupt/read-onl
 - Modul `regex` memakai POSIX ERE: tanpa lazy quantifier, lookaround, named group, atau `\d`;
   pola/teks (string atau bytes) tidak boleh mengandung byte NUL dan tidak ada batas waktu eksekusi.
 - Literal string menolak byte NUL; gunakan literal `bytes` (`b"..."`) atau nilai `bytes` runtime.
-- OOP: class hanya top-level, single inheritance, tanpa class attribute/static method,
-  metaclass, abstract/interface, operator overload, `isinstance`/`classof`, atau cycle collector.
-  Member privat hanya konvensi `_nama`, class immutable, dan instance/class/bound method tidak
-  dapat dihash, di-JSON, atau di-marshal multiprocessing. `class X(Process)` belum didukung.
+- OOP: class hanya top-level, single inheritance, tanpa metaclass, abstract/interface, atau cycle
+  collector. Class attribute/method (`static`), field default per-instance, `property`,
+  `isinstance`/`classof`, dan hook operator/protokol sudah tersedia; member privat hanya konvensi
+  `_nama`. Instance hanya hashable jika memiliki `__hash__`; class/bound method/property unhashable
+  serta instance/class/bound method/property tidak dapat di-JSON, CSV, atau di-marshal
+  multiprocessing. `class X(Process)` belum didukung.
 - Tidak ada operator pangkat; gunakan `math.pow`.
 - C+ saat ini baru diuji dan dirilis untuk Linux (x86_64/aarch64); belum ada build Windows native.

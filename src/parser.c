@@ -556,29 +556,74 @@ static Node *parse_class(Parser *p, Token *tok) {
     skip_newlines(p);
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         Token *mt = peek(p);
-        Node *method = NULL;
+        Node *member = NULL;
+        int is_static_decl = 0;
+        if (is_contextual(mt, "static")) {
+            /* `static` is contextual: `static = expr` tetap field bernama static. */
+            Token *next = p->pos + 1 < p->count ? &p->tokens[p->pos + 1] : NULL;
+            if (!(next && next->type == TOK_ASSIGN)) {
+                advance(p); /* static */
+                is_static_decl = 1;
+                mt = peek(p);
+            }
+        }
+
         if (mt->type == TOK_FUNC && p->pos + 1 < p->count &&
             p->tokens[p->pos + 1].type == TOK_IDENT) {
             advance(p);
-            method = parse_function_mode(p, mt, 1, 0, 1);
+            member = parse_function_mode(p, mt, 1, 0, !is_static_decl);
+            member->is_static = is_static_decl;
+            if (is_static_decl && member->name && member->name_len == 8 &&
+                memcmp(member->name, "__init__", 8) == 0) {
+                cp_report("Parse error line %d: method '__init__' cannot be static\n",
+                          mt->line);
+                cp_abort();
+            }
         } else if (mt->type == TOK_ASYNC && p->pos + 2 < p->count &&
                    p->tokens[p->pos + 1].type == TOK_FUNC &&
                    p->tokens[p->pos + 2].type == TOK_IDENT) {
             advance(p); /* async */
             advance(p); /* fn */
-            method = parse_function_mode(p, mt, 1, 1, 1);
+            member = parse_function_mode(p, mt, 1, 1, !is_static_decl);
+            member->is_static = is_static_decl;
+            if (is_static_decl && member->name && member->name_len == 8 &&
+                memcmp(member->name, "__init__", 8) == 0) {
+                cp_report("Parse error line %d: method '__init__' cannot be static\n",
+                          mt->line);
+                cp_abort();
+            }
+        } else if (mt->type == TOK_IDENT && p->pos + 1 < p->count &&
+                   p->tokens[p->pos + 1].type == TOK_ASSIGN) {
+            Token *nm_tok = advance(p);
+            advance(p); /* = */
+            member = new_node(NODE_LET, nm_tok);
+            member->name = nm_tok->start;
+            member->name_len = nm_tok->length;
+            member->is_static = is_static_decl;
+            member->value = parse_expr(p);
         } else {
-            cp_report("Parse error line %d: class body may only contain fn or async fn methods, found %s\n",
-                      mt->line, token_desc(mt));
+            if (is_static_decl) {
+                cp_report("Parse error line %d: expected 'fn', 'async fn', or 'name = value' after 'static', found %s\n",
+                          mt->line, token_desc(mt));
+            } else {
+                cp_report("Parse error line %d: class body may only contain fn, async fn, or field declarations, found %s\n",
+                          mt->line, token_desc(mt));
+            }
             cp_abort();
         }
         for (int i = 0; i < n->arg_count; i++) {
             Node *prev = n->args[i];
-            if (prev->name_len == method->name_len &&
-                memcmp(prev->name, method->name, (size_t)method->name_len) == 0) {
-                cp_report("Parse error line %d: duplicate method '%.*s' in class '%.*s'\n",
-                          method->line, method->name_len, method->name,
-                          n->name_len, n->name);
+            if (prev->name_len == member->name_len &&
+                memcmp(prev->name, member->name, (size_t)member->name_len) == 0) {
+                if (prev->type == NODE_FUNC && member->type == NODE_FUNC) {
+                    cp_report("Parse error line %d: duplicate method '%.*s' in class '%.*s'\n",
+                              member->line, member->name_len, member->name,
+                              n->name_len, n->name);
+                } else {
+                    cp_report("Parse error line %d: duplicate member '%.*s' in class '%.*s'\n",
+                              member->line, member->name_len, member->name,
+                              n->name_len, n->name);
+                }
                 cp_abort();
             }
         }
@@ -586,7 +631,7 @@ static Node *parse_class(Parser *p, Token *tok) {
             cap *= 2;
             n->args = realloc(n->args, sizeof(Node *) * (size_t)cap);
         }
-        n->args[n->arg_count++] = method;
+        n->args[n->arg_count++] = member;
         skip_newlines(p);
     }
     if (!check(p, TOK_RBRACE)) {

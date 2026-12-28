@@ -142,6 +142,7 @@ static const char *mp_type_name(Value v) {
         case VAL_CLASS:    return "class";
         case VAL_INSTANCE: return "instance";
         case VAL_BOUND_METHOD: return "bound method";
+        case VAL_PROPERTY: return "property";
     }
     return "value";
 }

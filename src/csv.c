@@ -364,9 +364,10 @@ static void value_to_text(Buf *b, Value v, int line, const char *fn) {
             break;
         default:
             if (v.type == VAL_CLASS || v.type == VAL_INSTANCE ||
-                v.type == VAL_BOUND_METHOD) {
+                v.type == VAL_BOUND_METHOD || v.type == VAL_PROPERTY) {
                 const char *kind = v.type == VAL_CLASS ? "class" :
                                    v.type == VAL_INSTANCE ? "instance" :
+                                   v.type == VAL_PROPERTY ? "property" :
                                    "bound method";
                 cp_report("Error line %d: csv.%s() cannot write value of type %s "
                           "as a CSV field\n", line, fn, kind);

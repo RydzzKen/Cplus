@@ -565,6 +565,9 @@ static int json_encode(JsonBuf *b, Value v, int depth) {
         case VAL_BOUND_METHOD:
             b->err = "bound method";
             return 0;
+        case VAL_PROPERTY:
+            b->err = "property";
+            return 0;
         default: return 0;
     }
 }

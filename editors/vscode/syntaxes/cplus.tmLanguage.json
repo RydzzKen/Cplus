@@ -21,6 +21,9 @@
       "include": "#builtins"
     },
     {
+      "include": "#hooks"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -147,6 +150,9 @@
           "include": "#builtins"
         },
         {
+          "include": "#hooks"
+        },
+        {
           "include": "#keywords"
         },
         {
@@ -169,11 +175,15 @@
     },
     "builtins": {
       "name": "support.function.builtin.cplus",
-      "match": "\\b(?:print|input|int|str|type|len|substr|argc|arg|range|spawn|exit|raw_setattr)(?=\\s*\\()"
+      "match": "\\b(?:print|input|int|str|type|len|substr|argc|arg|range|spawn|exit|raw_setattr|property|isinstance|classof)(?=\\s*\\()"
+    },
+    "hooks": {
+      "name": "entity.name.function.hook.cplus",
+      "match": "\\b__(?:init|str|getattr|setattr|len|getindex|setindex|enter|exit|eq|ne|hash|lt|le|gt|ge|add|sub|mul|truediv|mod|radd|rsub|rmul|rtruediv|rmod|rlt|rle|rgt|rge|iter)__\\b"
     },
     "keywords": {
       "name": "keyword.control.cplus",
-      "match": "\\b(?:let|if|else|while|for|in|fn|async|class|extends|super|import|export|return|try|catch|finally|break|continue)\\b"
+      "match": "\\b(?:let|if|else|while|for|in|fn|async|class|extends|super|static|import|export|return|try|catch|finally|break|continue)\\b"
     },
     "constants": {
       "name": "constant.language.cplus",

@@ -20,7 +20,12 @@ Value eval_call_value_ex(Value fn, const Value *args,
 const char *cp_value_type_name(Value v);
 int cp_value_is_callable(Value v);
 char *cp_value_to_text(Value v, int *out_len);
+char *cp_value_to_text_ex(Value v, int line, int col, int *out_len);
 int cp_value_truthy(Value v);
+int cp_value_truthy_ex(Value v, int line, int col);
+int cp_value_iter_hook(Value v, Value *out, int line, int col);
+Value cp_super_member(struct ClassObj *owner, Value self,
+                      const char *name, int name_len, int line, int col);
 Value cp_binary_apply(TokenType op, Value l, Value r, int line, int col);
 Value cp_member_get(Value obj, const char *name, int name_len, int line, int col);
 void cp_member_set(Value obj, const char *name, int name_len, Value rhs, int line, int col);

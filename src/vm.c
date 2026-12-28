@@ -1399,9 +1399,9 @@ static void vm_op_define_global(Vm *vm, VmFrame *f, Instr in) {
     env_define(vm_frame_env(vm, f), s, name->slen, v);
 }
 
-static void vm_op_not(VmFrame *f) {
+static void vm_op_not(VmFrame *f, Instr in) {
     Value v = stack_pop(f);
-    int truth = cp_value_truthy(v);
+    int truth = cp_value_truthy_ex(v, in.line, in.col);
     value_free(v);
     stack_push(f, value_bool(!truth));
 }
@@ -1902,8 +1902,8 @@ static void vm_op_make_class(Vm *vm, VmFrame *f, Instr in) {
     Proto *proto = f->proto;
     int count = in.a;
     if (count < 0 || count > 100000)
-        vm_error(in.line, in.col, "jumlah method class bytecode tidak valid");
-    int total = 1 + 2 * count;
+        vm_error(in.line, in.col, "jumlah anggota class bytecode tidak valid");
+    int total = 1 + 3 * count;
     if (f->sp < total)
         vm_error(in.line, in.col, "bytecode VM stack underflow");
     Value *items = calloc((size_t)total, sizeof(Value));
@@ -1935,16 +1935,24 @@ static void vm_op_make_class(Vm *vm, VmFrame *f, Instr in) {
         cp_abort();
     }
     for (int i = 0; i < count; i++) {
-        int pn = 1 + 2 * i;
-        int pf = 2 + 2 * i;
-        Value *mv = &items[total - 1 - pn];
-        Value *fv = &items[total - 1 - pf];
+        Value *mv = &items[total - 1 - (1 + 3 * i)];
+        Value *kv = &items[total - 1 - (2 + 3 * i)];
+        Value *fv = &items[total - 1 - (3 + 3 * i)];
         if (mv->type != VAL_STRING && mv->type != VAL_BYTES) {
-            cp_report("Error line %d: nama method class bytecode tidak valid\n",
+            cp_error_pos_set(in.line, in.col);
+            cp_report("Error line %d: nama anggota class bytecode tidak valid\n",
                       in.line);
             cp_abort();
         }
-        if (fv->type != VAL_FUNC && fv->type != VAL_VM_FUNC) {
+        if (kv->type != VAL_NUMBER || kv->ival < 0 || kv->ival > 3) {
+            cp_error_pos_set(in.line, in.col);
+            cp_report("Error line %d: jenis anggota class bytecode tidak valid\n",
+                      in.line);
+            cp_abort();
+        }
+        if (kv->ival <= 1 &&
+            fv->type != VAL_FUNC && fv->type != VAL_VM_FUNC) {
+            cp_error_pos_set(in.line, in.col);
             cp_report("Error line %d: method class bytecode bukan fungsi\n",
                       in.line);
             cp_abort();
@@ -1953,9 +1961,17 @@ static void vm_op_make_class(Vm *vm, VmFrame *f, Instr in) {
     ClassObj *klass = cp_class_new(namev->sval ? namev->sval : "",
                                    namev->slen, parent);
     for (int i = 0; i < count; i++) {
-        Value *mv = &items[total - 1 - (1 + 2 * i)];
-        Value *fv = &items[total - 1 - (2 + 2 * i)];
-        cp_class_add_method(klass, mv->sval ? mv->sval : "", mv->slen, *fv);
+        Value *mv = &items[total - 1 - (1 + 3 * i)];
+        Value *kv = &items[total - 1 - (2 + 3 * i)];
+        Value *fv = &items[total - 1 - (3 + 3 * i)];
+        if (kv->ival <= 1) {
+            cp_class_add_method(klass, mv->sval ? mv->sval : "", mv->slen,
+                                *fv, kv->ival == 1);
+        } else {
+            int is_field = kv->ival == 2 && fv->type != VAL_PROPERTY;
+            cp_class_add_attr(klass, mv->sval ? mv->sval : "", mv->slen,
+                              *fv, is_field);
+        }
         *fv = value_nil();
     }
     Value cls_value = value_class(klass);
@@ -1963,7 +1979,6 @@ static void vm_op_make_class(Vm *vm, VmFrame *f, Instr in) {
     cp_cleanup_pop(1);
     stack_push(f, cls_value);
 }
-
 static void vm_op_super_member(VmFrame *f, Instr in) {
     Proto *proto = f->proto;
     const Value *name = proto_const(proto, in.a, in.line, in.col);
@@ -1973,24 +1988,11 @@ static void vm_op_super_member(VmFrame *f, Instr in) {
                   in.line);
         cp_abort();
     }
-    ClassObj *owner = f->method_owner;
-    ClassObj *found_owner = NULL;
-    MethodEntry *m = cp_class_find_method(owner->parent,
-                                          name->sval ? name->sval : "",
-                                          name->slen, &found_owner);
-    if (!m) {
-        cp_error_pos_set(in.line, in.col);
-        cp_report("Error line %d: super in class \"%s\" has no member '%.*s'\n",
-                  in.line, owner->name ? owner->name : "?",
-                  name->slen, name->sval ? name->sval : "");
-        cp_abort();
-    }
-    Value out = vm_make_bound_method(m->fn, f->method_self, found_owner, 0,
-                                     name->sval ? name->sval : "",
-                                     name->slen);
+    Value out = cp_super_member(f->method_owner, f->method_self,
+                                name->sval ? name->sval : "", name->slen,
+                                in.line, in.col);
     stack_push(f, out);
 }
-
 static void vm_op_array_or_tuple(VmFrame *f, Instr in) {
     int count = in.a;
     if (count < 0 || count > f->sp)
@@ -2067,7 +2069,7 @@ static void vm_op_interp(VmFrame *f, Instr in) {
         f->stack[start + i] = value_nil();
         cp_cleanup_push(vm_cleanup_value_free, &v);
         int tlen = 0;
-        char *txt = cp_value_to_text(v, &tlen);
+        char *txt = cp_value_to_text_ex(v, in.line, in.col, &tlen);
         cp_cleanup_pop(1);
         while (len + tlen + 1 > cap) {
             cap *= 2;
@@ -2221,6 +2223,13 @@ static void vm_op_iter_init(Vm *vm, VmFrame *f, Instr in) {
         vm_error(in.line, in.col, "slot iterasi bytecode di luar batas");
     Value iter = stack_pop(f);
     cp_cleanup_push(vm_cleanup_value_free, &iter);
+    if (iter.type == VAL_INSTANCE) {
+        Value hooked = value_nil();
+        if (cp_value_iter_hook(iter, &hooked, in.line, in.col)) {
+            value_free(iter);
+            iter = hooked;
+        }
+    }
     Value stored = value_nil();
     cp_cleanup_push(vm_cleanup_value_free, &stored);
     int64_t count = -1;
@@ -2828,21 +2837,21 @@ static void vm_exec_run(Vm *vm, Value *result_out) {
                 vm_op_neg(vm, f, in);
                 break;
             case OP_NOT:
-                vm_op_not(f);
+                vm_op_not(f, in);
                 break;
             case OP_JUMP:
                 f->ip = in.a;
                 break;
             case OP_JUMP_IF_FALSE: {
                 Value v = stack_pop(f);
-                int truth = cp_value_truthy(v);
+                int truth = cp_value_truthy_ex(v, in.line, in.col);
                 value_free(v);
                 if (!truth) f->ip = in.a;
                 break;
             }
             case OP_JUMP_IF_TRUE: {
                 Value v = stack_pop(f);
-                int truth = cp_value_truthy(v);
+                int truth = cp_value_truthy_ex(v, in.line, in.col);
                 value_free(v);
                 if (truth) f->ip = in.a;
                 break;

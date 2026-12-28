@@ -72,6 +72,7 @@ struct Node {
     const char *name;
     int name_len;
     int is_async;        /* NODE_FUNC: call schedules a coroutine */
+    int is_static;       /* member class: static fn/attr */
     int is_exported;     /* deklarasi top-level diawali `export` */
     Node *value;
 

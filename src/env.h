@@ -24,7 +24,8 @@ typedef enum {
     VAL_VM_FUNC,
     VAL_CLASS,
     VAL_INSTANCE,
-    VAL_BOUND_METHOD
+    VAL_BOUND_METHOD,
+    VAL_PROPERTY
 } ValueType;
 
 /* Id fungsi bawaan global yang bisa dipakai sebagai nilai (mis. `let f = len`).
@@ -60,6 +61,9 @@ enum {
     CP_BI_SET_DISCARD,
     CP_BI_SET_CONTAINS,
     CP_BI_RAW_SETATTR,
+    CP_BI_PROPERTY,
+    CP_BI_ISINSTANCE,
+    CP_BI_CLASSOF,
     CP_BI_COUNT
 };
 
@@ -69,6 +73,7 @@ struct Collection;
 struct ClassObj;
 struct Instance;
 struct BoundMethod;
+struct PropertyObj;
 
 typedef struct {
     ValueType type;
@@ -86,6 +91,7 @@ typedef struct {
     struct ClassObj *klass;       /* VAL_CLASS */
     struct Instance *inst;        /* VAL_INSTANCE */
     struct BoundMethod *bound;    /* VAL_BOUND_METHOD */
+    struct PropertyObj *prop;     /* VAL_PROPERTY */
 } Value;
 
 Value value_number(int64_t v);
@@ -109,6 +115,7 @@ Value *value_dict_get(Value dict, const char *key, int len);
 Value *value_dict_get_bytes(Value dict, const char *key, int len);
 int value_collection_length(Value v);
 Value *value_collection_at(Value v, int index);
+int value_collection_remove_at(Value v, int index);
 const char *value_collection_key(Value v, int index);
 int value_collection_key_length(Value v, int index);
 int value_collection_key_is_bytes(Value v, int index);

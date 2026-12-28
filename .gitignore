@@ -28,3 +28,7 @@
 
 # bytecode cache Fase 4 (jangan ignore *.cpc global: artefak compile -o bisa disengaja)
 .cpcache/
+__pycache__
+
+# Other
+.codegraph/

@@ -923,7 +923,20 @@ static void compile_stmt(FnCompiler *fc, Node *n) {
                      proto_add_const(fc->proto,
                                      value_string(m->name, m->name_len)),
                      0, 0, 0, m);
-                compile_function(fc, m);
+                int kind;
+                if (m->type == NODE_FUNC) {
+                    kind = m->is_static ? 1 : 0;
+                    emit(fc, OP_CONST,
+                         proto_add_const(fc->proto, value_number(kind)),
+                         0, 0, 0, m);
+                    compile_function(fc, m);
+                } else {
+                    kind = m->is_static ? 3 : 2;
+                    emit(fc, OP_CONST,
+                         proto_add_const(fc->proto, value_number(kind)),
+                         0, 0, 0, m);
+                    compile_expr(fc, m->value);
+                }
             }
             emit(fc, OP_MAKE_CLASS, n->arg_count,
                  add_name_const(fc, n->name, n->name_len), 0, 0,

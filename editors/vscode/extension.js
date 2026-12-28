@@ -3,8 +3,17 @@ const { spawn } = require("child_process");
 
 const KEYWORDS = [
   "let", "fn", "if", "else", "while", "for", "in", "return", "import",
-  "export", "class", "extends", "super", "async", "await",
+  "export", "class", "extends", "super", "static", "async", "await",
   "try", "catch", "finally", "break", "continue", "and", "or", "not",
+];
+
+const HOOKS = [
+  "__init__", "__str__", "__getattr__", "__setattr__", "__len__",
+  "__getindex__", "__setindex__", "__enter__", "__exit__",
+  "__eq__", "__ne__", "__hash__", "__lt__", "__le__", "__gt__", "__ge__",
+  "__add__", "__sub__", "__mul__", "__truediv__", "__mod__",
+  "__radd__", "__rsub__", "__rmul__", "__rtruediv__", "__rmod__",
+  "__rlt__", "__rle__", "__rgt__", "__rge__", "__iter__",
 ];
 
 const BUILTINS = [
@@ -19,7 +28,10 @@ const BUILTINS = [
   { name: "arg", params: ["index"], detail: "Get a script argument" },
   { name: "range", params: ["stop"], detail: "Range for a for loop" },
   { name: "exit", params: ["code"], detail: "Stop the program with a status code" },
-  { name: "raw_setattr", params: ["object", "name", "value"], detail: "Set an instance field without __setattr__" },
+  { name: "raw_setattr", params: ["object", "name", "value"], detail: "Set an instance field without __setattr__ or property setter" },
+  { name: "property", params: ["getter", "setter"], detail: "Create a property descriptor from getter and optional setter" },
+  { name: "isinstance", params: ["value", "class"], detail: "Check whether a value is an instance of a class or subclass" },
+  { name: "classof", params: ["value"], detail: "Get the class of an instance or a class itself" },
 ];
 
 const MODULES = {
@@ -77,6 +89,16 @@ const SNIPPETS = [
     label: "class extends",
     insertText: "class ${1:Name} extends ${2:Base} {\n\t$0\n}",
     detail: "C+ class with inheritance",
+  },
+  {
+    label: "static fn",
+    insertText: "static fn ${1:name}(${2:args}) {\n\t$0\n}",
+    detail: "C+ static class method",
+  },
+  {
+    label: "property",
+    insertText: "${1:name} = property(fn(self) {\n\treturn ${2:self._${1:name}}\n}, fn(self, value) {\n\tself._${1:name} = value\n})",
+    detail: "C+ property descriptor",
   },
   {
     label: "try finally",
@@ -281,6 +303,12 @@ function provideCompletions(document, position) {
       builtin.params,
       `C+ built-in: ${builtin.detail}`,
     ));
+  }
+
+  for (const hook of HOOKS) {
+    const item = new vscode.CompletionItem(hook, vscode.CompletionItemKind.Method);
+    item.detail = "C+ instance hook";
+    items.push(item);
   }
 
   for (const name of Object.keys(MODULES)) {

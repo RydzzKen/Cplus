@@ -5641,7 +5641,7 @@ expect_err "OOP: privat tetap ditolak dari cache" "does not export member 'Dasar
 "$CPLUS" compile "$OOP_TMP/dasar.cp" -o "$OOP_TMP/dasar.cpc"
 expect_eq "OOP: compile/execute .cpc" "$OOP_BASIC_EXPECTED" \
     "$("$CPLUS" execute "$OOP_TMP/dasar.cpc" 2>&1)"
-expect_eq "OOP: format .cpc versi 3" "3" \
+expect_eq "OOP: format .cpc versi 4" "4" \
     "$(python3 -c "import sys; b=open(sys.argv[1],'rb').read(); o=b.find(b'CPC\\0'); print(int.from_bytes(b[o+4:o+8],'little'))" "$OOP_TMP/dasar.cpc")"
 cp "$OOP_TMP/dasar.cpc" "$OOP_TMP/versi2.cpc"
 python3 -c "p='$OOP_TMP/versi2.cpc'; b=bytearray(open(p,'rb').read()); o=b.find(b'CPC\\0'); b[o+4]=2; open(p,'wb').write(b)"
@@ -5663,6 +5663,262 @@ for oop_cf in "$OOP_BASIC_CACHE"/*.cpc; do
 done
 expect_eq "OOP: cache corrupt fallback compile" "$OOP_BASIC_EXPECTED" \
     "$(CPLUS_NO_CACHE= CPLUS_CACHE_DIR="$OOP_BASIC_CACHE" "$CPLUS" "$OOP_TMP/dasar.cp" 2>&1)"
+
+# fitur OOP lanjutan: static, field default, property, hook, operator, isinstance/classof
+cat > "$OOP_TMP/lanjut.cp" << 'CP'
+class Dasar {
+  x = 1
+  daftar = [1, {"a": [2]}]
+  label = "dasar"
+  static versi = 1
+  static fn buat(v) { return Dasar(v) }
+  static async fn naik() { Dasar.versi = Dasar.versi + 1; return Dasar.versi }
+  fn __init__(self, v = 5) { self.v = v }
+  fn nilai(self) { return self.v + self.x }
+  fn nama(self) { return self.label + ":" + str(self.v) }
+  fn __str__(self) { return "Dasar(" + str(self.v) + ")" }
+  fn __eq__(self, o) { return self.v == o.v }
+  fn __ne__(self, o) { return self.v != o.v }
+  fn __hash__(self) { return self.v }
+  fn __add__(self, o) { return Dasar(self.v + self.x + o) }
+  fn __radd__(self, o) { return Dasar(o + self.v) }
+  fn __sub__(self, o) { return self.v - o }
+  fn __mul__(self, o) { return self.v * o }
+  fn __truediv__(self, o) { return (self.v * 10) / o }
+  fn __mod__(self, o) { return self.v % o }
+  fn __lt__(self, o) { return self.v < o.v }
+  fn __le__(self, o) { return self.v <= o.v }
+  fn __gt__(self, o) { return self.v > o.v }
+  fn __ge__(self, o) { return self.v >= o.v }
+  fn __len__(self) { return self.v }
+  fn __iter__(self) { return [self.v, self.v + 1] }
+}
+let a = Dasar(3)
+let b = Dasar(3)
+let c = Dasar(7)
+print(a, a.nilai(), Dasar.buat(9).nilai())
+print(Dasar.versi, await Dasar.naik(), Dasar.versi)
+let d = Dasar(4)
+print(d.buat(6).nilai(), Dasar(6).nilai())
+print(a == b, a != b, a == c)
+print((a + 2), (2 + a), c - 2, c * 3, c / 2, c % 4)
+print(a < c, a <= b, c > a, c >= b)
+print(a in [Dasar(7), Dasar(3)], Dasar(99) in [a])
+print(3 in Dasar(3), 4 in Dasar(3), 5 in Dasar(3), contains(Dasar(3), 4))
+let st = set([a, b, c])
+print(len(st), contains(st, Dasar(3)), contains(st, Dasar(99)))
+if Dasar(0) { print("T") } else { print("F") }
+if Dasar(2) { print("T") } else { print("F") }
+for n in Dasar(4) { print("iter", n) }
+class Teks {
+  fn __init__(self, v) { self.v = v }
+  fn __str__(self) { return "T" + str(self.v) }
+}
+let tx = Teks(3)
+print("x" + tx, "y${tx}", str(tx))
+a.daftar[1].a[0] = 9
+let a2 = Dasar(8)
+print(a.daftar, a2.daftar)
+print(type(a), type(Dasar), isinstance(a, Dasar), isinstance(a, Dasar))
+class Turunan extends Dasar {
+  x = 2
+  fn __init__(self, v) { super.__init__(v) }
+  fn nilai(self) { return super.nilai() + 100 }
+}
+let t = Turunan(1)
+print(t.x, t.nilai(), isinstance(t, Dasar), isinstance(t, Turunan), isinstance(a, Turunan))
+print(classof(a), classof(Dasar), classof(1))
+class Suhu {
+  _c = 0
+  c = property(fn(self) { return self._c }, fn(self, v) { self._c = v })
+  f = property(fn(self) { return self._c * 2 })
+  fn __str__(self) { return "Suhu(" + str(self._c) + ")" }
+}
+let s = Suhu()
+print(s.c, s.f)
+s.c = 5
+print(s.c, s.f, s, type(Suhu.f))
+class SuhuBaru extends Suhu {
+  fn __str__(self) { return "Baru<" + super.__str__() + ">" }
+}
+let sb = SuhuBaru()
+sb.c = 7
+print(sb.c, sb)
+class HookProp {
+  _v = 1
+  v = property(fn(self) { return self._v }, fn(self, n) { self._v = n })
+  fn __setattr__(self, k, v) {
+    if k == "v" { raw_setattr(self, "_v", v + 10) } else { raw_setattr(self, k, v) }
+  }
+}
+let hp = HookProp()
+hp.v = 2
+print(hp.v, hp._v)
+class Atas {
+  x = 1
+  arr = [1, 2]
+}
+class Bawah extends Atas {
+  x = 2
+  arr = [3]
+}
+let ba = Bawah()
+print(ba.x, ba.arr, Atas().x, Atas().arr)
+ba.arr[0] = 99
+print(Bawah().arr, Atas().arr)
+Atas.x = 10
+Atas.arr = [4]
+print(Atas().x, Bawah().x, Atas().arr, Bawah().arr)
+class FieldOverride {
+  fn m(self) { return "method" }
+}
+class ChildAttr extends FieldOverride {
+  m = 42
+}
+print(ChildAttr().m)
+class StaticAsync {
+  static n = 1
+  static async fn inc() { StaticAsync.n = StaticAsync.n + 1; return StaticAsync.n }
+}
+print(StaticAsync.n, await StaticAsync.inc(), StaticAsync.n)
+class Attrib {
+  static fn kali(x) { return x * 2 }
+}
+let at = Attrib()
+print(Attrib.kali(3), at.kali(4))
+CP
+OOP_LANJUT_EXPECTED=$(printf '%s\n' \
+    'Dasar(3) 4 10' \
+    '1 2 2' \
+    '7 7' \
+    'true false false' \
+    'Dasar(6) Dasar(5) 5 21 35 3' \
+    'true true true true' \
+    'true false' \
+    'true true false true' \
+    '2 true false' \
+    'F' \
+    'T' \
+    'iter 4' \
+    'iter 5' \
+    'xT3 yT3 T3' \
+    '[1, {a: [9]}] [1, {a: [2]}]' \
+    'Dasar class true true' \
+    '2 103 true true false' \
+    '<class Dasar> <class Dasar> nil' \
+    '0 0' \
+    '5 10 Suhu(5) property' \
+    '7 Baru<Suhu(7)>' \
+    '12 12' \
+    '2 [3] 1 [1, 2]' \
+    '[3] [1, 2]' \
+    '10 2 [4] [3]' \
+    '42' \
+    '1 2 2' \
+    '6 8')
+oop_expect_both "static, field default, property, operator, iter, isinstance/classof" "$OOP_LANJUT_EXPECTED" "$OOP_TMP/lanjut.cp"
+"$CPLUS" compile "$OOP_TMP/lanjut.cp" -o "$OOP_TMP/lanjut.cpc"
+expect_eq "OOP lanjutan: compile/execute .cpc" "$OOP_LANJUT_EXPECTED" \
+    "$("$CPLUS" execute "$OOP_TMP/lanjut.cpc" 2>&1)"
+
+cat > "$OOP_TMP/container_hook.cp" << 'CP'
+class A {
+  fn __init__(self, v) { self.v = v }
+  fn __eq__(self, o) {
+    if classof(o) != A { return false }
+    return self.v == o.v
+  }
+  fn __hash__(self) { return self.v }
+  fn __ne__(self, o) { return not (self == o) }
+}
+let a1 = A(1)
+let a2 = A(2)
+let a3 = A(1)
+print((a1,) == (a3,), (a1,) == (a2,))
+let s = set([a1, a1, a3])
+print(len(s), a1 in s, a2 in s)
+let sp = set([(a1, a2)])
+print(len(sp), (a3, A(2)) in sp, (a1, A(3)) in sp)
+class C {
+  static = 7
+  fn get(self) { return self.static }
+}
+print(C().static, C().get())
+CP
+OOP_CONTAINER_EXPECTED=$(printf '%s\n' \
+    'true false' \
+    '1 true false' \
+    '1 true false' \
+    '7 7')
+oop_expect_both "OOP: equality/hash hook dalam tuple/set dan field bernama static" \
+    "$OOP_CONTAINER_EXPECTED" "$OOP_TMP/container_hook.cp"
+
+# parser errors
+cat > "$OOP_TMP/err_static_init.cp" << 'CP'
+class A {
+  static fn __init__(self) {}
+}
+CP
+expect_err "OOP parser: static __init__ ditolak" "method '__init__' cannot be static" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_static_init.cp"
+cat > "$OOP_TMP/err_dup_member.cp" << 'CP'
+class A {
+  x = 1
+  fn x(self) {}
+}
+CP
+expect_err "OOP parser: duplicate member field/method" "duplicate member 'x' in class 'A'" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_dup_member.cp"
+cat > "$OOP_TMP/err_static_super.cp" << 'CP'
+class P { fn x(self) { return 1 } }
+class A extends P {
+  static fn m() { return super.x() }
+}
+CP
+expect_err "OOP parser: super di static method" "super can only be used as super.member inside a class method" 1 \
+    "$CPLUS" --check "$OOP_TMP/err_static_super.cp"
+cat > "$OOP_TMP/err_prop_getter.cp" << 'CP'
+class A {
+  x = property(1)
+}
+CP
+oop_expect_err_both "property getter bukan callable" "property() requires a callable getter, got number" "$OOP_TMP/err_prop_getter.cp"
+cat > "$OOP_TMP/err_prop_setter.cp" << 'CP'
+class A {
+  x = property(fn(self) { return 1 })
+}
+let a = A()
+a.x = 2
+CP
+oop_expect_err_both "property tanpa setter" "property 'x' on instance of \"A\" has no setter" "$OOP_TMP/err_prop_setter.cp"
+cat > "$OOP_TMP/err_prop_json.cp" << 'CP'
+import "json"
+class A { x = property(fn(self) { return 1 }) }
+json.stringify(A.x)
+CP
+oop_expect_err_both "JSON menolak property" "json.stringify() cannot serialize value of type property" "$OOP_TMP/err_prop_json.cp"
+cat > "$OOP_TMP/err_prop_marshal.cp" << 'CP'
+import "multiprocessing"
+class A { x = property(fn(self) { return 1 }) }
+let q = multiprocessing.Queue()
+q.put(A.x)
+CP
+oop_expect_err_both "multiprocessing menolak property" "cannot marshal value of type property" "$OOP_TMP/err_prop_marshal.cp"
+cat > "$OOP_TMP/err_hash_bad.cp" << 'CP'
+class A { fn __hash__(self) { return "x" } }
+let s = set([A()])
+CP
+oop_expect_err_both "__hash__ bukan number" "__hash__() must return a number, got string" "$OOP_TMP/err_hash_bad.cp"
+cat > "$OOP_TMP/err_str_bad.cp" << 'CP'
+class A { fn __str__(self) { return 1 } }
+print(A())
+CP
+oop_expect_err_both "__str__ bukan string" "__str__() must return a string, got number" "$OOP_TMP/err_str_bad.cp"
+cat > "$OOP_TMP/err_isinstance_target.cp" << 'CP'
+class A {}
+isinstance(A(), 1)
+CP
+oop_expect_err_both "isinstance target bukan class" "isinstance() second argument must be a class, got number" "$OOP_TMP/err_isinstance_target.cp"
 
 # parser errors
 cat > "$OOP_TMP/err_nested.cp" << 'CP'
@@ -5706,7 +5962,7 @@ class A {
   let x = 1
 }
 CP
-expect_err "OOP parser: body class invalid" "class body may only contain fn or async fn methods" 1 \
+expect_err "OOP parser: body class invalid" "class body may only contain fn, async fn, or field declarations" 1 \
     "$CPLUS" --check "$OOP_TMP/err_body.cp"
 cat > "$OOP_TMP/err_super_out.cp" << 'CP'
 let super = {"x": 1}
@@ -5777,11 +6033,6 @@ let x = 1
 class A extends x {}
 CP
 oop_expect_err_both "parent bukan class" "class 'A' can only extend another class, got number" "$OOP_TMP/err_parent.cp"
-cat > "$OOP_TMP/err_class_assign.cp" << 'CP'
-class A {}
-A.x = 1
-CP
-oop_expect_err_both "class immutable" "cannot assign member 'x' on class \"A\" (classes are immutable)" "$OOP_TMP/err_class_assign.cp"
 cat > "$OOP_TMP/err_no_init.cp" << 'CP'
 class A {}
 A(1)

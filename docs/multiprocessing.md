@@ -70,8 +70,8 @@ multiprocessing.get_context("forkserver")  # objek konteks dengan API sama
   dan menutup fd warisan selain 0/1/2 + fd worker (`forkserver` di sini bukan
   server persisten seperti CPython; lihat catatan paritas item 11).
 - Target wajib fungsi bernama top-level; argumen mengikuti batas marshal JSON
-  (nil/bool/number/float/string/array/dict; `bytes`/`tuple`/`set`/`range`, fungsi, dan
-  modul ditolak dengan nama tipenya).
+  (nil/bool/number/float/string/array/dict; `bytes`/`tuple`/`set`/`range`, fungsi,
+  class/instance/bound method/property, dan modul ditolak dengan nama tipenya).
 - **Bedakan** dengan builtin `spawn()` yang merupakan scheduler coroutine
   (`async fn ...; let task = spawn(...); await task`).
 
@@ -194,8 +194,10 @@ subclassing native tersebut.
 
 - Subclassing native `Process`/`Pool` (`class X(Process)`), termasuk
   `__init__`/override lifecycle native, belum diimplementasikan. Class bahasa C+
-  sudah tersedia untuk objek user, tetapi class/instance/bound method
-  tidak dapat di-marshal lewat Queue/Pipe/Pool/Manager.
+  sudah tersedia untuk objek user (termasuk static member, property, dan hook operator/protokol),
+  tetapi class/instance/bound method/property tidak dapat di-marshal lewat
+  Queue/Pipe/Pool/Manager. Class bahasa C+ sudah memiliki field default per-instance, class
+  attribute/method, dan descriptor; batasan di sini khusus subclassing native `Process`/`Pool`.
 - Manager hanya untuk nilai JSON-marshallable, bukan objek arbitrer.
 - Marshal multiprocessing (`Queue`/`Pipe`/`Pool`/`Manager`) belum mendukung `bytes`, `tuple`,
   `set`, atau `range`; bungkus data biner sebagai string hex/base64 atau gunakan `shared_memory`.

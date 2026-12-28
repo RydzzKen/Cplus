@@ -21,7 +21,7 @@ static Value base(ValueType t) {
     x.type = t; x.ival = 0; x.fval = 0; x.sval = NULL; x.slen = 0;
     x.fn = NULL; x.vmfn = NULL; x.env = NULL; x.collection = NULL;
     x.rstart = 0; x.rstop = 0; x.rstep = 1;
-    x.klass = NULL; x.inst = NULL; x.bound = NULL;
+    x.klass = NULL; x.inst = NULL; x.bound = NULL; x.prop = NULL;
     return x;
 }
 
@@ -211,6 +211,19 @@ Value *value_collection_at(Value v, int index) {
     if (!v.collection || index < 0 || index >= v.collection->count) return NULL;
     return &v.collection->items[index];
 }
+
+int value_collection_remove_at(Value v, int index) {
+    if ((v.type != VAL_ARRAY && v.type != VAL_TUPLE &&
+         v.type != VAL_SET) || !v.collection) return 0;
+    struct Collection *c = v.collection;
+    if (index < 0 || index >= c->count) return 0;
+    value_free(c->items[index]);
+    if (index + 1 < c->count)
+        memmove(&c->items[index], &c->items[index + 1],
+                sizeof(Value) * (size_t)(c->count - index - 1));
+    c->count--;
+    return 1;
+}
 const char *value_collection_key(Value v, int index) {
     if (v.type != VAL_DICT || !v.collection || index < 0 || index >= v.collection->count) return NULL;
     return v.collection->keys[index];
@@ -273,6 +286,7 @@ int value_equals(Value a, Value b) {
         case VAL_CLASS: return a.klass == b.klass;
         case VAL_INSTANCE: return a.inst == b.inst;
         case VAL_BOUND_METHOD: return a.bound == b.bound;
+        case VAL_PROPERTY: return a.prop == b.prop;
         case VAL_ARRAY: case VAL_DICT: return a.collection == b.collection;
         case VAL_RANGE:
             return a.rstart == b.rstart && a.rstop == b.rstop && a.rstep == b.rstep;
@@ -371,6 +385,7 @@ Value value_copy(Value v) {
     if (v.type == VAL_CLASS) cp_class_retain(v.klass);
     if (v.type == VAL_INSTANCE) cp_instance_retain(v.inst);
     if (v.type == VAL_BOUND_METHOD) cp_bound_method_retain(v.bound);
+    if (v.type == VAL_PROPERTY) cp_property_retain(v.prop);
     return v;
 }
 
@@ -392,7 +407,7 @@ Value value_clone_deep(Value v) {
         case VAL_SET: {
             Value out = value_collection(VAL_SET);
             for (int i = 0; i < value_collection_length(v); i++)
-                value_set_add(&out, value_clone_deep(v.collection->items[i]));
+                value_array_push(&out, value_clone_deep(v.collection->items[i]));
             return out;
         }
         case VAL_ARRAY: {
@@ -428,6 +443,7 @@ void value_free(Value v) {
     if (v.type == VAL_CLASS) cp_class_release(v.klass);
     if (v.type == VAL_INSTANCE) cp_instance_release(v.inst);
     if (v.type == VAL_BOUND_METHOD) cp_bound_method_release(v.bound);
+    if (v.type == VAL_PROPERTY) cp_property_release(v.prop);
     if ((v.type == VAL_ARRAY || v.type == VAL_DICT ||
          v.type == VAL_TUPLE || v.type == VAL_SET) && v.collection &&
         --v.collection->refs == 0) {
@@ -481,6 +497,9 @@ void value_print(Value v) {
                 printf("<bound method %s.%.*s>", v.bound->owner->name ? v.bound->owner->name : "?",
                        v.bound->name_len, v.bound->name ? v.bound->name : "");
             else printf("<bound method>");
+            break;
+        case VAL_PROPERTY:
+            printf("<property>");
             break;
         case VAL_MODULE: {
             const char *rt = value_response_text(v);
@@ -636,6 +655,8 @@ static int value_refs_env(Value v, Env *target, int depth) {
         int n = 0;
         for (int i = 0; i < v.klass->method_count; i++)
             n += value_refs_env(v.klass->methods[i].fn, target, depth + 1);
+        for (int i = 0; i < v.klass->attr_count; i++)
+            n += value_refs_env(v.klass->attrs[i].value, target, depth + 1);
         return n;
     }
     if (v.type == VAL_INSTANCE && v.inst && v.inst->refs == 1) {
@@ -647,6 +668,10 @@ static int value_refs_env(Value v, Env *target, int depth) {
     if (v.type == VAL_BOUND_METHOD && v.bound && v.bound->refs == 1) {
         return value_refs_env(v.bound->fn, target, depth + 1) +
                value_refs_env(v.bound->self, target, depth + 1);
+    }
+    if (v.type == VAL_PROPERTY && v.prop && v.prop->refs == 1) {
+        return value_refs_env(v.prop->getter, target, depth + 1) +
+               value_refs_env(v.prop->setter, target, depth + 1);
     }
     return 0;
 }

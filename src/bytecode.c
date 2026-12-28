@@ -394,7 +394,7 @@ uint32_t cpc_build_hash(void) {
 #else
         "|nozlib"
 #endif
-        "|cpc3";
+        "|cpc4";
     uint32_t h2 = fnv1a32(cfg, strlen(cfg));
     return h ^ (h2 * 0x9e3779b1u);
 }
