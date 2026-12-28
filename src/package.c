@@ -39,6 +39,11 @@ typedef struct {
 
 typedef struct {
     char name[MODULE_NAME_MAX + 1];
+    char constraint[MODULE_VERSION_MAX + 1];
+} ModuleDep;
+
+typedef struct {
+    char name[MODULE_NAME_MAX + 1];
     char version[MODULE_VERSION_MAX + 1];
     char commit[41];
     char checksum[17];
@@ -49,6 +54,9 @@ typedef struct {
     char author[MODULE_AUTHOR_MAX + 1];
     char author_email[MODULE_AUTHOR_EMAIL_MAX + 1];
     char license[MODULE_LICENSE_MAX + 1];
+    char requires_cplus[MODULE_VERSION_MAX + 1];
+    ModuleDep *deps;       /* metadata dependency dari registry */
+    int dep_count;
     ModuleFile *files;     /* NULL untuk manifest v1/v2 (satu file) */
     int file_count;
     int package;           /* 1 = direktori modules/<name>/ */
@@ -59,11 +67,6 @@ typedef struct {
     int count;
     int cap;
 } InstalledModules;
-
-typedef struct {
-    char name[MODULE_NAME_MAX + 1];
-    char constraint[MODULE_VERSION_MAX + 1];
-} ModuleDep;
 
 typedef struct {
     char git[PATH_MAX];
@@ -264,10 +267,19 @@ static void installed_module_clear_files(InstalledModule *m) {
     m->package = 0;
 }
 
+static void installed_module_clear_requires(InstalledModule *m) {
+    free(m->deps);
+    m->deps = NULL;
+    m->dep_count = 0;
+    m->requires_cplus[0] = '\0';
+}
+
 static void installed_modules_free(InstalledModules *modules) {
     if (!modules) return;
-    for (int i = 0; i < modules->count; i++)
+    for (int i = 0; i < modules->count; i++) {
         installed_module_clear_files(&modules->items[i]);
+        installed_module_clear_requires(&modules->items[i]);
+    }
     free(modules->items);
     modules->items = NULL;
     modules->count = modules->cap = 0;
@@ -299,19 +311,31 @@ static int installed_set(InstalledModules *modules, const char *name,
         !valid_commit(commit) || !valid_checksum(checksum))
         return 0;
     if (meta && (strlen(meta->git) >= PATH_MAX ||
-                 strlen(meta->entry) >= PATH_MAX))
+                 strlen(meta->entry) >= PATH_MAX ||
+                 strlen(meta->requires_cplus) > MODULE_VERSION_MAX ||
+                 meta->dep_count < 0 ||
+                 (meta->dep_count > 0 && !meta->deps)))
         return 0;
+    ModuleDep *deps = NULL;
+    if (meta && meta->dep_count > 0) {
+        deps = malloc(sizeof *deps * (size_t)meta->dep_count);
+        if (!deps) return 0;
+        memcpy(deps, meta->deps, sizeof *deps * (size_t)meta->dep_count);
+    }
     InstalledModule *item = installed_find(modules, name);
+    int is_new = 0;
     if (!item) {
         if (modules->count == modules->cap) {
             int next = modules->cap ? modules->cap * 2 : 8;
             InstalledModule *grown = realloc(modules->items,
                                                sizeof(*grown) * (size_t)next);
-            if (!grown) return 0;
+            if (!grown) { free(deps); return 0; }
             modules->items = grown;
             modules->cap = next;
         }
-        item = &modules->items[modules->count++];
+        item = &modules->items[modules->count];
+        memset(item, 0, sizeof *item);
+        is_new = 1;
     }
     if (snprintf(item->name, sizeof item->name, "%s", name) >= (int)sizeof item->name ||
         snprintf(item->version, sizeof item->version, "%s", version) >= (int)sizeof item->version ||
@@ -326,10 +350,23 @@ static int installed_set(InstalledModules *modules, const char *name,
         snprintf(item->author_email, sizeof item->author_email, "%s",
                  meta ? meta->author_email : "") >= (int)sizeof item->author_email ||
         snprintf(item->license, sizeof item->license, "%s",
-                 meta ? meta->license : "") >= (int)sizeof item->license)
+                 meta ? meta->license : "") >= (int)sizeof item->license ||
+        snprintf(item->requires_cplus, sizeof item->requires_cplus, "%s",
+                 meta ? meta->requires_cplus : "") >= (int)sizeof item->requires_cplus) {
+        free(deps);
+        if (is_new) memset(item, 0, sizeof *item);
         return 0;
+    }
     item->app = meta && meta->app ? 1 : 0;
     installed_module_clear_files(item);
+    installed_module_clear_requires(item);
+    item->requires_cplus[0] = '\0';
+    if (meta && meta->requires_cplus[0])
+        snprintf(item->requires_cplus, sizeof item->requires_cplus, "%s",
+                 meta->requires_cplus);
+    item->deps = deps;
+    item->dep_count = meta ? meta->dep_count : 0;
+    if (is_new) modules->count++;
     return 1;
 }
 
@@ -346,6 +383,23 @@ static int installed_assign_files(InstalledModule *item,
     return 1;
 }
 
+static int installed_dep_lists_match(const ModuleDep *a, int a_count,
+                                     const ModuleDep *b, int b_count) {
+    if (a_count != b_count) return 0;
+    for (int i = 0; i < a_count; i++) {
+        int found = 0;
+        for (int j = 0; j < b_count; j++) {
+            if (strcmp(a[i].name, b[j].name) == 0 &&
+                strcmp(a[i].constraint, b[j].constraint) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
 static int installed_metadata_matches(const InstalledModule *m,
                                       const RegistryModule *meta) {
     return strcmp(m->git, meta->git) == 0 &&
@@ -354,7 +408,10 @@ static int installed_metadata_matches(const InstalledModule *m,
            strcmp(m->description, meta->description) == 0 &&
            strcmp(m->author, meta->author) == 0 &&
            strcmp(m->author_email, meta->author_email) == 0 &&
-           strcmp(m->license, meta->license) == 0;
+           strcmp(m->license, meta->license) == 0 &&
+           strcmp(m->requires_cplus, meta->requires_cplus) == 0 &&
+           installed_dep_lists_match(m->deps, m->dep_count,
+                                     meta->deps, meta->dep_count);
 }
 
 static int installed_copy(const InstalledModules *source, InstalledModules *copy) {
@@ -364,8 +421,10 @@ static int installed_copy(const InstalledModules *source, InstalledModules *copy
     if (!copy->items) return 0;
     memcpy(copy->items, source->items, sizeof(*copy->items) * (size_t)source->count);
     copy->count = copy->cap = source->count;
-    for (int i = 0; i < copy->count; i++)
+    for (int i = 0; i < copy->count; i++) {
         copy->items[i].files = NULL;
+        copy->items[i].deps = NULL;
+    }
     for (int i = 0; i < copy->count; i++) {
         InstalledModule *m = &copy->items[i];
         if (source->items[i].files && source->items[i].file_count > 0) {
@@ -378,6 +437,18 @@ static int installed_copy(const InstalledModules *source, InstalledModules *copy
             }
             memcpy(m->files, source->items[i].files,
                    sizeof *m->files * (size_t)n);
+        }
+        if (source->items[i].deps && source->items[i].dep_count > 0) {
+            int n = source->items[i].dep_count;
+            m->deps = malloc(sizeof *m->deps * (size_t)n);
+            if (!m->deps) {
+                installed_module_clear_files(m);
+                copy->count = i;
+                installed_modules_free(copy);
+                return 0;
+            }
+            memcpy(m->deps, source->items[i].deps,
+                   sizeof *m->deps * (size_t)n);
         }
     }
     return 1;
@@ -402,8 +473,73 @@ static int manifest_file_is_module_path(const char *path, const char *name,
     return 0;
 }
 
-/* Field ke-12 manifest v3: `path=checksum;path=checksum`. String kosong
- * berarti modul satu file lama (<name>.cp). */
+static int version_constraint_check(const char *constraint, const char *version,
+                                    char *reason, size_t reason_cap);
+
+/* Field ke-13 manifest v4: `nama:constraint;nama:constraint`. String
+ * kosong berarti modul tanpa dependencies. */
+static int parse_manifest_dependencies(char *text, ModuleDep **out,
+                                       int *out_count) {
+    *out = NULL;
+    *out_count = 0;
+    if (!text[0]) return 1;
+    int cap = 4, count = 0;
+    ModuleDep *items = malloc(sizeof *items * (size_t)cap);
+    if (!items) return 0;
+    char *p = text;
+    for (;;) {
+        char *semi = strchr(p, ';');
+        if (semi) *semi = '\0';
+        char *colon = strchr(p, ':');
+        if (!colon || colon == p || !colon[1]) {
+            free(items);
+            return 0;
+        }
+        *colon = '\0';
+        const char *name = p;
+        const char *constraint = colon + 1;
+        if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX ||
+            !valid_text_field(constraint, strlen(constraint),
+                              MODULE_VERSION_MAX)) {
+            free(items);
+            return 0;
+        }
+        char reason[256];
+        if (version_constraint_check(constraint, "0.0.0", reason,
+                                     sizeof reason) == 0) {
+            free(items);
+            return 0;
+        }
+        for (int i = 0; i < count; i++) {
+            if (strcmp(items[i].name, name) == 0) {
+                free(items);
+                return 0;
+            }
+        }
+        if (count >= cap) {
+            cap *= 2;
+            ModuleDep *grown = realloc(items, sizeof *grown * (size_t)cap);
+            if (!grown) { free(items); return 0; }
+            items = grown;
+        }
+        snprintf(items[count].name, sizeof items[count].name, "%s", name);
+        snprintf(items[count].constraint, sizeof items[count].constraint, "%s",
+                 constraint);
+        count++;
+        if (!semi) break;
+        p = semi + 1;
+        if (!*p) {
+            free(items);
+            return 0;
+        }
+    }
+    *out = items;
+    *out_count = count;
+    return 1;
+}
+
+/* Field ke-12 manifest v3 (dan ke-14 v4): `path=checksum;path=checksum`.
+ * String kosong berarti modul satu file lama (<name>.cp). */
 static int parse_manifest_files(char *text, const char *name,
                                 ModuleFile **out, int *out_count,
                                 int *out_package) {
@@ -481,6 +617,7 @@ static int installed_load(const char *path, InstalledModules *modules) {
     if (strcmp(line, "CPLUS-MODULES\t1") == 0) format = 1;
     else if (strcmp(line, "CPLUS-MODULES\t2") == 0) format = 2;
     else if (strcmp(line, "CPLUS-MODULES\t3") == 0) format = 3;
+    else if (strcmp(line, "CPLUS-MODULES\t4") == 0) format = 4;
     if (!format) {
         fprintf(stderr, "cplus: module manifest '%s' has an unsupported format\n", path);
         fclose(f);
@@ -519,18 +656,18 @@ static int installed_load(const char *path, InstalledModules *modules) {
             continue;
         }
 
-        char *fields[13];
+        char *fields[16];
         int nf = 0;
         char *p = line;
         for (;;) {
-            if (nf >= 13) break;
+            if (nf >= 16) break;
             fields[nf++] = p;
             char *tab = strchr(p, '\t');
             if (!tab) break;
             *tab = '\0';
             p = tab + 1;
         }
-        if (nf != (format == 3 ? 12 : 11)) goto invalid_entry;
+        if (nf != (format == 4 ? 14 : format == 3 ? 12 : 11)) goto invalid_entry;
         RegistryModule meta;
         memset(&meta, 0, sizeof meta);
         if (!valid_name(fields[0]) || strlen(fields[0]) > MODULE_NAME_MAX ||
@@ -549,10 +686,43 @@ static int installed_load(const char *path, InstalledModules *modules) {
             goto invalid_entry;
         ModuleFile *files = NULL;
         int file_count = 0, package = 0;
-        if (format == 3 &&
-            !parse_manifest_files(fields[11], fields[0], &files, &file_count,
-                                  &package))
+        ModuleDep *deps = NULL;
+        int dep_count = 0;
+        if (format == 4) {
+            if (!valid_text_field(fields[11], strlen(fields[11]),
+                                  MODULE_VERSION_MAX)) {
+                free(files);
+                free(deps);
+                goto invalid_entry;
+            }
+            if (fields[11][0]) {
+                char reason[256];
+                if (version_constraint_check(fields[11], "0.0.0", reason,
+                                             sizeof reason) == 0) {
+                    free(files);
+                    free(deps);
+                    goto invalid_entry;
+                }
+                snprintf(meta.requires_cplus, sizeof meta.requires_cplus, "%s",
+                         fields[11]);
+            }
+            if (!parse_manifest_dependencies(fields[12], &deps, &dep_count)) {
+                free(files);
+                free(deps);
+                goto invalid_entry;
+            }
+            meta.deps = deps;
+            meta.dep_count = dep_count;
+            if (!parse_manifest_files(fields[13], fields[0], &files,
+                                      &file_count, &package)) {
+                free(deps);
+                goto invalid_entry;
+            }
+        } else if (format == 3 &&
+                   !parse_manifest_files(fields[11], fields[0], &files,
+                                         &file_count, &package)) {
             goto invalid_entry;
+        }
         snprintf(meta.git, sizeof meta.git, "%s", fields[4]);
         snprintf(meta.entry, sizeof meta.entry, "%s", fields[5]);
         meta.app = fields[6][0] == '1';
@@ -562,8 +732,10 @@ static int installed_load(const char *path, InstalledModules *modules) {
         snprintf(meta.license, sizeof meta.license, "%s", fields[10]);
         if (!installed_set(modules, fields[0], fields[1], fields[2], fields[3], &meta)) {
             free(files);
+            free(deps);
             goto invalid_entry;
         }
+        free(deps);
         InstalledModule *item = installed_find(modules, fields[0]);
         if (file_count > 0 &&
             (!item || !installed_assign_files(item, files, file_count, package))) {
@@ -597,11 +769,18 @@ static int installed_stage(const char *path, const InstalledModules *modules,
     (void)fchmod(fd, 0600);
     FILE *f = fdopen(fd, "wb");
     if (!f) { close(fd); unlink(stage); return 0; }
-    int has_files = 0;
-    for (int i = 0; i < modules->count; i++)
+    int has_files = 0, has_requires = 0;
+    for (int i = 0; i < modules->count; i++) {
         if (modules->items[i].files && modules->items[i].file_count > 0)
             has_files = 1;
-    int ok = fprintf(f, has_files ? "CPLUS-MODULES\t3\n" : "CPLUS-MODULES\t2\n") >= 0;
+        if (modules->items[i].requires_cplus[0] ||
+            modules->items[i].dep_count > 0)
+            has_requires = 1;
+    }
+    const char *header = has_requires ? "CPLUS-MODULES\t4\n" :
+                         has_files ? "CPLUS-MODULES\t3\n" :
+                                      "CPLUS-MODULES\t2\n";
+    int ok = fputs(header, f) >= 0;
     for (int i = 0; ok && i < modules->count; i++) {
         const InstalledModule *m = &modules->items[i];
         if (fprintf(f, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s",
@@ -609,7 +788,16 @@ static int installed_stage(const char *path, const InstalledModules *modules,
                     m->git, m->entry, m->app ? 1 : 0,
                     m->description, m->author, m->author_email, m->license) < 0)
             ok = 0;
-        if (ok && has_files) {
+        if (ok && has_requires) {
+            if (fprintf(f, "\t%s\t%s", m->requires_cplus, "") < 0)
+                ok = 0;
+            for (int j = 0; ok && m->deps && j < m->dep_count; j++) {
+                if (fprintf(f, "%s%s:%s", j ? ";" : "",
+                            m->deps[j].name, m->deps[j].constraint) < 0)
+                    ok = 0;
+            }
+        }
+        if (ok && (has_requires || has_files)) {
             if (fputc('\t', f) == EOF) ok = 0;
             for (int j = 0; ok && m->files && j < m->file_count; j++) {
                 if (fprintf(f, "%s%s=%s", j ? ";" : "",
@@ -1125,8 +1313,8 @@ static int version_constraint_check(const char *constraint, const char *version,
     return 1;
 }
 
-static int registry_module_check_requires(const char *name, const RegistryModule *module,
-                                          InstalledModules *installed_modules) {
+static int registry_module_check_cplus(const char *name,
+                                       const RegistryModule *module) {
 #ifdef CPLUS_VERSION
     const char *current = CPLUS_VERSION;
 #else
@@ -1142,21 +1330,30 @@ static int registry_module_check_requires(const char *name, const RegistryModule
             return 0;
         }
     }
+    return 1;
+}
+
+static int registry_module_check_requires(const char *name, const RegistryModule *module,
+                                          InstalledModules *installed_modules) {
+    if (!registry_module_check_cplus(name, module)) return 0;
     for (int i = 0; i < module->dep_count; i++) {
         const ModuleDep *dep = &module->deps[i];
         InstalledModule *inst = installed_find(installed_modules, dep->name);
         if (!inst) {
             fprintf(stderr,
-                "cplus: module '%s@%s' requires dependency '%s' %s, but it is not installed\n",
-                name, module->version, dep->name, dep->constraint);
+                "cplus: module '%s@%s' requires dependency '%s' %s, but it is not installed\n"
+                "  Run 'cplus install %s' to install it.\n",
+                name, module->version, dep->name, dep->constraint, dep->name);
             return 0;
         }
         char reason[256];
         int ok = version_constraint_check(dep->constraint, inst->version, reason, sizeof reason);
         if (ok != 1) {
             fprintf(stderr,
-                "cplus: module '%s@%s' requires dependency '%s' %s, but installed version is %s\n",
-                name, module->version, dep->name, dep->constraint, inst->version);
+                "cplus: module '%s@%s' requires dependency '%s' %s, but installed version is %s\n"
+                "  Run 'cplus update %s' to update it.\n",
+                name, module->version, dep->name, dep->constraint, inst->version,
+                dep->name);
             return 0;
         }
     }
@@ -1198,7 +1395,8 @@ static int registry_parse_dependencies(const char *doc, const char *name,
         int klen = value_collection_key_length(obj, i);
         Value *v = value_collection_at(obj, i);
         if (!key || klen <= 0 || klen > MODULE_NAME_MAX || !v || v->type != VAL_STRING ||
-            !v->sval || v->slen <= 0 || v->slen > MODULE_VERSION_MAX) {
+            !v->sval || v->slen <= 0 || v->slen > MODULE_VERSION_MAX ||
+            !valid_text_field(v->sval, (size_t)v->slen, MODULE_VERSION_MAX)) {
             fprintf(stderr, "cplus: registry entry for '%s' has an invalid dependency entry\n", name);
             free(module->deps); module->deps = NULL; module->dep_count = 0;
             value_free(obj);
@@ -1251,7 +1449,9 @@ static int registry_parse_requires_cplus(const char *doc, const char *name,
         value_free(raw);
         return 1;
     }
-    if (raw.type != VAL_STRING || !raw.sval || raw.slen <= 0 || raw.slen > MODULE_VERSION_MAX) {
+    if (raw.type != VAL_STRING || !raw.sval || raw.slen <= 0 ||
+        raw.slen > MODULE_VERSION_MAX ||
+        !valid_text_field(raw.sval, (size_t)raw.slen, MODULE_VERSION_MAX)) {
         value_free(raw);
         fprintf(stderr, "cplus: registry entry for '%s' has an invalid 'requires_cplus' field\n", name);
         return 0;
@@ -1946,7 +2146,212 @@ static int update_staged_module(const char *stage, int stage_is_dir,
     return 1;
 }
 
-int package_install(const char *name) {
+static int install_module_recursive(const char *name, int no_deps, int top_level,
+                                    const char *doc, const char *temp,
+                                    const char *home,
+                                    const char *module_dir,
+                                    const char *manifest_path,
+                                    InstalledModules *installed_modules,
+                                    const char *required_by,
+                                    const char *required_constraint,
+                                    const char **stack, int depth,
+                                    int *clone_seq) {
+    if (depth >= 64) {
+        fprintf(stderr, "cplus: dependency chain is too deep while installing '%s'\n", name);
+        return 0;
+    }
+    for (int i = 0; i < depth; i++) {
+        if (strcmp(stack[i], name) == 0) {
+            fprintf(stderr, "cplus: dependency cycle detected:");
+            for (int j = 0; j < depth; j++)
+                fprintf(stderr, " %s ->", stack[j]);
+            fprintf(stderr, " %s\n", name);
+            return 0;
+        }
+    }
+    char installed[PATH_MAX], installed_pkg[PATH_MAX];
+    if (snprintf(installed, sizeof installed, "%s/%s.cp", module_dir, name) >=
+            (int)sizeof installed ||
+        snprintf(installed_pkg, sizeof installed_pkg, "%s/%s", module_dir, name) >=
+            (int)sizeof installed_pkg) {
+        fprintf(stderr, "cplus: install path is too long\n");
+        return 0;
+    }
+    struct stat existing;
+    if (lstat(installed, &existing) == 0 || lstat(installed_pkg, &existing) == 0) {
+        fprintf(stderr, "cplus: module '%s' is already installed\n", name);
+        return 0;
+    }
+
+    RegistryModule module;
+    memset(&module, 0, sizeof module);
+    if (!registry_module_lookup(doc, name, &module)) {
+        if (top_level) {
+            Candidates candidates;
+            collect_candidates(&candidates, doc, installed_modules, module_dir);
+            print_suggestions(name, &candidates);
+            candidates_free(&candidates);
+        } else if (required_by) {
+            fprintf(stderr, "cplus: module '%s' requires dependency '%s', "
+                            "but the registry has no valid entry for it\n",
+                    required_by, name);
+        }
+        registry_module_free_files(&module);
+        return 0;
+    }
+    if (required_by && required_constraint) {
+        char reason[256];
+        int ok = version_constraint_check(required_constraint, module.version,
+                                          reason, sizeof reason);
+        if (ok != 1) {
+            fprintf(stderr,
+                    "cplus: module '%s' requires dependency '%s' %s, "
+                    "but the registry provides version %s\n",
+                    required_by, name, required_constraint, module.version);
+            registry_module_free_files(&module);
+            return 0;
+        }
+    }
+    if (!registry_module_check_cplus(name, &module)) {
+        registry_module_free_files(&module);
+        return 0;
+    }
+    stack[depth] = name;
+
+    for (int i = 0; i < module.dep_count; i++) {
+        const ModuleDep *dep = &module.deps[i];
+        InstalledModule *inst = installed_find(installed_modules, dep->name);
+        if (inst) {
+            char reason[256];
+            int ok = version_constraint_check(dep->constraint, inst->version,
+                                              reason, sizeof reason);
+            if (ok != 1) {
+                fprintf(stderr,
+                        "cplus: module '%s@%s' requires dependency '%s' %s, "
+                        "but installed version is %s\n"
+                        "  Run 'cplus update %s' to update it.\n",
+                        name, module.version, dep->name, dep->constraint,
+                        inst->version, dep->name);
+                registry_module_free_files(&module);
+                return 0;
+            }
+            continue;
+        }
+        if (no_deps) {
+            fprintf(stderr,
+                    "cplus: module '%s@%s' requires dependency '%s' %s, "
+                    "but it is not installed\n",
+                    name, module.version, dep->name, dep->constraint);
+            registry_module_free_files(&module);
+            return 0;
+        }
+        printf("Installing dependency %s (required by %s@%s)\n",
+               dep->name, name, module.version);
+        if (!install_module_recursive(dep->name, no_deps, 0, doc, temp, home,
+                                      module_dir, manifest_path,
+                                      installed_modules, name, dep->constraint,
+                                      stack, depth + 1, clone_seq)) {
+            registry_module_free_files(&module);
+            return 0;
+        }
+        inst = installed_find(installed_modules, dep->name);
+        char reason[256];
+        if (!inst || version_constraint_check(dep->constraint, inst->version,
+                                              reason, sizeof reason) != 1) {
+            fprintf(stderr,
+                    "cplus: module '%s@%s' requires dependency '%s' %s, "
+                    "but installation did not provide a matching version\n",
+                    name, module.version, dep->name, dep->constraint);
+            registry_module_free_files(&module);
+            return 0;
+        }
+    }
+
+    char app_path[PATH_MAX];
+    app_path[0] = '\0';
+    int app = 0;
+    if (module.app) {
+        app = 1;
+        if (!launcher_preflight(name, app_path, sizeof app_path)) {
+            registry_module_free_files(&module);
+            return 0;
+        }
+    }
+    int sequence = (*clone_seq)++;
+    char package_root[PATH_MAX], entry_path[PATH_MAX];
+    if (!fetch_module_entry(temp, name, &module, sequence, package_root, entry_path)) {
+        registry_module_free_files(&module);
+        return 0;
+    }
+
+    char stage[PATH_MAX], checksum[17];
+    stage[0] = '\0';
+    ModuleFile *staged_files = NULL;
+    int staged_count = 0, is_package = module.package;
+    int ok = 1;
+    if (ok && is_package) {
+        if (!stage_package_files(package_root, &module, name, module_dir, stage,
+                                 &staged_files, &staged_count, checksum)) {
+            fprintf(stderr, "cplus: failed to stage files for package '%s'\n", name);
+            ok = 0;
+        }
+    } else if (ok && !copy_to_stage(entry_path, module_dir, name, stage, sizeof stage)) {
+        fprintf(stderr, "cplus: failed to stage module '%s'\n", name);
+        ok = 0;
+    }
+    if (ok && !is_package && !checksum_file(stage, checksum)) {
+        fprintf(stderr, "cplus: could not checksum staged module '%s'\n", name);
+        unlink(stage);
+        ok = 0;
+    }
+    if (ok && !installed_set(installed_modules, name, module.version,
+                             module.commit, checksum, &module)) {
+        fprintf(stderr, "cplus: could not update module manifest in memory\n");
+        if (is_package) sys_remove_tree(stage); else unlink(stage);
+        ok = 0;
+    }
+    if (ok && is_package) {
+        InstalledModule *item = installed_find(installed_modules, name);
+        if (!item || !installed_assign_files(item, staged_files, staged_count, 1)) {
+            fprintf(stderr, "cplus: could not store package file list in manifest\n");
+            if (stage[0]) sys_remove_tree(stage);
+            ok = 0;
+        }
+    }
+    if (ok) {
+        int installed_ok = is_package ?
+            install_staged_package(stage, installed_pkg, manifest_path,
+                                   installed_modules) :
+            install_staged_module(stage, installed, manifest_path,
+                                  installed_modules);
+        if (!installed_ok) ok = 0;
+    }
+    if (ok) {
+        printf("Installed %s@%s to %s\n", name, module.version,
+               is_package ? installed_pkg : installed);
+        if (app) {
+            if (!launcher_write(app_path, name)) {
+                fprintf(stderr,
+                        "cplus: module '%s' is installed, but its command launcher "
+                        "could not be created\n", name);
+                ok = 0;
+            } else {
+                char bin_dir[PATH_MAX];
+                printf("Launcher: %s\n", app_path);
+                if (app_bin_dir(bin_dir, sizeof bin_dir) &&
+                    !path_lists_dir(bin_dir))
+                    fprintf(stderr,
+                            "cplus: warning: '%s' is not in PATH; add it to run '%s' directly\n",
+                            bin_dir, name);
+            }
+        }
+    }
+    free(staged_files);
+    registry_module_free_files(&module);
+    return ok;
+}
+
+int package_install(const char *name, int no_deps) {
     if (!valid_name(name) || strlen(name) > MODULE_NAME_MAX) {
         fprintf(stderr, "cplus: invalid module name '%s' (use an identifier: letters, numbers, '_')\n",
                 name ? name : "");
@@ -1989,91 +2394,17 @@ int package_install(const char *name) {
         installed_modules_free(&installed_modules);
         return 1;
     }
-    char registry_dir[PATH_MAX], index_path[PATH_MAX], entry_path[PATH_MAX];
-    char *doc = NULL, stage[PATH_MAX], checksum[17], app_path[PATH_MAX];
-    char package_root[PATH_MAX];
-    stage[0] = '\0';
-    RegistryModule module;
-    memset(&module, 0, sizeof module);
-    int app = 0;
+    char registry_dir[PATH_MAX], index_path[PATH_MAX];
+    char *doc = NULL;
     int ok = fetch_registry_index(temp, registry_dir, index_path, &doc);
-    if (ok && !registry_module_lookup(doc, name, &module)) {
-        Candidates candidates;
-        collect_candidates(&candidates, doc, &installed_modules, module_dir);
-        print_suggestions(name, &candidates);
-        candidates_free(&candidates);
-        ok = 0;
-    }
-    if (ok && !registry_module_check_requires(name, &module, &installed_modules))
-        ok = 0;
-    if (ok && module.app) {
-        app = 1;
-        if (!launcher_preflight(name, app_path, sizeof app_path)) ok = 0;
-    }
-    if (ok && !fetch_module_entry(temp, name, &module, 0, package_root, entry_path))
-        ok = 0;
-
-    ModuleFile *staged_files = NULL;
-    int staged_count = 0, is_package = ok && module.package;
-    if (ok && is_package) {
-        if (!stage_package_files(package_root, &module, name, module_dir, stage,
-                                 &staged_files, &staged_count, checksum)) {
-            fprintf(stderr, "cplus: failed to stage files for package '%s'\n", name);
-            ok = 0;
-        }
-    } else if (ok && !copy_to_stage(entry_path, module_dir, name, stage, sizeof stage)) {
-        fprintf(stderr, "cplus: failed to stage module '%s'\n", name);
-        ok = 0;
-    }
-    if (ok && !is_package && !checksum_file(stage, checksum)) {
-        fprintf(stderr, "cplus: could not checksum staged module '%s'\n", name);
-        unlink(stage);
-        ok = 0;
-    }
-    if (ok && !installed_set(&installed_modules, name, module.version,
-                             module.commit, checksum, &module)) {
-        fprintf(stderr, "cplus: could not update module manifest in memory\n");
-        if (is_package) sys_remove_tree(stage); else unlink(stage);
-        ok = 0;
-    }
-    if (ok && is_package) {
-        InstalledModule *item = installed_find(&installed_modules, name);
-        if (!item || !installed_assign_files(item, staged_files, staged_count, 1)) {
-            fprintf(stderr, "cplus: could not store package file list in manifest\n");
-            if (stage[0]) sys_remove_tree(stage);
-            ok = 0;
-        }
-    }
     if (ok) {
-        int installed_ok = is_package ?
-            install_staged_package(stage, installed_pkg, manifest_path,
-                                   &installed_modules) :
-            install_staged_module(stage, installed, manifest_path,
-                                  &installed_modules);
-        if (!installed_ok) ok = 0;
+        const char *stack[64];
+        int clone_seq = 0;
+        ok = install_module_recursive(name, no_deps, 1, doc, temp, home,
+                                      module_dir, manifest_path,
+                                      &installed_modules, NULL, NULL,
+                                      stack, 0, &clone_seq);
     }
-    if (ok) {
-        printf("Installed %s@%s to %s\n", name, module.version,
-               is_package ? installed_pkg : installed);
-        if (app) {
-            if (!launcher_write(app_path, name)) {
-                fprintf(stderr,
-                        "cplus: module '%s' is installed, but its command launcher "
-                        "could not be created\n", name);
-                ok = 0;
-            } else {
-                char bin_dir[PATH_MAX];
-                printf("Launcher: %s\n", app_path);
-                if (app_bin_dir(bin_dir, sizeof bin_dir) &&
-                    !path_lists_dir(bin_dir))
-                    fprintf(stderr,
-                            "cplus: warning: '%s' is not in PATH; add it to run '%s' directly\n",
-                            bin_dir, name);
-            }
-        }
-    }
-    free(staged_files);
-    registry_module_free_files(&module);
     free(doc);
     sys_remove_tree(temp);
     installed_modules_free(&installed_modules);
@@ -2873,12 +3204,22 @@ int package_show(int name_count, char *const names[]) {
                        clean ? "no"
                              : "yes (cplus update will skip without --force)");
             }
+            if (m->requires_cplus[0])
+                printf("Requires-Cplus: %s\n", m->requires_cplus);
+            if (m->dep_count > 0) {
+                printf("Dependencies: ");
+                for (int j = 0; j < m->dep_count; j++)
+                    printf("%s%s %s", j ? "; " : "",
+                           m->deps[j].name, m->deps[j].constraint);
+                printf("\n");
+            }
             if (m->author[0]) printf("Author: %s\n", m->author);
             if (m->author_email[0]) printf("Author-email: %s\n", m->author_email);
             if (m->license[0]) printf("License: %s\n", m->license);
             if (m->description[0]) printf("Description: %s\n", m->description);
             if (!m->git[0] && !m->entry[0] && !m->description[0] &&
-                !m->author[0] && !m->license[0])
+                !m->author[0] && !m->license[0] &&
+                !m->requires_cplus[0] && m->dep_count == 0)
                 printf("Metadata: unavailable (run 'cplus update %s' to refresh)\n", name);
         } else {
             printf("Status: installed (untracked; not in manifest)\n");

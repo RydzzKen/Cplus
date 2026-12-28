@@ -365,7 +365,11 @@ expect_eq "warna prompt REPL" "$expected_version - type 'exit' or press Ctrl+D t
 $(printf '\033[36m')c+>$(printf '\033[0m') bye!" "$(printf 'exit\n' | "$CPLUS")"
 expect_err "opsi tidak dikenal" "unknown option" 2 "$CPLUS" --nope
 expect_err "-e tanpa kode"      "requires code"  2 "$CPLUS" -e
-expect_err "install tanpa nama" "usage: cplus install MODULE [MODULE...]" 2 "$CPLUS" install
+expect_err "install tanpa nama" "usage: cplus install [--no-deps] MODULE [MODULE...]" 2 "$CPLUS" install
+expect_eq "install help" "Usage: cplus install [--no-deps] MODULE [MODULE...]" \
+    "$("$CPLUS" install --help | head -1)"
+expect_err "install opsi tidak dikenal" "unknown install option '--nope'" 2 \
+    "$CPLUS" install --nope
 expect_err "nama install invalid" "invalid module name" 2 "$CPLUS" install "../invalid"
 expect_err "install banyak nama diterima" "invalid module name 'bad-name'" 2 \
     "$CPLUS" install "bad-name" "../invalid"
@@ -6162,14 +6166,24 @@ rm -rf "$OOP_TMP" /tmp/cplus-oop-json.json
 # ---------- registry requires_cplus / dependencies ----------
 echo "== registry requires/dependencies =="
 REG_TMP=$(mktemp -d)
-mkdir -p "$REG_TMP/modules/fake"
+mkdir -p "$REG_TMP/modules/fake" "$REG_TMP/modules/depmod" \
+         "$REG_TMP/modules/withmods" "$REG_TMP/modules/topmod"
 cat > "$REG_TMP/modules/fake/fake.cp" << 'CP'
 fn hello() { return "ok" }
+CP
+cat > "$REG_TMP/modules/depmod/depmod.cp" << 'CP'
+fn dep() { return "dep" }
+CP
+cat > "$REG_TMP/modules/withmods/withmods.cp" << 'CP'
+fn parent() { return "parent" }
+CP
+cat > "$REG_TMP/modules/topmod/topmod.cp" << 'CP'
+fn top() { return "top" }
 CP
 git -C "$REG_TMP" init -q
 git -C "$REG_TMP" config user.email test@example.com
 git -C "$REG_TMP" config user.name Test
-git -C "$REG_TMP" add modules/fake/fake.cp
+git -C "$REG_TMP" add modules
 git -C "$REG_TMP" commit -qm init
 REG_COMMIT=$(git -C "$REG_TMP" rev-parse HEAD)
 cat > "$REG_TMP/index.json" << JSON
@@ -6203,6 +6217,57 @@ cat > "$REG_TMP/index.json" << JSON
       "commit": "$REG_COMMIT",
       "entry": "modules/fake/fake.cp",
       "requires_cplus": ">=2.0.0 <1.0.0"
+    },
+    "depmod": {
+      "git": "https://github.com/test/fake.git",
+      "version": "0.2.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/depmod/depmod.cp",
+      "description": "Modul dependency"
+    },
+    "withmods": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/withmods/withmods.cp",
+      "requires_cplus": ">=2.1.0",
+      "dependencies": {"depmod": ">=0.2.0"},
+      "description": "Modul dengan dependency"
+    },
+    "topmod": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/topmod/topmod.cp",
+      "dependencies": {"withmods": ">=1.0.0"}
+    },
+    "needhigh": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "dependencies": {"depmod": ">=9.0.0"}
+    },
+    "cyclea": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "dependencies": {"cycleb": ">=1.0.0"}
+    },
+    "cycleb": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/fake/fake.cp",
+      "dependencies": {"cyclea": ">=1.0.0"}
+    },
+    "badparent": {
+      "git": "https://github.com/test/fake.git",
+      "version": "1.0.0",
+      "commit": "$REG_COMMIT",
+      "entry": "modules/missing/missing.cp",
+      "dependencies": {"depmod": ">=0.2.0"}
     }
   }
 }
@@ -6218,7 +6283,10 @@ mkdir -p "$REG_HOME/.local/share/cplus/modules"
 expect_err "install requires_cplus too new" "requires C+ >=99.0.0" 1 \
     env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install neednew
 
-expect_err "install missing dependency" "requires dependency 'somedep' >=1.0.0, but it is not installed" 1 \
+expect_err "install --no-deps missing dependency" "requires dependency 'somedep' >=1.0.0, but it is not installed" 1 \
+    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install --no-deps needdep
+expect_err "install missing dependency tidak ada di registry" \
+    "requires dependency 'somedep', but the registry has no valid entry for it" 1 \
     env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep
 
 expect_err "install requires_cplus unsatisfied range" "requires C+ >=2.0.0 <1.0.0" 1 \
@@ -6229,8 +6297,16 @@ cat > "$REG_HOME/.local/share/cplus/modules/somedep.cp" << 'CP'
 fn x() { return 1 }
 CP
 printf 'CPLUS-MODULES\t1\nsomedep\t0.1.0\t%s\t0000000000000000\n' "$REG_COMMIT" > "$REG_HOME/.local/share/cplus/modules/.cplus-manifest"
-expect_err "install dependency version mismatch" "requires dependency 'somedep' >=1.0.0, but installed version is 0.1.0" 1 \
-    env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep
+mismatch_out=$(env HOME="$REG_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" "$CPLUS" install needdep 2>&1); mismatch_code=$?
+case "$mismatch_out" in
+    *"requires dependency 'somedep' >=1.0.0, but installed version is 0.1.0"*"Run 'cplus update somedep' to update it."*)
+        if [ "$mismatch_code" -eq 1 ]; then
+            ok "install dependency version mismatch + saran update"
+        else
+            bad "install dependency version mismatch + saran update" "exit $mismatch_code"
+        fi ;;
+    *) bad "install dependency version mismatch + saran update" "$mismatch_out" ;;
+esac
 
 # dependency terpasang dan cocok: check lolos, lalu gagal di fetch (URL modul palsu)
 printf 'CPLUS-MODULES\t1\nsomedep\t1.2.0\t%s\t0000000000000000\n' "$REG_COMMIT" > "$REG_HOME/.local/share/cplus/modules/.cplus-manifest"
@@ -6252,7 +6328,89 @@ case "$req_ok_out" in
     *) bad "install requires_cplus satisfied passes requires check" "$req_ok_out" ;;
 esac
 
-rm -rf "$REG_TMP" "$REG_HOME" "$REG_HOME2"
+# Auto-install dependency transitif dari registry lokal + show metadata v4.
+REG_AUTO_HOME=$(mktemp -d)
+git config --file "$REG_AUTO_HOME/.gitconfig" \
+    url."file://$REG_TMP".insteadOf "https://github.com/test/fake.git"
+auto_out=$(env HOME="$REG_AUTO_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" \
+    "$CPLUS" install topmod 2>&1); auto_code=$?
+case "$auto_out" in
+    *"Installing dependency withmods (required by topmod@1.0.0)"*"Installing dependency depmod (required by withmods@1.0.0)"*"Installed depmod@0.2.0"*"Installed withmods@1.0.0"*"Installed topmod@1.0.0"*)
+        if [ "$auto_code" -eq 0 ] &&
+           [ -f "$REG_AUTO_HOME/.local/share/cplus/modules/depmod.cp" ] &&
+           [ -f "$REG_AUTO_HOME/.local/share/cplus/modules/withmods.cp" ] &&
+           [ -f "$REG_AUTO_HOME/.local/share/cplus/modules/topmod.cp" ]; then
+            ok "install auto-install dependency transitif"
+        else
+            bad "install auto-install dependency transitif" "exit $auto_code files kurang: $auto_out"
+        fi ;;
+    *) bad "install auto-install dependency transitif" "$auto_out" ;;
+esac
+expect_eq "manifest v4 setelah install requires/dependencies" "CPLUS-MODULES	4" \
+    "$(head -1 "$REG_AUTO_HOME/.local/share/cplus/modules/.cplus-manifest")"
+auto_show=$(env -i HOME="$REG_AUTO_HOME" PATH=/nonexistent "$CPLUS" show withmods)
+case "$auto_show" in
+    *"Requires-Cplus: >=2.1.0"*"Dependencies: depmod >=0.2.0"*)
+        ok "show menampilkan requires_cplus dan dependencies" ;;
+    *) bad "show menampilkan requires_cplus dan dependencies" "$auto_show" ;;
+esac
+
+# --no-deps menolak dependency yang belum terpasang.
+REG_NODEPS_HOME=$(mktemp -d)
+expect_err "install --no-deps menolak dependency hilang" \
+    "requires dependency 'depmod' >=0.2.0, but it is not installed" 1 \
+    env HOME="$REG_NODEPS_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" \
+        "$CPLUS" install --no-deps withmods
+if [ ! -e "$REG_NODEPS_HOME/.local/share/cplus/modules/withmods.cp" ] &&
+   [ ! -e "$REG_NODEPS_HOME/.local/share/cplus/modules/depmod.cp" ]; then
+    ok "install --no-deps tidak memasang modul/dependency"
+else
+    bad "install --no-deps tidak memasang modul/dependency" "file terpasang"
+fi
+
+# Versi dependency dari registry tidak memenuhi constraint parent.
+REG_MISMATCH_HOME=$(mktemp -d)
+expect_err "install auto dependency versi registry tidak cocok" \
+    "requires dependency 'depmod' >=9.0.0, but the registry provides version 0.2.0" 1 \
+    env HOME="$REG_MISMATCH_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" \
+        "$CPLUS" install needhigh
+if [ ! -e "$REG_MISMATCH_HOME/.local/share/cplus/modules/depmod.cp" ]; then
+    ok "auto dependency mismatch tidak memasang apa pun"
+else
+    bad "auto dependency mismatch tidak memasang apa pun" "depmod terpasang"
+fi
+
+# Siklus dependency ditolak dengan pesan jelas.
+REG_CYCLE_HOME=$(mktemp -d)
+expect_err "install mendeteksi dependency cycle" "dependency cycle detected" 1 \
+    env HOME="$REG_CYCLE_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" \
+        "$CPLUS" install cyclea
+if [ ! -e "$REG_CYCLE_HOME/.local/share/cplus/modules/cyclea.cp" ] &&
+   [ ! -e "$REG_CYCLE_HOME/.local/share/cplus/modules/cycleb.cp" ]; then
+    ok "dependency cycle tidak memasang modul"
+else
+    bad "dependency cycle tidak memasang modul" "modul cycle terpasang"
+fi
+
+# Dependency berhasil dipasang tetapi parent gagal: parent tidak boleh tertinggal.
+REG_PARENT_FAIL_HOME=$(mktemp -d)
+git config --file "$REG_PARENT_FAIL_HOME/.gitconfig" \
+    url."file://$REG_TMP".insteadOf "https://github.com/test/fake.git"
+expect_err "install gagal setelah dependency terpasang" \
+    "module entry 'modules/missing/missing.cp' is not a regular file" 1 \
+    env HOME="$REG_PARENT_FAIL_HOME" CPLUS_REGISTRY_URL="file://$REG_TMP" \
+        "$CPLUS" install badparent
+if [ -f "$REG_PARENT_FAIL_HOME/.local/share/cplus/modules/depmod.cp" ] &&
+   [ ! -e "$REG_PARENT_FAIL_HOME/.local/share/cplus/modules/badparent.cp" ] &&
+   ! grep -q '^badparent' "$REG_PARENT_FAIL_HOME/.local/share/cplus/modules/.cplus-manifest"; then
+    ok "parent gagal tidak tertinggal di manifest"
+else
+    bad "parent gagal tidak tertinggal di manifest" "$(cat "$REG_PARENT_FAIL_HOME/.local/share/cplus/modules/.cplus-manifest" 2>/dev/null)"
+fi
+
+rm -rf "$REG_TMP" "$REG_HOME" "$REG_HOME2" "$REG_AUTO_HOME" \
+       "$REG_NODEPS_HOME" "$REG_MISMATCH_HOME" "$REG_CYCLE_HOME" \
+       "$REG_PARENT_FAIL_HOME"
 
 # ---------- paket external cptorch (mock/fault worker, tanpa PyTorch) ----------
 echo "== modul cptorch (external) =="

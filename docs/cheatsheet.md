@@ -1,6 +1,6 @@
 # C+ Cheat Sheet
 
-Ringkasan sintaks dan fitur C+ v2.1.0. Untuk penjelasan lebih panjang dan contoh proyek, lihat
+Ringkasan sintaks dan fitur C+ v2.1.1. Untuk penjelasan lebih panjang dan contoh proyek, lihat
 [README utama](../README.md) dan folder [`examples/`](../examples/).
 
 ## Daftar isi
@@ -630,10 +630,15 @@ Modul registry dipasang berdasarkan nama:
 ```sh
 cplus install float_utils
 cplus install modul1 modul2 modul3
+cplus install --no-deps redis    # jangan auto-install dependency
 ```
 
-Satu perintah dapat menerima beberapa nama modul. Setelah dipasang, pakai seperti modul lain:
-`import "float_utils"` atau `from "pkg.sub" use Nama`.
+Satu perintah dapat menerima beberapa nama modul. `cplus install` otomatis memasang dependency
+registry yang belum ada secara rekursif (dependency lebih dulu), memvalidasi constraint versinya,
+dan menolak siklus dependency; dependency terpasang yang versinya tidak cocok tidak di-upgrade
+otomatis (gagal dengan saran `cplus update`). `cplus show MODUL` menampilkan metadata lokal
+termasuk `Requires-Cplus` dan `Dependencies` bila tersedia. Setelah dipasang, pakai seperti modul
+lain: `import "float_utils"` atau `from "pkg.sub" use Nama`.
 
 Paket dengan `"app": true` di registry juga mendapat launcher di `~/.local/bin/<nama>`:
 
@@ -1392,7 +1397,7 @@ cptorch.shutdown()
 
 ## Modul beautifulsoup (paket external)
 
-Paket registry `beautifulsoup` menyediakan parser HTML ringan pure C+ dengan query DOM dan selector
+Paket registry `beautifulsoup` menyediakan parser HTML ringan dengan query DOM dan selector
 CSS sederhana. Pasang dengan `cplus install beautifulsoup`; source-nya ada di
 [`cplus-registry/packages/beautifulsoup`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/beautifulsoup).
 
@@ -1418,7 +1423,7 @@ for link in soup.select("a[href]") {
 
 ## Modul qrcode (paket external)
 
-Paket registry `qrcode` adalah generator QR Code pure C+ (byte mode, versi 1–6) dengan output
+Paket registry `qrcode` adalah generator QR Code (byte mode, versi 1–6) dengan output
 ASCII, SVG, dan PNG. Pasang dengan `cplus install qrcode`; source-nya ada di
 [`cplus-registry/packages/qrcode`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/qrcode).
 
@@ -1507,8 +1512,9 @@ print(template.render_compiled(c, {"user": {"name": "Ana"}}))
 ## Modul redis (paket external)
 
 Paket registry `redis` adalah client Redis protokol RESP dasar di atas modul registry `socket`.
-Pasang dependency dulu (`cplus install socket`), lalu `cplus install redis`; paket memerlukan C+
-`>=2.1.0` dan `socket >=0.2.0`. Source-nya ada di
+Pasang dengan `cplus install redis`; dependency registry `socket` (`>=0.2.0`) dipasang otomatis
+bila belum ada (atau `--no-deps` untuk manual). Paket memerlukan C+ `>=2.1.0` dan
+`socket >=0.2.0`. Source-nya ada di
 [`cplus-registry/packages/redis`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/redis).
 
 ```cplus

@@ -9,7 +9,7 @@
     <img src="https://github.com/RydzzKen/cplus/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
   <img src="https://img.shields.io/badge/Language-C11-blue.svg" alt="Language C11">
-  <img src="https://img.shields.io/badge/Version-2.1.0-orange.svg" alt="Version 2.1.0">
+  <img src="https://img.shields.io/badge/Version-2.1.1-orange.svg" alt="Version 2.1.1">
   <img src="https://img.shields.io/badge/Platform-Linux-lightgrey.svg" alt="Platform Linux">
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License">
 </p>
@@ -789,9 +789,13 @@ mis. `">=2.0.0"`) dan `dependencies` (objek nama modul registry ke constraint ve
 `{"socket": ">=0.2.0"}`). Comparator yang didukung: `>=`, `>`, `<=`, `<`, dan `=`; beberapa
 comparator dipisah spasi atau koma serta digabung dengan AND, dan batas atas opsional (contoh
 `">=0.2.0, <1.0.0"`). Saat `install`/`update`, C+ menolak modul dengan pesan jelas bila versi
-interpreter atau dependency terpasang tidak memenuhi syarat. Dependency belum dipasang otomatis
-(harus sudah terpasang), dan karena registry menyimpan satu versi terbaru per modul, constraint
-dengan batas atas hanya dicek terhadap versi tersebut.
+interpreter atau dependency terpasang tidak memenuhi syarat. `cplus install` otomatis memasang
+dependency registry yang belum ada secara rekursif (dependency lebih dulu) dan memvalidasi
+constraint versinya; siklus dependency ditolak. Dependency yang sudah terpasang tetapi versinya
+tidak cocok tidak di-upgrade otomatis, melainkan gagal dengan saran menjalankan
+`cplus update NAMA`. Gunakan `cplus install --no-deps MODUL` bila dependency harus dipasang manual
+(dependency yang belum ada lalu ditolak). Karena registry menyimpan satu versi terbaru per modul,
+constraint dengan batas atas hanya dicek terhadap versi tersebut.
 Saat memasang, C+ memakai `TMPDIR` jika tersedia; jika tidak bisa dipakai, file sementara dibuat di
 `$HOME/.cache/cplus/tmp` agar tidak bergantung pada akses ke `/tmp`.
 
@@ -824,10 +828,11 @@ file di disk, sama seperti `cplus list`.
 `cplus show MODUL...` menampilkan detail modul terpasang **tanpa jaringan**: versi,
 status (termasuk manifest basi atau file lokal yang tidak tercatat di manifest), lokasi
 file/direktori paket, tipe modul/app beserta launcher, entry, sumber Git, commit, checksum, status
-perubahan lokal, serta metadata `Author`, `Author-email`, `License`, dan `Description`
-bila tersedia. Metadata registry disimpan ke manifest lokal saat `install`/`update`,
-jadi `cplus show` tetap cepat dan offline; manifest v1/v2 lama tetap terbaca dan menampilkan
-petunjuk menjalankan `cplus update MODUL` untuk mengisi metadata.
+perubahan lokal, serta metadata `Requires-Cplus`, `Dependencies`, `Author`, `Author-email`,
+`License`, dan `Description` bila tersedia. Metadata registry disimpan ke manifest lokal saat
+`install`/`update` (manifest v4 untuk `requires_cplus`/`dependencies`), jadi `cplus show` tetap
+cepat dan offline; manifest v1/v2/v3 lama tetap terbaca dan menampilkan petunjuk menjalankan
+`cplus update MODUL` untuk mengisi metadata.
 
 ```sh
 cplus install float_utils
@@ -940,7 +945,7 @@ cptorch.close(y)
 cptorch.shutdown()
 ```
 
-Paket external **`beautifulsoup`** adalah parser HTML ringan pure C+ dengan API query DOM.
+Paket external **`beautifulsoup`** adalah parser HTML ringan dengan API query DOM.
 Source paket ada di
 [`cplus-registry/packages/beautifulsoup`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/beautifulsoup).
 Pasang dengan `cplus install beautifulsoup`:
@@ -962,7 +967,7 @@ for link in soup.select("a[href]") {
 `[attr=value]`, descendant (spasi), dan daftar dipisah koma. Node punya `text`/`get_text()`,
 `attr(name)`, `get_html()`, `parent()`, `children()`, `append(child)`, dan `remove([child])`.
 
-Paket external **`qrcode`** adalah generator QR Code pure C+ (byte mode, versi 1–6) dengan output
+Paket external **`qrcode`** adalah generator QR Code (byte mode, versi 1–6) dengan output
 ASCII, SVG, dan PNG. Source paket ada di
 [`cplus-registry/packages/qrcode`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/qrcode).
 Pasang dengan `cplus install qrcode`:
@@ -1036,8 +1041,9 @@ ulang saat render berulang. Nilai `nil`/`false`/array kosong dianggap falsey unt
 Paket external **`redis`** adalah client Redis RESP dasar di atas modul registry `socket`.
 Source paket ada di
 [`cplus-registry/packages/redis`](https://github.com/RydzzKen/cplus-registry/tree/master/packages/redis).
-Pasang dependency lebih dulu (`cplus install socket`), lalu `cplus install redis`; paket
-memerlukan C+ `>=2.1.0` dan `socket >=0.2.0`:
+Pasang dengan `cplus install redis`; dependency registry `socket` (`>=0.2.0`) dipasang otomatis
+bila belum ada (atau gunakan `--no-deps` untuk memasang manual). Paket memerlukan C+ `>=2.1.0` dan
+`socket >=0.2.0`:
 
 ```cplus
 import "redis"

@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.1.1] - 2026-12-28
+
+### Added
+
+- Module manifest v4 stores optional `requires_cplus` and `dependencies` metadata from the registry; older v1/v2/v3 manifests remain readable. `cplus update` also refreshes these metadata fields when a module's version/commit has not changed.
+- `cplus show` now displays `Requires-Cplus` and `Dependencies` from the local manifest (offline), alongside the existing module metadata.
+
+### Changed
+
+- `cplus install` now auto-installs missing registry dependencies recursively (dependency-first) and validates their version constraints before installing; dependency cycles are reported and rejected. Already-installed dependencies with a mismatched version are not auto-upgraded and instead fail with a suggestion to run `cplus update DEP`. Use `cplus install --no-deps MODULE` to disable automatic dependency installation. Missing dependencies are still rejected by `cplus update`.
+
 ## [2.1.0] - 2026-12-25
 
 ### Added
@@ -17,8 +28,8 @@
 - `from "modul" use ...` now supports multiple symbols in one statement, including per-symbol aliases (for example `from "modul" use a, b as bb`).
 - Registry metadata can declare optional `requires_cplus` and `dependencies` version constraints; `cplus install` and `cplus update` reject modules when the interpreter version or an installed registry dependency does not satisfy them.
 - External `cptorch` registry package provides functional, handle-based tensor/model operations through a loopback worker started with the generic `process`/`net` primitives; core builds still require no Python/PyTorch dependencies and tests use stdlib mock/fault workers.
-- External `beautifulsoup` registry package: lightweight pure C+ HTML parser with DOM-style queries (`parse`, `find`, `find_all`, `select`, `select_one`), simple CSS selectors (tag, class, id, attribute, descendant, comma groups), node text/HTML/attribute access, and node `append`/`remove`.
-- External `qrcode` registry package: pure C+ QR Code generator (byte mode, versions 1–6) supporting `create`, `info`, `to_ascii`, `to_svg`, `save` to SVG/PNG, error-correction/border/size options, and object round-trip `decode`.
+- External `beautifulsoup` registry package: lightweight HTML parser with DOM-style queries (`parse`, `find`, `find_all`, `select`, `select_one`), simple CSS selectors (tag, class, id, attribute, descendant, comma groups), node text/HTML/attribute access, and node `append`/`remove`.
+- External `qrcode` registry package: QR Code generator (byte mode, versions 1–6) supporting `create`, `info`, `to_ascii`, `to_svg`, `save` to SVG/PNG, error-correction/border/size options, and object round-trip `decode`.
 - External `validator` registry package: declarative schema validation for dictionaries/arrays with `object`/`list` schemas, `string`/`number`/`integer`/`bool`/`array`/`enum`/`any` rules, `required`/`default`/`min`/`max`/`len`/`pattern`/`item` options, and `{ok, errors, value}` results with path-aware errors.
 - External `template` registry package: Mustache-subset template engine for text/HTML with HTML-escaped `{{name}}`, raw `{{{name}}}`/`{{& name}}`, sections/inverted sections, array loops, dot paths, current-item lookup, comments, `escape`/`raw` helpers, and `compile`/`render_compiled` caching.
 - External `redis` registry package: basic RESP client over the registry `socket` package with `connect`, `ping`, `get`/`set`/`del`/`incr`/`expire`/`exists`/`ttl`, raw `command`, per-client `last_error`, timeout option, and `last_error` reporting for connection failures; requires C+ `>=2.1.0` and `socket >=0.2.0` (dependency not auto-installed).

@@ -197,7 +197,8 @@ static void usage(FILE *out) {
         "\n"
         "Usage:\n"
         "  cplus                      start the REPL\n"
-        "  cplus install MODULE [MODULE...]  install modules from the C+ registry\n"
+        "  cplus install [--no-deps] MODULE [MODULE...]\n"
+        "                             install modules from the C+ registry\n"
         "                             (app packages also add a command in ~/.local/bin)\n"
         "  cplus uninstall [--yes] MODULE [MODULE...] remove installed modules\n"
         "  cplus update [OPTIONS] [MODULE...] update installed modules (all tracked if omitted)\n"
@@ -216,6 +217,7 @@ static void usage(FILE *out) {
         "Options:\n"
         "  -y, --yes         skip confirmation (update/uninstall)\n"
         "  --force           overwrite modules with local modifications\n"
+        "  --no-deps         do not install missing dependencies\n"
         "  -e, --eval CODE   run CODE instead of a file\n"
         "  --check FILE      parse a file without evaluating it\n"
         "  --check-stdin NAME  parse stdin without evaluating it\n"
@@ -241,15 +243,42 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "upgrade") == 0)
         return upgrade_run(argc - 1, argv + 1, argv[0]);
     if (argc >= 2 && strcmp(argv[1], "install") == 0) {
-        if (argc < 3) {
-            fprintf(stderr, "cplus: usage: cplus install MODULE [MODULE...]\n");
+        char **names = calloc((size_t)(argc > 2 ? argc - 2 : 1), sizeof *names);
+        if (!names) {
+            fprintf(stderr, "cplus: out of memory parsing install arguments\n");
+            return 1;
+        }
+        int name_count = 0, no_deps = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--no-deps") == 0) no_deps = 1;
+            else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+                fprintf(stdout,
+                        "Usage: cplus install [--no-deps] MODULE [MODULE...]\n"
+                        "Install modules from the registry; missing dependencies are installed\n"
+                        "automatically.\n"
+                        "  --no-deps  do not install missing dependencies\n");
+                free(names);
+                return 0;
+            } else if (argv[i][0] == '-') {
+                fprintf(stderr, "cplus: unknown install option '%s'\n", argv[i]);
+                free(names);
+                return 2;
+            } else {
+                names[name_count++] = argv[i];
+            }
+        }
+        if (name_count == 0) {
+            fprintf(stderr,
+                    "cplus: usage: cplus install [--no-deps] MODULE [MODULE...]\n");
+            free(names);
             return 2;
         }
         int result = 0;
-        for (int i = 2; i < argc; i++) {
-            int status = package_install(argv[i]);
+        for (int i = 0; i < name_count; i++) {
+            int status = package_install(names[i], no_deps);
             if (status != 0 && result == 0) result = status;
         }
+        free(names);
         return result;
     }
     if (argc >= 2 && strcmp(argv[1], "uninstall") == 0) {
